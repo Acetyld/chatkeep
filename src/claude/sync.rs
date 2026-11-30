@@ -359,6 +359,16 @@ fn merge_task_records(config: &mut Config, records: BTreeMap<String, TaskRecord>
 }
 
 pub fn save(home: &Path, config: &Config) -> Result<()> {
+    if let Some(warning) = save_all(home, config)? {
+        ui::warn(&warning);
+    }
+    Ok(())
+}
+
+/// [`save`], handing back why the environment records could not be written instead of
+/// printing it. That is a warning and no failure: by then the chats and the environments
+/// themselves are written, and a run must not end in an error over chatkeep's own notes.
+fn save_all(home: &Path, config: &Config) -> Result<Option<String>> {
     fs::create_dir_all(home).with_context(|| format!("failed to create {}", home.display()))?;
     // Task records go to their own file; `sync.json` holds what it always held.
     let mut chats = config.clone();
@@ -413,10 +423,18 @@ pub fn save(home: &Path, config: &Config) -> Result<()> {
     // The environment records are a third file, for the same reasons: they are written even
     // when the task records could not be, and never over a file that could not be read.
     let path = environments_path(home);
-    if config.environment_records_error.is_none() && (!saved.is_empty() || path.is_file()) {
-        write_atomic(&path, serde_json::to_string_pretty(&saved)?.as_bytes())?;
+    let mut warning = None;
+    if config.environment_records_error.is_none()
+        && (!saved.is_empty() || path.is_file())
+        && let Err(err) = write_atomic(&path, serde_json::to_string_pretty(&saved)?.as_bytes())
+    {
+        warning = Some(format!(
+            "what chatkeep records about environments could not be saved in {} ({err:#}); until it can, a sync may ask again about environments that were decided",
+            ui::home_relative(&path.display().to_string())
+        ));
     }
-    tasks
+    tasks?;
+    Ok(warning)
 }
 
 fn valid_name(name: &str) -> Result<()> {
@@ -874,6 +892,8 @@ pub struct Plan {
     environments_seen: Option<environments::Seen>,
     /// Two environment versions picked in one decision that cannot both hold.
     environment_clash: Option<String>,
+    /// The other environments a picked version changes along with it.
+    environment_also: Vec<environments::Also>,
     listings: Vec<(String, PathBuf)>,
 }
 
@@ -1176,6 +1196,7 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
         environment_summaries: saved.summaries,
         environments_seen: saved.seen,
         environment_clash: saved.clash,
+        environment_also: saved.also,
         listings,
     })
 }
@@ -1304,7 +1325,7 @@ fn carry_out(
         describe(plan, &wrote.done, &mut report);
     }
     report.warnings.extend(wrote.warnings);
-    remember(rt, plan)?;
+    report.warnings.extend(remember(rt, plan)?);
     Ok((report, wrote.environments))
 }
 
@@ -1735,11 +1756,18 @@ pub fn decide_with(
         .filter(|step| !step.waits && wants(&step.chat, Choice::Remove))
         .collect();
     // A picked version goes to every account that lists the environment, and to the ones
-    // that never had it.
+    // that never had it. With it go the changes it makes to other environments in the same
+    // folder of such an account.
+    let along = |step: &Step| {
+        after
+            .environment_also
+            .iter()
+            .find(|also| also.key == step.chat && also.account == step.account)
+    };
     run.extend(after.steps.iter().filter(|step| {
         !step.waits
             && ((step.action == Action::Add && wants(&step.chat, Choice::Restore))
-                || (step.kind == Kind::Environment && uses(&step.chat)))
+                || (step.kind == Kind::Environment && (uses(&step.chat) || along(step).is_some())))
     }));
     let mut report = Report::default();
     describe(&before, &run, &mut report);
@@ -1877,6 +1905,12 @@ pub fn decide_with(
             ui::plural(held_back, "environment", "environments")
         ));
     }
+    // Nobody asked for what a picked version does to its neighbours in the folder: say it.
+    let said: Vec<String> = run
+        .iter()
+        .filter_map(|step| Some(along(step)?.line.clone()))
+        .collect();
+    report.warnings.extend(said);
     let seen = after.environments_seen.as_ref();
     if rt.dry_run {
         let (would, failed) = rehearse_environments(rt, seen, &run);
@@ -1898,6 +1932,19 @@ pub fn decide_with(
         report.applied.extend(keeps);
     }
     report.warnings.extend(wrote.warnings);
+    // An environment that changed along with a picked one waits for a choice of its own
+    // from here on; one whose versions are kept apart has had it.
+    for step in &wrote.done {
+        if let Some(also) = along(step) {
+            updated
+                .environments
+                .touched
+                .insert(also.key.clone(), also.fields.clone());
+        }
+    }
+    for conflict in &apart {
+        updated.environments.touched.remove(&conflict.key);
+    }
     let at = chrono::Utc::now().to_rfc3339();
     let keep = |chat: &str, title: &str, account: &str, kind: Kind| LogEntry {
         at: at.clone(),
@@ -1953,15 +2000,19 @@ pub fn decide_with(
                 ..updated.environments.clone()
             };
         }
-        save(home, &config)?;
+        report.warnings.extend(save_all(home, &config)?);
     }
-    remember(rt, &after)?;
+    if let Some(warning) = remember(rt, &after)?
+        && !report.warnings.contains(&warning)
+    {
+        report.warnings.push(warning);
+    }
     Ok(report)
 }
 
 /// Record what every account of the profile lists now. A chat an account deleted stays on
 /// record for it while another account still lists that chat, so it is not added back.
-fn remember(rt: &Runtime, plan: &Plan) -> Result<()> {
+fn remember(rt: &Runtime, plan: &Plan) -> Result<Option<String>> {
     let mut now: Vec<BTreeSet<String>> = plan
         .listings
         .iter()
@@ -2030,7 +2081,7 @@ fn remember(rt: &Runtime, plan: &Plan) -> Result<()> {
     let home = &rt.layout.chatkeep_home;
     let mut config = load(home)?;
     let Some(profile) = config.profiles.get_mut(&plan.name) else {
-        return Ok(());
+        return Ok(None);
     };
     // A kept chat no account lists anymore has nothing left to keep, and an account that
     // lists it again no longer counts as having deleted it.
@@ -2097,9 +2148,9 @@ fn remember(rt: &Runtime, plan: &Plan) -> Result<()> {
         profile.task_agreed = task_agreed;
         profile.task_unreadable = task_unreadable;
         profile.environments = saved;
-        save(home, &config)?;
+        return save_all(home, &config);
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Everything a change to which means a sync may have work: the list entries of every
@@ -2282,22 +2333,73 @@ fn note_environments(rt: &Runtime, plan: &Plan, failed: &[String]) -> Result<()>
     Ok(())
 }
 
-/// Put the newest backup of the desktop app's environments back: its page storage and the
-/// file that mirrors it, as they were before the last sync that changed them. The app must
-/// be quit. After that the profiles no longer hold what their accounts agreed on, so
-/// environments that differ wait for a choice instead of being brought in step again.
-pub fn restore_environments(rt: &Runtime) -> Result<Report> {
-    let backup = match environments::restore(rt) {
-        Ok(backup) => backup,
+/// How long ago `at` was, in words.
+fn ago(at: chrono::DateTime<chrono::Utc>) -> String {
+    let minutes = (chrono::Utc::now() - at).num_minutes().max(0) as usize;
+    match minutes {
+        0 => "just now".to_string(),
+        1..=59 => format!("{} ago", ui::plural(minutes, "minute", "minutes")),
+        60..=1439 => format!("{} ago", ui::plural(minutes / 60, "hour", "hours")),
+        _ => format!("{} ago", ui::plural(minutes / 1440, "day", "days")),
+    }
+}
+
+/// The backup [`restore_environments`] put back, or in a dry run would.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoredBackup {
+    pub path: PathBuf,
+    /// When it was taken: the moment the page storage goes back to.
+    pub taken_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Where what was replaced is kept. None in a dry run.
+    pub kept: Option<PathBuf>,
+}
+
+impl RestoredBackup {
+    /// When the backup was taken, for a sentence: the local time and how long ago that is.
+    pub fn moment(&self) -> String {
+        match self.taken_at {
+            Some(at) => format!(
+                "{} ({})",
+                at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M"),
+                ago(at)
+            ),
+            None => "an unknown time".to_string(),
+        }
+    }
+}
+
+/// Put the newest backup of the desktop app's page storage back: the database the app keeps
+/// its environments in and the file that mirrors it, as they were before the last sync that
+/// changed them. That database holds more than environments, and it holds every account's:
+/// all of it goes back to the moment of the backup. What is there now is backed up first, so
+/// doing this once more undoes it. The app must be quit. After that the profiles no longer
+/// hold what their accounts agreed on, so environments that differ wait for a choice instead
+/// of being brought in step again.
+pub fn restore_environments(rt: &Runtime) -> Result<(Report, RestoredBackup)> {
+    let restored = match environments::restore(rt) {
+        Ok(restored) => restored,
         Err(err) => bail!("{err}"),
     };
-    let shown = ui::home_relative(&backup.display().to_string());
+    let backup = RestoredBackup {
+        path: restored.backup,
+        taken_at: restored.taken_at,
+        kept: restored.replaced,
+    };
+    let shown = ui::home_relative(&backup.path.display().to_string());
     let mut report = Report::default();
-    report.applied.push(format!(
-        "put the Claude app's environments back from the backup in {shown}"
-    ));
+    let line = format!(
+        "put all page storage of the Claude app, of every account, back to how it was on {}, from the backup in {shown}",
+        backup.moment()
+    );
+    report.applied.push(line.clone());
     if rt.dry_run {
-        return Ok(report);
+        return Ok((report, backup));
+    }
+    if let Some(kept) = &backup.kept {
+        report.applied.push(format!(
+            "kept what was there until now in the backup in {}; chatkeep claude sync restore-environments once more puts that back",
+            ui::home_relative(&kept.display().to_string())
+        ));
     }
     let home = &rt.layout.chatkeep_home;
     let mut config = load(home)?;
@@ -2308,7 +2410,7 @@ pub fn restore_environments(rt: &Runtime) -> Result<Report> {
             profile.environments.forget_agreements();
         }
         if held {
-            save(home, &config)?;
+            report.warnings.extend(save_all(home, &config)?);
             report.warnings.push(
                 "environments that now differ between the accounts of a sync profile wait for your choice; chatkeep claude sync pending shows them"
                     .to_string(),
@@ -2320,7 +2422,7 @@ pub fn restore_environments(rt: &Runtime) -> Result<Report> {
         profile: String::new(),
         action: "note".to_string(),
         chat: String::new(),
-        title: format!("put the Claude app's environments back from the backup in {shown}"),
+        title: line,
         account: String::new(),
         kind: Kind::Environment.word().to_string(),
         source: "manual".to_string(),
@@ -2330,5 +2432,5 @@ pub fn restore_environments(rt: &Runtime) -> Result<Report> {
     if let Err(err) = append_log(home, &[note]) {
         ui::warn(&format!("the sync log was not written: {err:#}"));
     }
-    Ok(report)
+    Ok((report, backup))
 }

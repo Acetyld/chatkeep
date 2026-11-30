@@ -9,7 +9,7 @@
 //! - [`write`] replaces the presets and place defaults of one or more accounts. It refuses
 //!   unless the app is closed and the store is in the form chatkeep knows, backs everything
 //!   up first, reads back what it wrote, and puts the backup back when that fails.
-//! - [`restore_latest`] puts the newest backup back.
+//! - [`restore_latest`] puts the newest backup back, after backing up what is there.
 //! - [`busy`] says what keeps a write from starting right now, and [`stamp`] names the state
 //!   of the store's files, so a caller can tell cheaply whether a new [`read`] is due.
 //!
@@ -54,6 +54,10 @@ impl Paths {
     fn of(layout: &Layout) -> Option<Self> {
         let desktop = layout.desktop_dir.as_ref()?;
         let store = desktop.join("Local Storage").join("leveldb");
+        if !store.join("CURRENT").is_file() {
+            // A restore that was cut short between its two moves left no store here.
+            backup::mend(&store);
+        }
         store.join("CURRENT").is_file().then(|| Self {
             store,
             mirror: desktop.join("ccd-session-presets.json"),
@@ -515,9 +519,22 @@ pub enum Error {
     /// Something broke after the first change.
     #[error("writing the saved environments failed ({cause}); {recovery}")]
     Failed { cause: String, recovery: Recovery },
-    /// [`restore_latest`] could not put its backup back.
-    #[error("the backup in {} could not be put back ({reason}); the saved environments may be damaged", backup.display())]
-    RestoreFailed { backup: PathBuf, reason: String },
+    /// [`restore_latest`] could not put its backup back. `intact` says whether the store is
+    /// still what it was before.
+    #[error("the backup in {} could not be put back ({reason}); {}", backup.display(), after_failed_restore(*.intact))]
+    RestoreFailed {
+        backup: PathBuf,
+        reason: String,
+        intact: bool,
+    },
+}
+
+fn after_failed_restore(intact: bool) -> &'static str {
+    if intact {
+        "the storage of the Claude app is as it was"
+    } else {
+        "the storage of the Claude app may be damaged"
+    }
 }
 
 /// Whether the desktop app showed up while chatkeep was writing. An app that started in
@@ -690,21 +707,54 @@ pub fn write_observed(
     Ok(outcome)
 }
 
+/// What [`restore_latest`] put back, or with `dry_run` would put back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Restored {
+    /// The backup that was put back.
+    pub backup: PathBuf,
+    /// When that backup was taken: the moment the whole store went back to.
+    pub taken_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The backup taken of the store as it was right before, so the restore can be undone
+    /// by restoring once more. None in a dry run.
+    pub replaced: Option<PathBuf>,
+}
+
 /// Put the newest backup back: the database folder and the mirror file as they were before
-/// the last write that changed something. Refuses while the app runs. With `rt.dry_run` it
-/// only reports which backup it would take.
-pub fn restore_latest(rt: &Runtime) -> Result<PathBuf, Error> {
+/// the last write that changed something. This is the whole page storage of the app, so
+/// everything the app stored there since, for every account, goes back with it.
+///
+/// What is there now is backed up first, the same way, so restoring once more undoes it.
+/// Refuses while the app runs. With `rt.dry_run` it only reports which backup it would take.
+pub fn restore_latest(rt: &Runtime) -> Result<Restored, Error> {
     let paths = Paths::of(&rt.layout).ok_or(Refusal::NoStore)?;
     refuse_while_in_use(rt, &paths)?;
-    let backup = backup::newest(&backup_root(&rt.layout)).ok_or(Refusal::NoBackup)?;
-    if rt.dry_run {
-        return Ok(backup);
-    }
-    backup::restore(&backup, &paths).map_err(|err| Error::RestoreFailed {
+    let root = backup_root(&rt.layout);
+    let backup = backup::newest(&root).ok_or(Refusal::NoBackup)?;
+    let mut restored = Restored {
+        taken_at: backup::taken_at(&backup),
         backup: backup.clone(),
-        reason: format!("{err:#}"),
-    })?;
-    Ok(backup)
+        replaced: None,
+    };
+    if rt.dry_run {
+        return Ok(restored);
+    }
+    let replaced = backup::create(&root, &paths)
+        .context("what is there now could not be backed up first")
+        .map_err(Error::Unchanged)?;
+    if let Err(failed) = backup::restore(&backup, &paths) {
+        if failed.intact {
+            // Nothing changed, so the copy of it is of no use.
+            fs::remove_dir_all(&replaced).ok();
+        }
+        return Err(Error::RestoreFailed {
+            backup,
+            reason: format!("{:#}", failed.reason),
+            intact: failed.intact,
+        });
+    }
+    backup::prune(&root);
+    restored.replaced = Some(replaced);
+    Ok(restored)
 }
 
 /// What keeps [`write`] from starting right now, before it looks at any account: no store,
@@ -767,7 +817,7 @@ fn recover(rt: &Runtime, paths: &Paths, backup: &Path) -> Recovery {
     }
     match backup::restore(backup, paths) {
         Ok(()) => Recovery::Restored(backup.to_path_buf()),
-        Err(err) => not_restored(format!("{err:#}")),
+        Err(failed) => not_restored(format!("{:#}", failed.reason)),
     }
 }
 

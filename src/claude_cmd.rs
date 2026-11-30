@@ -704,13 +704,21 @@ fn conflict_rows(conflicts: &[sync::Conflict]) -> Vec<Vec<String>> {
                     version.accounts.join(", "),
                     last_used(&version.summary),
                     conflict.differs.join(", "),
+                    conflict.also_changes.join(", "),
                 ]
             })
         })
         .collect()
 }
 
-const CONFLICT_HEADERS: [&str; 5] = ["environment", "id", "account", "last used", "differs in"];
+const CONFLICT_HEADERS: [&str; 6] = [
+    "environment",
+    "id",
+    "account",
+    "last used",
+    "differs in",
+    "choosing one also changes",
+];
 
 /// Ask a person at a terminal what to do with each environment whose accounts hold
 /// different versions: use one of them, keep them apart, or decide later.
@@ -954,27 +962,38 @@ fn decide_sync(rt: &claude::Runtime, args: cli::SyncDecideArgs) -> Result<Outcom
     Ok(finished(rt, "Sync decisions (Claude Code)", report))
 }
 
-/// `claude sync restore-environments`: put the newest backup of the desktop app's
-/// environments back.
+/// `claude sync restore-environments`: put the newest backup of the desktop app's page
+/// storage back. The question says what goes with it: everything the app stored there since
+/// the backup, for every account.
 fn restore_environments(rt: &claude::Runtime) -> Result<Outcome> {
     if !rt.dry_run && !rt.yes {
         let mut preview = rt.clone();
         preview.dry_run = true;
-        let planned = sync::restore_environments(&preview)?;
+        let (planned, backup) = sync::restore_environments(&preview)?;
         if !rt.quiet {
             for line in &planned.applied {
                 println!("{}", ui::info_line(Theme::stdout(), line));
             }
+            println!(
+                "{}",
+                ui::warn_line(
+                    Theme::stdout(),
+                    "This is the whole page storage of the Claude app, not only the environments, and not only the accounts of a sync profile. Everything the app stored there after the backup is replaced. What is there now is backed up first."
+                )
+            );
         }
         if !ui::confirm(
-            "Put this backup back? What the Claude app holds now is replaced.",
+            &format!(
+                "Put all page storage of the Claude app back to {}?",
+                backup.moment()
+            ),
             rt.yes,
             rt.interactive,
         )? {
             bail!("aborted");
         }
     }
-    let report = sync::restore_environments(rt)?;
+    let (report, _) = sync::restore_environments(rt)?;
     Ok(finished(rt, "Restore environments (Claude Code)", report))
 }
 

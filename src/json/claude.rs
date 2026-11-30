@@ -58,6 +58,10 @@ pub fn perform(rt: &claude::Runtime, command: Command) -> Result<Value> {
                 action: Some(SyncAction::Pending(args)),
                 ..
             }) => pending(rt, args.profile.as_deref()),
+            ClaudeCommand::Sync(cli::SyncArgs {
+                action: Some(SyncAction::RestoreEnvironments(_)),
+                ..
+            }) => restore_environments(rt),
             command => finished(claude_cmd::perform(
                 rt,
                 Command::Claude(cli::ClaudeArgs { command }),
@@ -403,6 +407,7 @@ fn conflict(conflict: &sync::Conflict) -> Value {
         "agreed_before": conflict.agreed_before,
         "waits": conflict.waits,
         "differs": conflict.differs,
+        "also_changes": conflict.also_changes,
         "versions": conflict.versions.iter().map(|version| json!({
             "accounts": version.accounts,
             "environment": environment(&version.summary),
@@ -445,6 +450,24 @@ fn pending(rt: &claude::Runtime, name: Option<&str>) -> Result<Value> {
     })
     .collect();
     Ok(json!({"profiles": profiles}))
+}
+
+/// The report of putting a backup of the app's page storage back, with the backup itself:
+/// where it is, when it was taken, and where what it replaced is kept.
+fn restore_environments(rt: &claude::Runtime) -> Result<Value> {
+    let (report, backup) = sync::restore_environments(rt)?;
+    let mut value = shape::report("Restore environments (Claude Code)", &report);
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "backup".to_string(),
+            json!({
+                "path": shape::path(&backup.path),
+                "taken_at": backup.taken_at.and_then(|at| shape::rfc3339(&at.to_rfc3339())),
+                "kept_path": backup.kept.as_deref().map(shape::path),
+            }),
+        );
+    }
+    Ok(value)
 }
 
 fn log(rt: &claude::Runtime, last: usize) -> Result<Value> {

@@ -139,15 +139,12 @@ struct SyncDecisionsSheet: View {
         conflicts = waiting?.conflicts ?? []
     }
 
-    /// An environment cannot be decided on while the desktop app is open, as the app writes its
-    /// own list back over a change.
-    private static func isBlocked(_ chat: SyncPending.Chat) -> Bool {
-        chat.isEnvironment && chat.removeWaits
-    }
-
-    /// A row that cannot be decided now counts as decided later, whatever was picked before.
+    /// A decision that cannot be carried out now counts as decided later, whatever was picked
+    /// before the desktop app was opened.
     private func choice(for chat: SyncPending.Chat) -> Choice {
-        Self.isBlocked(chat) ? .later : choices[chat.id] ?? .later
+        guard let picked = choices[chat.id] else { return .later }
+        if case .decided(let decision) = picked, chat.waits(for: decision) { return .later }
+        return picked
     }
 
     /// A version cannot be given to every account while the desktop app is open, and a version
@@ -247,9 +244,11 @@ struct SyncDecisionsSheet: View {
                     Text("Decide later").tag(Choice.later)
                     Text("Remove from \(app.accounts.labels(for: chat.listedIn))")
                         .tag(Choice.decided(.remove))
-                        .selectionDisabled(chat.removeWaits)
+                        .selectionDisabled(chat.waits(for: .remove))
                     Text("Keep in \(app.accounts.labels(for: chat.listedIn))").tag(Choice.decided(.keep))
-                    Text("Put back in \(app.accounts.labels(for: chat.deletedIn))").tag(Choice.decided(.restore))
+                    Text("Put back in \(app.accounts.labels(for: chat.deletedIn))")
+                        .tag(Choice.decided(.restore))
+                        .selectionDisabled(chat.waits(for: .restore))
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
@@ -261,8 +260,8 @@ struct SyncDecisionsSheet: View {
                         Text(detail(for: chat))
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        if Self.isBlocked(chat) {
-                            Text("The Claude app is open. Quit it to decide on this environment.")
+                        if chat.waits(for: .restore) {
+                            Text("The Claude app is open. Quit it to remove or put back this environment.")
                                 .font(.caption)
                                 .foregroundStyle(Theme.warning)
                         } else if chat.removeWaits {
@@ -272,7 +271,6 @@ struct SyncDecisionsSheet: View {
                         }
                     }
                 }
-                .disabled(Self.isBlocked(chat))
             }
         } header: {
             HStack {
@@ -286,7 +284,6 @@ struct SyncDecisionsSheet: View {
                     Button("Decide Later") { setAll(.later) }
                 }
                 .fixedSize()
-                .disabled(chats.allSatisfy(Self.isBlocked))
             }
         } footer: {
             Text("Chats stay on this Mac either way: only the lists in the Claude app change. A removed scheduled task stops running in every account of this profile.")
@@ -307,7 +304,7 @@ struct SyncDecisionsSheet: View {
                                         .selectionDisabled(conflict.waits)
                                 }
                             }
-                            Text(conflict.versions.count == 2 ? "Keep both as they are" : "Keep all as they are")
+                            Text(Self.keepApart(conflict))
                                 .tag(ConflictChoice.decided(.keepApart))
                         }
                         .labelsHidden()
@@ -326,6 +323,11 @@ struct SyncDecisionsSheet: View {
                             Text(summary)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                        }
+                        if let note = conflict.alsoChangesNote {
+                            Text(note)
+                                .font(.caption)
+                                .foregroundStyle(Theme.warning)
                         }
                         if conflict.waits {
                             Text("The Claude app is open. Quit it to choose.")
@@ -350,7 +352,9 @@ struct SyncDecisionsSheet: View {
     }
 
     /// `Differs in folders and model · Work used it today, Personal 3 weeks ago`.
+    /// One version has nothing to differ from: the row says why it waits instead.
     private func summary(of conflict: SyncPending.Conflict) -> String? {
+        if conflict.hasOneVersion { return conflict.whyItWaits }
         var parts: [String] = []
         if !conflict.differs.isEmpty { parts.append("Differs in \(conflict.differences)") }
         if let usage = usage(of: conflict) { parts.append(usage) }
@@ -371,6 +375,16 @@ struct SyncDecisionsSheet: View {
         .joined(separator: ", ")
     }
 
+    /// The choice that leaves every account as it is. With one version there is no both: the
+    /// accounts that list it agree, and it cannot be copied to the others.
+    static func keepApart(_ conflict: SyncPending.Conflict, title: Bool = false) -> String {
+        switch conflict.versions.count {
+        case 2: title ? "Keep Both As They Are" : "Keep both as they are"
+        case 1: title ? "Keep It As It Is" : "Keep it as it is"
+        default: title ? "Keep All As They Are" : "Keep all as they are"
+        }
+    }
+
     private static func explanation(_ name: String, _ text: String) -> some View {
         LabeledContent(name) {
             Text(text).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
@@ -385,10 +399,10 @@ struct SyncDecisionsSheet: View {
         Binding(get: { choice(for: conflict) }, set: { conflictChoices[conflict.id] = $0 })
     }
 
-    /// An environment that cannot be decided now is left alone, and a chat whose removal has to
-    /// wait keeps its own choice when everything is set to Remove.
+    /// A row keeps its own choice when the one for all of them has to wait there.
     private func setAll(_ choice: Choice) {
-        for chat in chats where !Self.isBlocked(chat) && !(choice == .decided(.remove) && chat.removeWaits) {
+        for chat in chats {
+            if case .decided(let decision) = choice, chat.waits(for: decision) { continue }
             choices[chat.id] = choice
         }
     }

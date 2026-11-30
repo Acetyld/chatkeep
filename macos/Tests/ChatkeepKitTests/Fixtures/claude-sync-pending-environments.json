@@ -82,6 +82,7 @@
                 "agreed_before": false,
                 "waits": false,
                 "differs": ["folders", "model", "folder_settings"],
+                "also_changes": ["infra hotfix", "Infra docs"],
                 "versions": [
                   {
                     "accounts": [

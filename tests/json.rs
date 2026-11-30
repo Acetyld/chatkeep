@@ -787,6 +787,7 @@ fn claude_sync_pending_decide_and_log_cover_environments() {
             "agreed_before": false,
             "waits": false,
             "differs": ["cwd", "folders", "folder_settings", "model", "effort", "worktree", "fast_mode"],
+            "also_changes": [],
             "versions": [
                 {
                     "accounts": [member_a],
@@ -921,12 +922,26 @@ fn claude_sync_pending_decide_and_log_cover_environments() {
         page::preset(&home, ACCOUNT_A, "Api").unwrap()["target"]["cwd"],
         "/work/b"
     );
+    // The plan names the backup and when it was taken; nothing is kept aside yet.
+    let planned = &body["results"][0]["data"]["backup"];
+    let taken = chrono::DateTime::parse_from_rfc3339(planned["taken_at"].as_str().unwrap());
+    assert!((chrono::Utc::now() - taken.unwrap().to_utc()).num_seconds() < 600);
+    assert!(planned["path"].as_str().unwrap().contains("environments"));
+    assert!(planned["kept_path"].is_null());
     let body = ok(&tools, &[&restore[..], &["-y"]].concat());
-    let applied = body["results"][0]["data"]["applied"][0].as_str().unwrap();
+    let data = &body["results"][0]["data"];
+    let applied = data["applied"][0].as_str().unwrap();
     assert!(
-        applied.starts_with("put the Claude app's environments back from the backup in"),
+        applied.starts_with(
+            "put all page storage of the Claude app, of every account, back to how it was on"
+        ),
         "{applied}"
     );
+    assert_eq!(data["backup"]["path"], planned["path"]);
+    assert_eq!(data["backup"]["taken_at"], planned["taken_at"]);
+    let kept = data["backup"]["kept_path"].as_str().unwrap();
+    assert_ne!(kept, planned["path"].as_str().unwrap());
+    assert!(Path::new(kept).join("backup.json").is_file());
     assert_eq!(
         page::preset(&home, ACCOUNT_A, "Api").unwrap()["target"]["cwd"],
         "/work/a"

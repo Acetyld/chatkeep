@@ -174,8 +174,9 @@ pub enum SyncAction {
     /// accounts hold different versions: pick the version every account gets, or keep the
     /// versions apart.
     Decide(SyncDecideArgs),
-    /// Put the newest backup of the desktop app's environments back, as they were before the
-    /// last sync that changed them. The desktop app must be quit.
+    /// Put the newest backup of the desktop app's page storage back: everything the app keeps
+    /// there, for every account, as it was before the last sync that changed the
+    /// environments. What is there now is backed up first. The desktop app must be quit.
     RestoreEnvironments(WriteFlags),
 }
 

@@ -19,13 +19,14 @@ private func summary(
     )
 }
 
-private func conflict(differs: [EnvironmentSummary.Field] = [.model]) -> SyncPending.Conflict {
+private func conflict(differs: [EnvironmentSummary.Field] = [.model], alsoChanges: [String] = []) -> SyncPending.Conflict {
     SyncPending.Conflict(
         key: "env:work", kind: .environment, title: "work", agreedBefore: false, waits: false, differs: differs,
         versions: [
             .init(accounts: ["a/o"], environment: summary(model: "claude-opus-5-5")),
             .init(accounts: ["b/o"], environment: summary(model: "claude-sonnet-5-5")),
-        ]
+        ],
+        alsoChanges: alsoChanges
     )
 }
 
@@ -84,6 +85,55 @@ struct SyncWordingTests {
         #expect(entry(.note, nil).shownKind == nil)
         #expect(entry(.note, .environment).shownKind == .environment)
         #expect(entry(.note, .task).shownKind == .task)
+    }
+
+    /// Keeping never waits; putting back waits for an environment alone.
+    @Test func whichDecisionsWaitWhileTheDesktopAppIsOpen() {
+        func waiting(_ kind: SyncKind?, _ removeWaits: Bool) -> [Bool] {
+            var chat = item(kind)
+            chat.removeWaits = removeWaits
+            return [chat.waits(for: .remove), chat.waits(for: .keep), chat.waits(for: .restore)]
+        }
+        #expect(waiting(.chat, true) == [true, false, false])
+        #expect(waiting(nil, true) == [true, false, false])
+        #expect(waiting(.task, true) == [true, false, false])
+        #expect(waiting(.environment, true) == [true, false, true])
+        for kind in [SyncKind.chat, .task, .environment] {
+            #expect(waiting(kind, false) == [false, false, false])
+        }
+    }
+
+    @Test func whatPickingAVersionAlsoChanges() {
+        #expect(conflict().alsoChangesNote == nil)
+        #expect(conflict(alsoChanges: ["api"]).alsoChangesNote
+            == "Picking a version also changes the model and effort of \u{201C}api\u{201D}")
+        #expect(conflict(alsoChanges: ["api", "web + docs"]).alsoChangesNote
+            == "Picking a version also changes the model and effort of \u{201C}api\u{201D} and \u{201C}web + docs\u{201D}")
+        #expect(conflict(alsoChanges: ["a", "b", "c"]).alsoChangesNote
+            == "Picking a version also changes the model and effort of \u{201C}a\u{201D}, \u{201C}b\u{201D} and \u{201C}c\u{201D}")
+    }
+
+    @Test func whyAnEnvironmentWaits() {
+        var two = conflict()
+        #expect(!two.hasOneVersion)
+        #expect(two.compareTitle == "\u{201C}work\u{201D} differs between accounts")
+        #expect(two.compareIntro == "An environment is a saved way to start work in the Claude app: folders, model and effort. Pick the one every account should have.")
+        #expect(two.whyItWaits == "chatkeep has not synced it before, so it cannot tell which one you changed.")
+        two.agreedBefore = true
+        #expect(two.whyItWaits == "Both accounts changed it since the last sync.")
+        two.versions[0].accounts.append("c/o")
+        #expect(two.whyItWaits == "The accounts changed it in different ways since the last sync.")
+
+        // One version: every account that lists it agrees, whatever was synced before.
+        var one = conflict(differs: [.model, .effort], alsoChanges: ["api"])
+        one.versions.removeLast()
+        #expect(one.hasOneVersion)
+        #expect(one.compareTitle == "\u{201C}work\u{201D} shares a folder with another environment")
+        #expect(one.compareIntro == "Model and effort belong to the folder in the Claude app. Copying this environment to the other accounts changes the other environment in that folder there.")
+        for agreed in [false, true] {
+            one.agreedBefore = agreed
+            #expect(one.whyItWaits == "This environment cannot go to the other accounts without changing another environment in the same folder there.")
+        }
     }
 
     @Test func wordsInASentence() {

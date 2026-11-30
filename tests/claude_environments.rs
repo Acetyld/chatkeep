@@ -1123,11 +1123,18 @@ mod store {
 
         let mut dry = fixture.home.rt.clone();
         dry.dry_run = true;
-        assert_eq!(environments::restore_latest(&dry).unwrap(), made[11]);
+        let planned = environments::restore_latest(&dry).unwrap();
+        assert_eq!(planned.backup, made[11]);
+        assert_eq!(planned.replaced, None);
+        // The backup's time is the moment the store goes back to.
+        let taken = planned.taken_at.unwrap();
+        assert!((chrono::Utc::now() - taken).num_seconds() < 600, "{taken}");
         assert_eq!(last_used(&fixture), json!(11));
 
         assert_eq!(
-            environments::restore_latest(&fixture.home.rt).unwrap(),
+            environments::restore_latest(&fixture.home.rt)
+                .unwrap()
+                .backup,
             made[11]
         );
         assert_eq!(last_used(&fixture), json!(10));
@@ -1340,5 +1347,223 @@ mod store {
             .unwrap();
         assert_ne!(environments::stamp(layout), before);
         assert_eq!(environments::stamp(&Home::new().rt.layout), "");
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Restoring, and files that are not what they should be
+    // -----------------------------------------------------------------------------------
+
+    /// Write a row as the app would after chatkeep's last write.
+    fn app_writes(fixture: &Fixture, key: &[u8], value: &[u8]) {
+        let mut db = DB::open(&fixture.store, reopen()).unwrap();
+        db.put(key, value).unwrap();
+        db.flush().unwrap();
+        db.close().unwrap();
+    }
+
+    fn table_file(store: &Path) -> PathBuf {
+        fs::read_dir(store)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "ldb"))
+            .expect("the store has a table file")
+    }
+
+    fn mode(path: &Path) -> u32 {
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn a_restore_backs_up_what_is_there_first_so_it_can_be_undone() {
+        let fixture = Fixture::new();
+        let original = fixture.rows();
+        fixture
+            .write(&[change(A, vec![local("n", "New", 1, "/n")])])
+            .unwrap();
+        // The app goes on after that write, also with things that are no environments.
+        let later = row_key("https://claude.ai", narrow("draft-of-a-message"));
+        app_writes(&fixture, &later, &narrow("typed after the sync"));
+        let before_restore = fixture.rows();
+        assert!(before_restore.contains_key(&later));
+
+        let restored = environments::restore_latest(&fixture.home.rt).unwrap();
+        assert_eq!(fixture.rows(), original);
+        // What was there is a backup of its own, and the newest one.
+        let backups = fixture.backups();
+        assert_eq!(backups.len(), 2);
+        assert_eq!(restored.backup, backups[0]);
+        assert_eq!(restored.replaced.as_ref(), Some(&backups[1]));
+        assert_eq!(read_rows(&backups[1].join("leveldb")), before_restore);
+        let leftovers: Vec<_> = fs::read_dir(fixture.store.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name())
+            .collect();
+        assert_eq!(leftovers, ["leveldb"]);
+        // The folder and its files are the owner's only, as the app makes them.
+        assert_eq!(mode(&fixture.store), 0o700);
+        for entry in fs::read_dir(&fixture.store).unwrap().flatten() {
+            assert_eq!(mode(&entry.path()), 0o600, "{:?}", entry.file_name());
+        }
+
+        // Restoring once more undoes it.
+        environments::restore_latest(&fixture.home.rt).unwrap();
+        assert_eq!(fixture.rows(), before_restore);
+    }
+
+    #[test]
+    fn a_restore_that_was_cut_short_between_its_two_moves_is_mended() {
+        let fixture = Fixture::new();
+        let before = fixture.rows();
+        // chatkeep died after it moved the store aside and before the backup was in place.
+        let aside = fixture
+            .store
+            .with_file_name("leveldb.chatkeep-replaced-4242");
+        fs::rename(&fixture.store, &aside).unwrap();
+
+        let store = fixture.store();
+        assert_eq!(store.accounts.keys().collect::<Vec<_>>(), [A, B]);
+        assert!(!aside.exists());
+        assert_eq!(fixture.rows(), before);
+        // And it takes a write again.
+        fixture
+            .write(&[change(A, vec![local("n", "New", 1, "/n")])])
+            .unwrap();
+    }
+
+    #[test]
+    fn a_backup_that_cannot_be_read_is_not_put_back_and_the_store_stays() {
+        let fixture = Fixture::new();
+        fixture
+            .write(&[change(A, vec![local("n", "New", 1, "/n")])])
+            .unwrap();
+        let written = fixture.rows();
+        let backup = fixture.backups().remove(0);
+        let table = table_file(&backup.join("leveldb"));
+        let whole = fs::read(&table).unwrap();
+        fs::write(&table, &whole[..whole.len() / 2]).unwrap();
+
+        let failure = environments::restore_latest(&fixture.home.rt).unwrap_err();
+        let Error::RestoreFailed { intact, reason, .. } = &failure else {
+            panic!("expected a failed restore, got {failure:?}");
+        };
+        assert!(intact, "{failure}");
+        assert!(reason.contains("the backup cannot be read"), "{reason}");
+        assert!(
+            failure
+                .to_string()
+                .ends_with("the storage of the Claude app is as it was"),
+            "{failure}"
+        );
+        assert_eq!(fixture.rows(), written);
+        let leftovers: Vec<_> = fs::read_dir(fixture.store.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name())
+            .collect();
+        assert_eq!(leftovers, ["leveldb"]);
+        // The copy made of what is there was of no use, so it is gone again.
+        assert_eq!(fixture.backups(), [backup]);
+    }
+
+    #[test]
+    fn a_damaged_table_file_is_cannot_be_read_and_never_ends_the_program() {
+        let fixture = Fixture::new();
+        let table = table_file(&fixture.store);
+        let whole = fs::read(&table).unwrap();
+        for keep in [1, 7, whole.len() / 2, whole.len() - 8] {
+            fs::write(&table, &whole[..keep]).unwrap();
+            let read = environments::read(&fixture.home.rt);
+            assert!(read.is_err(), "{keep} bytes of {} read fine", whole.len());
+            let before = fixture.tree();
+            let refused = fixture
+                .write(&[change(A, vec![local("n", "New", 1, "/n")])])
+                .unwrap_err();
+            assert!(matches!(refused, Error::Unchanged(_)), "{refused}");
+            assert!(
+                before == fixture.tree(),
+                "a write that could not start changed files"
+            );
+        }
+    }
+
+    #[test]
+    fn a_table_file_damaged_under_the_write_brings_the_backup_back() {
+        let fixture = Fixture::new();
+        let before = fixture.rows();
+        let failure = environments::write_observed(
+            &fixture.home.rt,
+            &[change(A, vec![local("n", "New", 1, "/n")])],
+            &mut |store| {
+                let table = table_file(store);
+                let whole = fs::read(&table).unwrap();
+                fs::write(&table, &whole[..7]).unwrap();
+            },
+        )
+        .unwrap_err();
+        let Error::Failed { recovery, .. } = &failure else {
+            panic!("expected a failed write, got {failure:?}");
+        };
+        assert_eq!(recovery, &Recovery::Restored(fixture.backups()[0].clone()));
+        assert_eq!(fixture.rows(), before);
+    }
+
+    #[test]
+    fn a_failed_write_whose_backup_cannot_be_put_back_says_where_the_backup_is() {
+        let mut fixture = Fixture::new();
+        // The app starts while chatkeep writes: the check after the write fails, and the
+        // store cannot be swapped under a running app.
+        fixture.home.rt.processes = Arc::new(AppearsLater(AtomicUsize::new(0)));
+        let failure = environments::write_observed(
+            &fixture.home.rt,
+            &[change(A, vec![local("n", "New", 1, "/n")])],
+            &mut |store| {
+                let mut db = DB::open(store, reopen()).unwrap();
+                db.put(&account_key(A), b"\x01damaged").unwrap();
+                db.flush().unwrap();
+                db.close().unwrap();
+            },
+        )
+        .unwrap_err();
+        let Error::Failed { recovery, .. } = &failure else {
+            panic!("expected a failed write, got {failure:?}");
+        };
+        let Recovery::NotRestored { backup, reason } = recovery else {
+            panic!("expected the backup not to be put back, got {recovery:?}");
+        };
+        assert!(reason.contains("is running (pid 77)"), "{reason}");
+        // The backup is whole and still there, and the error names it.
+        assert_eq!(backup, &fixture.backups()[0]);
+        assert!(backup.join("backup.json").is_file());
+        let text = failure.to_string();
+        assert!(text.contains("could NOT be put back"), "{text}");
+        assert!(text.contains(&backup.display().to_string()), "{text}");
+        // Once the app is quit, that backup can be put back by hand.
+        fixture.home.rt.processes = Arc::new(Processes(Vec::new()));
+        environments::restore_latest(&fixture.home.rt).unwrap();
+        assert_eq!(
+            fixture.stored(A)["state"]["presets"][0]["name"],
+            json!("Alpha")
+        );
+    }
+
+    #[test]
+    fn a_write_leaves_the_logs_of_the_app_alone_and_makes_private_files() {
+        let fixture = Fixture::new();
+        fs::write(fixture.store.join("LOG"), "the app's log").unwrap();
+        fs::write(fixture.store.join("LOG.old"), "the app's older log").unwrap();
+        for entry in fs::read_dir(&fixture.store).unwrap().flatten() {
+            fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        fixture
+            .write(&[change(A, vec![local("n", "New", 1, "/n")])])
+            .unwrap();
+        let read = |name: &str| fs::read_to_string(fixture.store.join(name)).unwrap();
+        assert_eq!(read("LOG"), "the app's log");
+        assert_eq!(read("LOG.old"), "the app's older log");
+        for entry in fs::read_dir(&fixture.store).unwrap().flatten() {
+            assert_eq!(mode(&entry.path()), 0o600, "{:?}", entry.file_name());
+        }
     }
 }

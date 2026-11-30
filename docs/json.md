@@ -998,11 +998,15 @@ Each entry of `conflicts`:
 | `agreed_before` | bool            | The accounts held one version at an earlier sync and changed it differently since.                   |
 | `waits`         | bool            | Choosing a version cannot be carried out now: the desktop app is open. Keeping them apart can.       |
 | `differs`       | array of string | The fields of the [environment](#environment) that are not the same in every version: `name`, `target`, `cwd`, `folders`, `folder_settings`, `model`, `effort`, `worktree`, `fast_mode`, and `other` for a difference those fields do not show. |
+| `also_changes`  | array of string | Always present. The names of other environments, in any account of the profile, whose model, effort, chip level or fast mode would change when one of the versions is picked: they start in the same folder as that version in an account that would get it. Empty when there are none. |
 | `versions`      | array           | The versions, the one used last first. Each is `{"accounts": [...], "environment": {...}}`: the `account/organization` of every account that holds it, and the [environment](#environment) itself. |
 
 `versions` holds one version when every account that lists the environment agrees, and it cannot
 be copied to another account: an environment there starts in the same folder with another model
 or effort, and the desktop app keeps one model and effort per folder. `differs` then names those.
+The same goes for an environment that is in `also_changes` of another one once that one was
+picked: its model or effort changed along, nobody chose that for it, so it is in `conflicts`
+itself until it is picked too, kept apart, or every account holds one version of it.
 
 #### Environment
 
@@ -1032,6 +1036,7 @@ or effort, and the desktop app keeps one model and effort per folder. `differs` 
       "agreed_before": true,
       "waits": false,
       "differs": ["cwd", "model"],
+      "also_changes": ["Api tests"],
       "versions": [
         {
           "accounts": ["9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d"],
@@ -1085,6 +1090,13 @@ start of it; ACCOUNT is an `account/organization` from `versions[].accounts`, th
 the start of that id. `--keep-apart KEY` leaves every version where it is and stops asking; when
 one of those versions changes later, the environment is in `conflicts` again.
 
+A picked version brings its model, effort and fast mode to its folder in every account that gets
+it, and so to every other environment of that account that starts in the same folder
+(`also_changes` of the conflict names them beforehand). Each of those is counted in `applied`
+as an update of its own, has a line in `warnings` (`choosing Api also changes the model of
+environment Api tests in ...`), and an `update` in the sync log. A dry run (`-n`) shows the
+same lines.
+
 Every change to the environments needs the desktop app quit. While it is open, `--remove`,
 `--restore` and `--use` for an environment change nothing and answer with a warning to quit the
 app and decide again; `--keep` and `--keep-apart` only change what chatkeep records, so they
@@ -1094,14 +1106,48 @@ work at once.
 
 `chatkeep claude sync restore-environments --json -y|-n`
 
-A write: it answers with a report, title `Restore environments (Claude Code)`. Before a sync
-changes the environments it copies the desktop app's page storage and the file that mirrors it
-to `~/.chatkeep/backups/environments/`, and keeps the newest 10 copies. This command puts the
-newest one back, so the environments of every account are as they were before the last sync that
-changed them. It fails with `failed` while the desktop app is open, and when there is no backup.
-With `-n` it only names the backup it would take, in `applied`. After it, the sync profiles no
-longer hold which version their accounts agreed on: environments that differ are in `conflicts`
-of `claude sync pending`, and no sync picks one of them.
+A write. Before a sync changes the environments it copies the desktop app's page storage and the
+file that mirrors it to `~/.chatkeep/backups/environments/`, one folder per write, and keeps the
+newest 10. This command puts the newest one back.
+
+That page storage is one database for the whole app. It holds the environments of every
+account, in a sync profile or not, and whatever else the app keeps there. **All of it goes back
+to the moment the backup was taken**: everything the app stored there since is replaced. So show
+the user how old the backup is (`backup.taken_at`) before running it with `-y`.
+
+What is there now is backed up first, the same way, so running the command once more undoes it.
+The old storage is only removed once the backup is in place and reads back as it should;
+otherwise it is moved back and the command fails with `failed`, saying that the storage is as it
+was. It also fails with `failed` while the desktop app is open, and when there is no backup.
+
+It answers with a report, title `Restore environments (Claude Code)`, plus `backup`:
+
+| Field       | Type           | Meaning                                                                                  |
+| ----------- | -------------- | ---------------------------------------------------------------------------------------- |
+| `path`      | string         | The folder of the backup that is put back.                                               |
+| `taken_at`  | time or null   | When that backup was taken: the moment the page storage goes back to.                    |
+| `kept_path` | string or null | The backup made of what was there until now. Null in a dry run (`-n`).                   |
+
+With `-n` nothing changes: `applied` and `backup` say which backup it would take. After a real
+run the sync profiles no longer hold which version their accounts agreed on: environments that
+differ are in `conflicts` of `claude sync pending`, and no sync picks one of them.
+
+```json
+{
+  "title": "Restore environments (Claude Code)",
+  "warnings": [],
+  "skipped": [],
+  "applied": [
+    "put all page storage of the Claude app, of every account, back to how it was on 2026-11-30 18:26 (2 hours ago), from the backup in ~/.chatkeep/backups/environments/20261130T172634.657Z"
+  ],
+  "rewritten_keys": [],
+  "backup": {
+    "path": "/Users/me/.chatkeep/backups/environments/20261130T172634.657Z",
+    "taken_at": "2026-11-30T17:26:34Z",
+    "kept_path": null
+  }
+}
+```
 
 ### `claude sync log`
 
@@ -1126,7 +1172,9 @@ For an environment, `changed` holds the parts of it that differed: `name`, `targ
 runs: the folder and what goes with it) and `settings` (model, effort, worktree and the like). A
 rename is an `update` with `name` in `changed`, under the new key. Choosing a version with
 `claude sync decide --use` logs an `update` for every account that changed, and
-`--keep-apart` logs a `keep` for every account. The watcher notes an environment that differs
+`--keep-apart` logs a `keep` for every account. Another environment that changes along with a
+picked version (it starts in the same folder of that account) is logged as an `update` too, with
+the fields that changed in `changed`: `model`, `effort`, `fast_mode` or `chip_level`. The watcher notes an environment that differs
 or was deleted once, with the environment in `chat`, and again when its versions change.
 
 ```json
@@ -1302,7 +1350,8 @@ Example (`chatkeep mv -n --json --profile default ~/projects/auth /tmp/new`):
 | `split`                                                                                                                                                            | each tool it ran for | Report plus `chats`, see [split](#split)                        |
 | `cursor save`, `cursor rx`, `cursor cache clear`                                                                                                                   | `cursor`             | Report                                                          |
 | `claude accounts cp`, `claude accounts name`, `claude accounts prune`, `claude cache clear`, `claude sync`, `claude sync set`, `claude sync add`, `claude sync rm` | `claude`             | Report                                                          |
-| `claude sync decide`, `claude sync restore-environments`                                                                                                           | `claude`             | Report                                                          |
+| `claude sync decide`                                                                                                                                               | `claude`             | Report                                                          |
+| `claude sync restore-environments`                                                                                                                                 | `claude`             | Report plus `backup`, see [there](#claude-sync-restore-environments) |
 | `claude sync auto on`, `claude sync auto off`                                                                                                                      | `claude`             | Report plus `auto` (the status afterwards)                      |
 | `queue rm`, `queue clear`, `queue retry`                                                                                                                           | `null`               | Report: one `applied` line per entry, `"<verb> <id> <command>"` |
 | `queue execute`                                                                                                                                                    | `null`               | Report plus `entries`, see [queue execute](#queue-execute)      |
@@ -1317,7 +1366,10 @@ Notes:
 - A change to the environments that has to wait for the desktop app to quit is a line in
   `warnings`, e.g. `2 environment changes wait until the Claude app is quit; sync again then`.
   So is a write of the environments that failed, in full: it names the backup that was put
-  back. The chats and scheduled tasks of that run are written all the same.
+  back, or the backup that could not be put back. So is a desktop app that was started while
+  chatkeep wrote: the line names the backup and `chatkeep claude sync restore-environments`.
+  And so is a store that cannot be read right now, for one whose files are damaged or were
+  caught half written. The chats and scheduled tasks of that run are written all the same.
 - `queue rm` and `queue retry` fail with `failed` for an unknown id, also in a dry run, as the
   real run would.
 

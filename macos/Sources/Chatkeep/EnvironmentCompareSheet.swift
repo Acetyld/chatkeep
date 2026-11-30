@@ -33,8 +33,8 @@ struct EnvironmentCompareSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("\u{201C}\(conflict.title)\u{201D} differs between accounts").font(.title2.weight(.semibold))
-                Text("An environment is a saved way to start work in the Claude app: folders, model and effort. Pick the one every account should have.")
+                Text(conflict.compareTitle).font(.title2.weight(.semibold))
+                Text(conflict.compareIntro)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -54,8 +54,15 @@ struct EnvironmentCompareSheet: View {
                             Label("The Claude app is open. Quit it to choose.", systemImage: "exclamationmark.triangle.fill")
                                 .foregroundStyle(Theme.warning)
                         }
-                        Text(agreement)
-                        Text("Model and effort belong to the folder in the Claude app: every environment on that folder gets them.")
+                        if let note = conflict.alsoChangesNote {
+                            Label(note, systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(Theme.warning)
+                        }
+                        Text(conflict.whyItWaits)
+                        // With one version the intro says this already.
+                        if !conflict.hasOneVersion {
+                            Text("Model and effort belong to the folder in the Claude app: every environment on that folder gets them.")
+                        }
                         // Also for a setting a newer tool names and this app has no row for.
                         if conflict.differs.contains(where: { $0 == .other || !$0.isKnown }) {
                             Text("The versions also differ in a setting not shown here.")
@@ -139,7 +146,8 @@ struct EnvironmentCompareSheet: View {
     private func cell(_ row: Row, in index: Int) -> some View {
         let lines = row.values[index]
         let height = row.values.map(\.count).max() ?? 1
-        let differs = conflict.differs.contains(row.field)
+        // With one version there is nothing next to it to differ from.
+        let differs = !conflict.hasOneVersion && conflict.differs.contains(row.field)
         return HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text(row.label)
                 .foregroundStyle(.secondary)
@@ -224,17 +232,6 @@ struct EnvironmentCompareSheet: View {
 
     // MARK: - Below the columns
 
-    /// Why chatkeep cannot pick a version by itself.
-    private var agreement: String {
-        guard conflict.agreedBefore else {
-            return "chatkeep has not synced it before, so it cannot tell which one you changed."
-        }
-        let accounts = versions.reduce(0) { $0 + $1.accounts.count }
-        return accounts == 2
-            ? "Both accounts changed it since the last sync."
-            : "The accounts changed it in different ways since the last sync."
-    }
-
     private var buttons: some View {
         GlassGroup(spacing: 8) {
             HStack(spacing: 8) {
@@ -242,7 +239,7 @@ struct EnvironmentCompareSheet: View {
                 Button("Cancel", role: .cancel) { dismiss() }
                     .secondaryActionStyle()
                     .keyboardShortcut(.cancelAction)
-                Button(versions.count == 2 ? "Keep Both As They Are" : "Keep All As They Are") {
+                Button(SyncDecisionsSheet.keepApart(conflict, title: true)) {
                     choose(.keepApart)
                     dismiss()
                 }

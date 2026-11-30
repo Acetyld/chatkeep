@@ -259,3 +259,38 @@ pub fn add(home: &Home, account: &str, preset: Value) {
         state["presets"].as_array_mut().unwrap().push(preset);
     });
 }
+
+/// Cut a table file of the store in half, as a copy taken while the app wrote it can be.
+/// The store gets a table file first when it has none.
+pub fn damage_table(home: &Home) {
+    let table = || {
+        fs::read_dir(dir(home))
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "ldb"))
+    };
+    if table().is_none() {
+        let mut db = DB::open(
+            dir(home),
+            Options {
+                write_buffer_size: 4096,
+                ..options(false)
+            },
+        )
+        .unwrap();
+        // Large enough to leave the write buffer.
+        db.put(
+            b"_https://example.com\0\x01filler",
+            "lorem ipsum ".repeat(2000).as_bytes(),
+        )
+        .unwrap();
+        db.put(b"_https://example.com\0\x01after", b"\x01x")
+            .unwrap();
+        db.flush().unwrap();
+        db.close().unwrap();
+    }
+    let table = table().expect("the store has a table file");
+    let whole = fs::read(&table).unwrap();
+    fs::write(&table, &whole[..whole.len() / 2]).unwrap();
+}

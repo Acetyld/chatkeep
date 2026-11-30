@@ -71,6 +71,13 @@ pub struct Environments {
     /// What the watcher logged about environments last, so it logs each state once.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub noted: BTreeSet<String>,
+    /// Environments whose model, effort, chip level or fast mode changed in an account
+    /// because the user picked a version of another environment in the same folder, each
+    /// with the fields that changed. Nobody decided that change for this environment, so it
+    /// is not carried to other accounts as if it were an edit: it waits for a choice until
+    /// every account holds one version of it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub touched: BTreeMap<String, Vec<String>>,
     /// The version the user picks in a decision, per environment: the preset of an account
     /// that holds it. Only a decision sets it, and it is never stored.
     #[serde(skip)]
@@ -85,6 +92,7 @@ impl Environments {
             && self.agreed.is_empty()
             && self.apart.is_empty()
             && self.noted.is_empty()
+            && self.touched.is_empty()
     }
 
     /// The records of the accounts `members` name. An account that left the profile takes its
@@ -187,6 +195,11 @@ pub struct Conflict {
     pub differs: Vec<String>,
     /// The version used last first; one never used last.
     pub versions: Vec<Version>,
+    /// The names of other environments, in any account of the profile, whose model, effort,
+    /// chip level or fast mode would change when one of the versions is picked: they start in
+    /// the same folder as that version in an account that would get it, and the app keeps
+    /// those values once per folder.
+    pub also_changes: Vec<String>,
 }
 
 impl Conflict {
@@ -280,6 +293,22 @@ pub struct EnvironmentPlan {
     pub seen: Option<Seen>,
     /// Two versions the user picked that cannot both hold in one account, in words.
     pub clash: Option<String>,
+    /// The other environments a picked version changes along with it. Each has an update
+    /// among `steps`.
+    pub also: Vec<Also>,
+}
+
+/// An environment whose model, effort, chip level or fast mode changes in one account
+/// because a version of another environment in the same folder was picked for that account.
+#[derive(Debug, Clone)]
+pub struct Also {
+    /// The environment that changes along, and the first profile member of the account.
+    pub key: String,
+    pub account: String,
+    /// The fields that change, as a conflict's `differs` names them.
+    pub fields: Vec<String>,
+    /// What happens, in a sentence for the report.
+    pub line: String,
 }
 
 /// One account of the profile, with the members that name it. Members of one account share
@@ -445,8 +474,10 @@ fn listed(store: &page::Store, id: &str) -> Listed {
 }
 
 /// The last read of the store, with the folder it is in and the stamp of the files it was
-/// made from. The watcher plans a sync whenever a chat list changes, which is far more often
-/// than the environments do; while the store's files are the same, it is not copied again.
+/// made from. The watcher plans a sync whenever a chat list changes, and each plan needs the
+/// environments; while the store's files are the same, the store is not copied again. The
+/// stamp changes whenever the app writes anything to its page storage, which is far more
+/// often than the environments change, so this saves the copy only between such writes.
 static LAST_READ: Mutex<Option<(PathBuf, String, StoreRead)>> = Mutex::new(None);
 
 fn read_store(rt: &Runtime) -> Result<StoreRead> {
@@ -636,6 +667,7 @@ impl Lists<'_> {
             records.apart.contains_key(key)
                 || records.chosen.contains_key(key)
                 || records.kept.contains_key(key)
+                || records.touched.contains_key(key)
         };
         if decided(old) || decided(new) {
             return false;
@@ -656,6 +688,57 @@ impl Lists<'_> {
             }
         }
         renamed
+    }
+
+    /// Whether every account that can be read holds one and the same version of `key`,
+    /// apart from the accounts that deleted it.
+    fn everywhere_equal(&self, key: &str) -> bool {
+        if self.unsure(key) {
+            return false;
+        }
+        let holders = self.holders(key);
+        let Some((_, first)) = holders.first() else {
+            return false;
+        };
+        let wanted = first.shared();
+        self.readable().all(|index| match self.holds(index, key) {
+            Some(own) => own.shared() == wanted,
+            None => self.recorded(index, key),
+        })
+    }
+
+    /// The other environments whose place values change when one of `versions` of `key` is
+    /// picked: in each account that would get the version, the ones that start in the same
+    /// place with other values.
+    fn also_changes(&self, key: &str, versions: &[Version]) -> Vec<String> {
+        let mut names: BTreeSet<String> = BTreeSet::new();
+        for version in versions {
+            let place = place_of(&version.preset);
+            let values = place_values(&version.preset);
+            for index in self.readable() {
+                let Some(held) = self.held(index) else {
+                    continue;
+                };
+                match held.presets.get(key) {
+                    Some(own) if own.shared() == version.shared => continue,
+                    // An account that deleted it does not get it back by a pick.
+                    None if self.recorded(index, key) => continue,
+                    _ => {}
+                }
+                names.extend(
+                    held.presets
+                        .iter()
+                        .filter(|(other, preset)| {
+                            other.as_str() != key
+                                && place.is_some()
+                                && place_of(&preset.json) == place
+                                && place_values(&preset.json) != values
+                        })
+                        .map(|(_, preset)| preset.name.clone()),
+                );
+            }
+        }
+        names.into_iter().collect()
     }
 
     /// The versions the accounts in `holders` hold, the one used last first.
@@ -985,6 +1068,23 @@ impl Planner<'_> {
                 Outcome::Settled(version) => (version, false),
                 Outcome::Chosen(version) => (version, true),
             };
+            // Its model or effort changed along with another environment the user picked.
+            // That was no edit of this one, so it does not go to the other accounts by
+            // itself: it waits until the user picks it too, or every account holds it so.
+            if !forced
+                && let Some(fields) = lists.records.touched.get(key)
+                && !lists.everywhere_equal(key)
+            {
+                let conflict = self.conflict(key, &holders, Some(fields));
+                self.plan.notes.push(format!(
+                    "environment {} waits for a choice: its {} changed when another environment in the same folder was chosen, so it is not copied on its own; choose a version with chatkeep claude sync decide {}, or in the Chatkeep app",
+                    conflict.title,
+                    place_words(fields),
+                    self.profile
+                ));
+                self.plan.conflicts.push(conflict);
+                continue;
+            }
             for index in lists.readable().filter(|index| !deleted_in.contains(index)) {
                 let own = lists.holds(index, key).map(|own| (key.as_str(), own));
                 self.bring(index, own, key, version, forced);
@@ -1053,12 +1153,17 @@ impl Planner<'_> {
         }
     }
 
-    fn conflict(&self, key: &str, holders: &[(usize, &Preset)], clash: Option<&Clash>) -> Conflict {
+    /// The conflict for `key`. `fields` are the place values that stand in the way when the
+    /// accounts that list it all hold one version.
+    fn conflict(
+        &self,
+        key: &str,
+        holders: &[(usize, &Preset)],
+        fields: Option<&Vec<String>>,
+    ) -> Conflict {
         let versions = self.lists.versions(holders);
-        let differs = match clash {
-            // Every account that lists it holds one version: what stands in the way is what
-            // its place holds in the account it cannot go to.
-            Some(clash) if versions.len() < 2 => clash.fields.clone(),
+        let differs = match fields {
+            Some(fields) if versions.len() < 2 => fields.clone(),
             _ => differs(&versions),
         };
         Conflict {
@@ -1070,6 +1175,7 @@ impl Planner<'_> {
             agreed_before: self.lists.agreed_before(key, holders),
             waits: self.waits,
             differs,
+            also_changes: self.lists.also_changes(key, &versions),
             versions,
         }
     }
@@ -1090,7 +1196,7 @@ impl Planner<'_> {
         }
         for clash in &blocked {
             let holders = self.lists.holders(&clash.key);
-            let conflict = self.conflict(&clash.key, &holders, Some(clash));
+            let conflict = self.conflict(&clash.key, &holders, Some(&clash.fields));
             self.plan.conflicts.push(conflict);
             self.plan.notes.push(format!(
                 "environment {} cannot be {} {}: environment {} there starts in the same folder with another {}, and the Claude app keeps one of those per folder; choose a version with chatkeep claude sync decide {}, or in the Chatkeep app",
@@ -1108,6 +1214,7 @@ impl Planner<'_> {
         self.plan
             .conflicts
             .sort_by(|one, other| one.key.cmp(&other.key));
+        self.name_side_effects();
         for draft in std::mem::take(&mut self.drafts) {
             let mut step = self.step(
                 draft.index,
@@ -1167,9 +1274,59 @@ impl Planner<'_> {
         }
     }
 
-    /// The environments account `index` lists once the drafts are made: per preset id, its
-    /// key, name, place and place values, and the draft that makes it so.
-    fn after(&self, index: usize) -> Vec<Placed<'_>> {
+    /// A picked version brings its model, effort, chip level and fast mode to its folder in
+    /// the account, and with that to every other environment that starts there. Each of
+    /// those gets an update of its own, so the report and the log name it, and a line that
+    /// says why.
+    fn name_side_effects(&mut self) {
+        let mut drafts = Vec::new();
+        let mut also = Vec::new();
+        for index in self.lists.readable() {
+            for one in self.after(index) {
+                let (Some(preset), Some(by), None) = (one.preset, one.moved_by, one.draft) else {
+                    continue;
+                };
+                let was = place_values(&preset.json);
+                let fields = place_fields(&was, &one.values);
+                let account = &self.lists.accounts[index];
+                also.push(Also {
+                    key: one.key.to_string(),
+                    account: account.members[0].clone(),
+                    fields: fields.clone(),
+                    line: format!(
+                        "choosing {by} also changes the {} of environment {} in {}: both start in the same folder, and the Claude app keeps one of those per folder",
+                        place_words(&fields),
+                        preset.name,
+                        account.named()
+                    ),
+                });
+                drafts.push(Draft {
+                    index,
+                    key: one.key.to_string(),
+                    action: Action::Update,
+                    title: preset.name.clone(),
+                    preset: with_place_values(&preset.json, &one.values),
+                    replaces: Some(preset.id.clone()),
+                    from: Some(one.key.to_string()),
+                    forced: true,
+                    // In the log a chip level is named, where a conflict says `other`.
+                    changed: fields
+                        .iter()
+                        .map(|field| match field.as_str() {
+                            "other" => "chip_level".to_string(),
+                            _ => field.clone(),
+                        })
+                        .collect(),
+                });
+            }
+        }
+        self.drafts.extend(drafts);
+        self.plan.also.extend(also);
+    }
+
+    /// The environments account `index` lists once the drafts are made, each with the
+    /// values of its own preset or draft.
+    fn drafted(&self, index: usize) -> Vec<Placed<'_>> {
         let Some(held) = self.lists.held(index) else {
             return Vec::new();
         };
@@ -1187,6 +1344,8 @@ impl Planner<'_> {
                     place: place_of(json),
                     values: place_values(json),
                     draft,
+                    preset: Some(preset),
+                    moved_by: None,
                 }
             })
             .collect();
@@ -1200,8 +1359,34 @@ impl Planner<'_> {
                     place: place_of(&draft.preset),
                     values: place_values(&draft.preset),
                     draft: Some(draft),
+                    preset: None,
+                    moved_by: None,
                 }),
         );
+        found
+    }
+
+    /// [`Self::drafted`], with what a picked version does to its folder: every environment
+    /// of the account that starts there and has no draft of its own takes the values of the
+    /// picked version, as the app keeps them once per folder.
+    fn after(&self, index: usize) -> Vec<Placed<'_>> {
+        let mut found = self.drafted(index);
+        let picked: Vec<(Option<String>, PlaceDefaults, &str)> = found
+            .iter()
+            .filter_map(|one| {
+                let draft = one.draft.filter(|draft| draft.forced)?;
+                Some((one.place.clone(), one.values.clone(), draft.title.as_str()))
+            })
+            .collect();
+        for one in found.iter_mut().filter(|one| one.draft.is_none()) {
+            let by = picked.iter().find(|(place, values, _)| {
+                place.is_some() && *place == one.place && *values != one.values
+            });
+            if let Some((_, values, by)) = by {
+                one.values = values.clone();
+                one.moved_by = Some(by);
+            }
+        }
         found
     }
 
@@ -1240,7 +1425,7 @@ impl Planner<'_> {
     /// values: the app keeps one set per place, so both cannot hold.
     fn forced_clash(&self) -> Option<String> {
         for index in self.lists.readable() {
-            let after = self.after(index);
+            let after = self.drafted(index);
             let picked: Vec<&Placed> = after
                 .iter()
                 .filter(|one| one.draft.is_some_and(|draft| draft.forced))
@@ -1271,6 +1456,44 @@ struct Placed<'a> {
     place: Option<String>,
     values: PlaceDefaults,
     draft: Option<&'a Draft>,
+    /// Its preset in the account now; none for one that is added.
+    preset: Option<&'a Preset>,
+    /// The name of the picked version that brings its values to this one's folder.
+    moved_by: Option<&'a str>,
+}
+
+/// `preset` with the model, effort, chip level and fast mode in `values`, and everything
+/// else as it is.
+fn with_place_values(preset: &Value, values: &PlaceDefaults) -> Value {
+    let mut preset = preset.clone();
+    let Some(object) = preset.as_object_mut() else {
+        return preset;
+    };
+    let mut settings = object
+        .get("settings")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for (key, text) in [
+        ("modelId", &values.model_id),
+        ("effort", &values.effort),
+        ("chipLevel", &values.chip_level),
+    ] {
+        match text {
+            Some(text) => settings.insert(key.to_string(), json!(text)),
+            None => settings.shift_remove(key),
+        };
+    }
+    match values.fast_mode {
+        Some(fast) => settings.insert("fastMode".to_string(), json!(fast)),
+        None => settings.shift_remove("fastMode"),
+    };
+    if settings.is_empty() {
+        object.shift_remove("settings");
+    } else {
+        object.insert("settings".to_string(), Value::Object(settings));
+    }
+    preset
 }
 
 /// The summary fields in which two sets of place values differ. The chip level is not in
@@ -1557,6 +1780,11 @@ pub fn remember(
         }
     }
     after.agreed.retain(|key, _| after.base.contains_key(key));
+    // An environment that changed along with a picked one stops waiting once every account
+    // holds one version of it, or none lists it anymore.
+    after
+        .touched
+        .retain(|key, _| all.contains(key) && !lists.everywhere_equal(key));
     // A kept environment no account lists anymore has nothing left to keep, and an account
     // that lists it again no longer counts as having deleted it. An account that cannot be
     // read has not listed it again.
@@ -1670,10 +1898,16 @@ pub fn write<'a>(rt: &Runtime, seen: Option<&Seen>, run: &[&'a Step]) -> Wrote<'
             let mut warnings = Vec::new();
             match outcome.app_after {
                 AppCheck::Clear => {}
-                AppCheck::Running(_) => warnings.push(
-                    "the Claude app was started while chatkeep wrote the environments, so it may still show the old ones or write them back; quit it and sync again"
-                        .to_string(),
-                ),
+                AppCheck::Running(_) => warnings.push(format!(
+                    "the Claude app was started while chatkeep wrote the environments, so it may still show the old ones or write them back; quit it and sync again{}",
+                    match &outcome.backup {
+                        Some(backup) => format!(
+                            ". What the app held before this write is in the backup in {}; with the app quit, chatkeep claude sync restore-environments puts it back",
+                            ui::home_relative(&backup.display().to_string())
+                        ),
+                        None => String::new(),
+                    }
+                )),
                 AppCheck::Unknown(why) => warnings.push(format!(
                     "the environments were written, but whether the Claude app was started meanwhile is not known ({why}); if it shows old environments, quit it and sync again"
                 )),
@@ -1709,8 +1943,8 @@ fn waiting_for(refusal: &Refusal, count: usize) -> String {
     }
 }
 
-/// Put the newest backup of the app's environments back. Returns the backup's folder.
-pub fn restore(rt: &Runtime) -> std::result::Result<PathBuf, page::Error> {
+/// Put the newest backup of the app's page storage back. Returns what was put back.
+pub fn restore(rt: &Runtime) -> std::result::Result<page::Restored, page::Error> {
     page::restore_latest(rt)
 }
 

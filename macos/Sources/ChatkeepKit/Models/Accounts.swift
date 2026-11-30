@@ -164,7 +164,7 @@ public struct SyncPending: Codable, Sendable, Hashable, ResultPayload {
         /// The `account/organization` of every account that still lists it.
         public var listedIn: [String]
         /// Removing it has to wait: the desktop app is open with an account that lists it. For an
-        /// environment this holds while the app is open at all.
+        /// environment this holds while the app is open at all, and putting it back waits too.
         public var removeWaits: Bool
         /// For an environment: the version that is still listed. Missing for chats and tasks.
         public var environment: EnvironmentSummary?
@@ -172,6 +172,18 @@ public struct SyncPending: Codable, Sendable, Hashable, ResultPayload {
         public var id: String { chat }
         public var isTask: Bool { kind == .task }
         public var isEnvironment: Bool { kind == .environment }
+
+        /// Whether a decision cannot be carried out now. Keeping never waits: it only changes
+        /// what chatkeep records. Putting back waits for an environment alone, as the open
+        /// desktop app would write its own list of environments back over it.
+        public func waits(for decision: SyncDecision) -> Bool {
+            guard removeWaits else { return false }
+            switch decision {
+            case .remove: return true
+            case .keep: return false
+            case .restore: return isEnvironment
+            }
+        }
     }
 
     /// An environment whose versions differ between the accounts of a profile, so no version can
@@ -199,8 +211,53 @@ public struct SyncPending: Codable, Sendable, Hashable, ResultPayload {
         public var differs: [EnvironmentSummary.Field]
         /// The most recently used first.
         public var versions: [Version]
+        /// The names of other environments whose model or effort changes when a version is
+        /// picked: the desktop app keeps one model and effort per folder. Missing from older
+        /// tools.
+        public var alsoChanges: [String]
 
         public var id: String { key }
+
+        /// Every account that lists it agrees, so there is nothing to compare: it waits because
+        /// it cannot be copied to the other accounts as it is.
+        public var hasOneVersion: Bool { versions.count == 1 }
+
+        /// The title of the sheet that shows its versions.
+        public var compareTitle: String {
+            hasOneVersion
+                ? "\u{201C}\(title)\u{201D} shares a folder with another environment"
+                : "\u{201C}\(title)\u{201D} differs between accounts"
+        }
+
+        /// What that sheet is for, under its title.
+        public var compareIntro: String {
+            hasOneVersion
+                ? "Model and effort belong to the folder in the Claude app. Copying this environment to the other accounts changes the other environment in that folder there."
+                : "An environment is a saved way to start work in the Claude app: folders, model and effort. Pick the one every account should have."
+        }
+
+        /// Why chatkeep cannot settle it by itself, as a sentence.
+        public var whyItWaits: String {
+            if hasOneVersion {
+                return "This environment cannot go to the other accounts without changing another environment in the same folder there."
+            }
+            guard agreedBefore else {
+                return "chatkeep has not synced it before, so it cannot tell which one you changed."
+            }
+            let accounts = versions.reduce(0) { $0 + $1.accounts.count }
+            return accounts == 2
+                ? "Both accounts changed it since the last sync."
+                : "The accounts changed it in different ways since the last sync."
+        }
+
+        /// What picking a version does beyond this environment, as a sentence: `Picking a version
+        /// also changes the model and effort of “api” and “web”`. Nothing when it changes no
+        /// other environment.
+        public var alsoChangesNote: String? {
+            guard !alsoChanges.isEmpty else { return nil }
+            let names = alsoChanges.map { "\u{201C}\($0)\u{201D}" }
+            return "Picking a version also changes the model and effort of \(Words.list(names))"
+        }
 
         /// What differs, in words: `folders and model`. The folder work starts in and the other
         /// folders are both folders here, so the phrase never says folder twice.
@@ -262,6 +319,21 @@ public struct SyncPending: Codable, Sendable, Hashable, ResultPayload {
         case (false, true): return "Deleted Scheduled Tasks"
         default: return "Deleted Chats"
         }
+    }
+}
+
+extension SyncPending.Conflict {
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        key = try container.decode(String.self, forKey: .key)
+        kind = try container.decode(SyncKind.self, forKey: .kind)
+        title = try container.decode(String.self, forKey: .title)
+        agreedBefore = try container.decode(Bool.self, forKey: .agreedBefore)
+        waits = try container.decode(Bool.self, forKey: .waits)
+        differs = try container.decode([EnvironmentSummary.Field].self, forKey: .differs)
+        versions = try container.decode([Version].self, forKey: .versions)
+        // A tool from before it told which other environments a pick changes writes none.
+        alsoChanges = try container.decodeIfPresent([String].self, forKey: .alsoChanges) ?? []
     }
 }
 

@@ -3181,9 +3181,13 @@ mod environments {
         assert_eq!(keys, ["env:api", "env:other"]);
         assert_eq!(plan.conflicts[0].differs, ["model"]);
         assert_eq!(plan.conflicts[0].versions.len(), 1);
+        // Each conflict names the environment a pick would change along with it.
+        assert_eq!(plan.conflicts[0].also_changes, ["Other"]);
+        assert_eq!(plan.conflicts[1].also_changes, ["Api"]);
         assert_eq!(page::names(&home, B), ["Other"]);
 
-        // Choosing the version says: make it so. The folder in B takes the model with it.
+        // Choosing the version says: make it so. The folder in B takes the model with it,
+        // and the report and the log name the other environment that changes with it.
         let report = decide(
             &home,
             &[],
@@ -3191,7 +3195,37 @@ mod environments {
         );
         assert_eq!(
             about(&report.applied),
-            [format!("add 1 environment (work) -> {B}")]
+            [
+                format!("add 1 environment (work) -> {B}"),
+                format!("update 1 environment (work) -> {B}")
+            ]
+        );
+        assert_eq!(
+            about(&report.warnings),
+            [format!(
+                "choosing Api also changes the model of environment Other in {B_ORG}: both start in the same folder, and the Claude app keeps one of those per folder"
+            )]
+        );
+        let logged: Vec<(String, String, String, Vec<String>)> = environment_log(&home)
+            .into_iter()
+            .map(|entry| (entry.action, entry.chat, entry.account, entry.changed))
+            .collect();
+        assert_eq!(
+            logged,
+            [
+                (
+                    "add".to_string(),
+                    "env:api".to_string(),
+                    B_ORG.to_string(),
+                    vec![]
+                ),
+                (
+                    "update".to_string(),
+                    "env:other".to_string(),
+                    B_ORG.to_string(),
+                    vec!["model".to_string()]
+                ),
+            ]
         );
         assert_eq!(page::names(&home, B), ["Api", "Other"]);
         let state = page::state(&home, B);
@@ -3202,13 +3236,118 @@ mod environments {
         for preset in state["presets"].as_array().unwrap() {
             assert_eq!(preset["settings"]["modelId"], json!("opus"), "{preset}");
         }
-        // Now nothing stands in the way of the other one.
-        let report = run(&home, false);
+        // Nobody chose that change for the other one, so no sync carries it on to A as if it
+        // were an edit: it still waits, and the sync says why.
+        assert_eq!(
+            records(&home)["work"]["touched"]["env:other"],
+            json!(["model"])
+        );
+        for _ in 0..2 {
+            let report = run(&home, false);
+            assert!(about(&report.applied).is_empty(), "{:?}", report.applied);
+            assert!(
+                report.warnings.iter().any(|line| line
+                    == "environment Other waits for a choice: its model changed when another environment in the same folder was chosen, so it is not copied on its own; choose a version with chatkeep claude sync decide work, or in the Chatkeep app"),
+                "{:?}",
+                report.warnings
+            );
+        }
+        assert_eq!(page::names(&home, A), ["Api"]);
+        let plan = planned(&home);
+        let [waits] = plan.conflicts.as_slice() else {
+            panic!("one conflict, got {:?}", plan.conflicts);
+        };
+        assert_eq!((waits.key.as_str(), waits.versions.len()), ("env:other", 1));
+        assert_eq!(waits.differs, ["model"]);
+        assert!(waits.also_changes.is_empty());
+
+        // Chosen, it goes, and with every account holding it nothing waits anymore.
+        let report = decide(
+            &home,
+            &[],
+            &[("env:other", sync::Resolution::Use(B.to_string()))],
+        );
         assert_eq!(
             about(&report.applied),
             [format!("add 1 environment (work) -> {A}")]
         );
+        assert!(about(&report.warnings).is_empty(), "{:?}", report.warnings);
         assert!(planned(&home).conflicts.is_empty());
+        assert!(records(&home)["work"].get("touched").is_none());
+        assert!(about(&run(&home, false).applied).is_empty());
+    }
+
+    #[test]
+    fn an_environment_that_changed_along_does_not_travel_to_an_account_that_was_left_out() {
+        let home = Home::new();
+        let app = home.folder("app");
+        two_accounts(&home);
+        home.desktop_entry(C, "org-c", "one", SESSION, &app);
+        sync::set_profile(
+            &home.rt,
+            "work",
+            &["aaaa".to_string(), "bbbb".to_string(), "cccc".to_string()],
+        )
+        .unwrap();
+        // B and C agree on Site. All three hold Api; C deletes it later and keeps that.
+        let site = |id: &str| page::local(id, "Site", "/work", 1000);
+        page::create(
+            &home,
+            &[
+                (A, vec![api("a1", "/work", 3000)]),
+                (B, vec![api("b1", "/work", 2000), site("b2")]),
+                (C, vec![api("c1", "/work", 2000), site("c2")]),
+            ],
+        );
+        page::set_model(&home, A, "/work", "opus");
+        page::set_model(&home, B, "/work", "sonnet");
+        page::set_model(&home, C, "/work", "sonnet");
+        run(&home, false);
+        // Site is kept apart from A for now, so only Api is in question.
+        page::delete(&home, C, "Api");
+        run(&home, false);
+        decide(&home, &[("env:api", sync::Choice::Keep)], &[]);
+        let plan = planned(&home);
+        let api_conflict = plan
+            .conflicts
+            .iter()
+            .find(|conflict| conflict.key == "env:api")
+            .unwrap();
+        // C deleted Api, so a pick does not reach it: only B's Site would change along.
+        assert_eq!(api_conflict.also_changes, ["Site"]);
+
+        let report = decide(
+            &home,
+            &[],
+            &[("env:api", sync::Resolution::Use(A.to_string()))],
+        );
+        assert!(
+            report.warnings.iter().any(|line| line
+                == &format!(
+                    "choosing Api also changes the model of environment Site in {B_ORG}: both start in the same folder, and the Claude app keeps one of those per folder"
+                )),
+            "{:?}",
+            report.warnings
+        );
+        let model = |account: &str| {
+            page::preset(&home, account, "Site").unwrap()["settings"]["modelId"].clone()
+        };
+        assert_eq!(model(B), json!("opus"));
+        assert_eq!(model(C), json!("sonnet"));
+
+        // B's Site differs from the one it agreed on with C, but nobody edited it: C keeps
+        // its own until the user chooses.
+        let report = run(&home, false);
+        assert!(about(&report.applied).is_empty(), "{:?}", report.applied);
+        assert_eq!(model(C), json!("sonnet"));
+        let plan = planned(&home);
+        let site_conflict = plan
+            .conflicts
+            .iter()
+            .find(|conflict| conflict.key == "env:site")
+            .unwrap();
+        assert_eq!(site_conflict.versions.len(), 2);
+        assert_eq!(site_conflict.differs, ["model"]);
     }
 
     #[test]
@@ -3356,12 +3495,14 @@ mod environments {
         assert!(records(&home)["work"].get("base").is_none());
         let note = notes(&home);
         assert!(
-            note.last()
-                .unwrap()
-                .title
-                .starts_with("put the Claude app's environments back from the backup in"),
+            note.last().unwrap().title.starts_with(
+                "put all page storage of the Claude app, of every account, back to how it was on"
+            ),
             "{note:?}"
         );
+        // What was there before the restore is a backup too.
+        let backups = home.rt.layout.backup_root().join("environments");
+        assert_eq!(fs::read_dir(backups).unwrap().count(), 2);
         // B held it at the last sync and no longer does: that waits for a decision.
         let report = run(&home, false);
         assert!(about(&report.applied).is_empty(), "{:?}", report.applied);
@@ -3478,5 +3619,125 @@ mod environments {
         )
         .unwrap_err();
         assert!(format!("{named:#}").contains("is an action"), "{named:#}");
+    }
+
+    #[test]
+    fn a_half_copied_store_never_ends_a_sync() {
+        let home = Home::new();
+        let (a_dir, b_dir) = two_task_lists(&home, &[task("mail", "0 12 * * *", None)], &[]);
+        page::create(
+            &home,
+            &[
+                (A, vec![api("a1", "/work/api", 2000)]),
+                (B, vec![api("b1", "/work/api", 2000)]),
+            ],
+        );
+        // The environments are on record, so the sync has something to say about them.
+        let config = sync::load(&home.rt.layout.chatkeep_home).unwrap();
+        let plan = sync::plan(&home.rt, "work", &config.profiles["work"]).unwrap();
+        let mut dry = home.rt.clone();
+        dry.dry_run = true;
+        sync::execute(&dry, &plan, false, "manual").unwrap();
+        fs::write(
+            sync::environments_path(&home.rt.layout.chatkeep_home),
+            json!({"work": {"known": {A: {"env:api": "a1"}, B: {"env:api": "b1"}}}}).to_string(),
+        )
+        .unwrap();
+        page::damage_table(&home);
+
+        let report = run(&home, false);
+        let notes = about(&report.warnings);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].starts_with(
+                "environments left alone: the Claude app's storage cannot be read right now"
+            ),
+            "{notes:?}"
+        );
+        // Chats and tasks go on.
+        assert_eq!(chat_count(&a_dir), 3);
+        assert_eq!(chat_count(&b_dir), 3);
+        assert_eq!(task_ids(&b_dir), ["mail"]);
+        // So does the watcher, and what is asked about what waits.
+        let mut last = String::new();
+        sync::watch_round(&home.rt, None, &mut last).unwrap();
+        assert!(planned(&home).pending().is_empty());
+    }
+
+    /// The desktop app shows up as soon as the file beside the store is written: after
+    /// chatkeep's last look before the write, and before its look after it.
+    struct StartsDuringTheWrite(PathBuf);
+
+    impl chatkeep::cursor::process::ProcessSource for StartsDuringTheWrite {
+        fn processes(&self) -> anyhow::Result<Vec<chatkeep::cursor::process::ProcessInfo>> {
+            Ok(if self.0.exists() {
+                vec![process(7, DESKTOP_APP)]
+            } else {
+                Vec::new()
+            })
+        }
+    }
+
+    #[test]
+    fn an_app_started_during_the_write_is_told_with_the_backup_and_how_to_put_it_back() {
+        let mut home = Home::new();
+        setup(&home, vec![api("a1", "/work/api", 2000)], Vec::new());
+        home.rt.processes = std::sync::Arc::new(StartsDuringTheWrite(page::mirror(&home)));
+        let report = run(&home, false);
+        assert_eq!(
+            about(&report.applied),
+            [format!("add 1 environment (work) -> {B}")]
+        );
+        let backups = home.rt.layout.backup_root().join("environments");
+        let backup = fs::read_dir(backups)
+            .unwrap()
+            .flatten()
+            .next()
+            .unwrap()
+            .path();
+        let warned: Vec<&String> = report
+            .warnings
+            .iter()
+            .filter(|line| line.starts_with("the Claude app was started while chatkeep wrote"))
+            .collect();
+        assert_eq!(warned.len(), 1, "{:?}", report.warnings);
+        assert!(
+            warned[0].contains(&backup.file_name().unwrap().to_string_lossy().to_string()),
+            "{warned:?}"
+        );
+        assert!(
+            warned[0].contains("chatkeep claude sync restore-environments puts it back"),
+            "{warned:?}"
+        );
+    }
+
+    #[test]
+    fn environment_records_that_cannot_be_written_are_a_warning_and_no_failure() {
+        let home = Home::new();
+        let (a_one, _, b_two, _) = two_accounts(&home);
+        page::create(
+            &home,
+            &[(A, vec![api("a1", "/work/api", 2000)]), (B, Vec::new())],
+        );
+        // A folder where the records file belongs: nothing can be written there.
+        let records = sync::environments_path(&home.rt.layout.chatkeep_home);
+        fs::create_dir_all(&records).unwrap();
+        let report = run(&home, false);
+        assert_eq!(chat_count(a_one.parent().unwrap()), 3);
+        assert_eq!(chat_count(b_two.parent().unwrap()), 3);
+        assert_eq!(
+            about(&report.applied),
+            [format!("add 1 environment (work) -> {B}")]
+        );
+        assert_eq!(page::names(&home, B), ["Api"]);
+        let warned = about(&report.warnings);
+        assert_eq!(warned.len(), 1, "{warned:?}");
+        assert!(
+            warned[0].starts_with("what chatkeep records about environments could not be saved in"),
+            "{warned:?}"
+        );
+        // The chat records of that run are saved.
+        let saved = fs::read_to_string(sync::config_path(&home.rt.layout.chatkeep_home)).unwrap();
+        assert!(saved.contains(THIRD), "{saved}");
     }
 }

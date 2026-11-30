@@ -259,6 +259,7 @@ struct DecodingTests {
         #expect(conflict.waits == false)
         #expect(conflict.differs == [.folders, .model, .folderSettings])
         #expect(conflict.differences == "folders, model and folder settings")
+        #expect(conflict.alsoChanges == ["infra hotfix", "Infra docs"])
         #expect(conflict.versions.map(\.accounts) == [
             ["9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d"],
             ["1d2c3b4a-0000-4000-8000-000000000001/d68212da-94ca-4311-9743-1c72b0f9362b"],
@@ -280,6 +281,9 @@ struct DecodingTests {
         #expect(sideProjects.chats.isEmpty)
         let waiting = try #require(sideProjects.conflicts.first)
         #expect(waiting.waits)
+        // A tool from before `also_changes` writes no such key.
+        #expect(waiting.alsoChanges.isEmpty)
+        #expect(waiting.alsoChangesNote == nil)
         #expect(waiting.agreedBefore)
         #expect(waiting.differs == [.name, .other, .unknown("sandbox_mode")])
         #expect(waiting.differences == "name, other settings and sandbox mode")
