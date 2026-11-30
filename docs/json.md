@@ -958,23 +958,23 @@ One result, `tool: "claude"`. `data`:
 
 `chatkeep claude sync pending --json [PROFILE]`
 
-The chats that one account deleted while another account of the profile still lists them. They
-wait for a decision. One result, `tool: "claude"`. `data` is `{"profiles": [...]}`, one row per
-sync profile:
+The chats and scheduled tasks that one account deleted while another account of the profile still
+lists them. They wait for a decision. One result, `tool: "claude"`. `data` is
+`{"profiles": [...]}`, one row per sync profile:
 
 | Field   | Type           | Meaning                                                    |
 | ------- | -------------- | ---------------------------------------------------------- |
 | `name`  | string         | The sync profile.                                          |
 | `error` | string or null | Why this profile could not be read. `chats` is then empty. |
-| `chats` | array          | The chats that wait, see below.                            |
+| `chats` | array          | The chats and scheduled tasks that wait, see below.        |
 
-Each chat:
+Each chat or scheduled task:
 
 | Field          | Type            | Meaning                                                                |
 | -------------- | --------------- | ---------------------------------------------------------------------- |
 | `kind`         | string          | `chat`, or `task` for a scheduled task of the desktop app.             |
 | `chat`         | string          | The chat id, or `task:ID` for a task; pass it to `claude sync decide`. |
-| `title`        | string or null  | The chat title.                                                        |
+| `title`        | string or null  | The chat title, or the name of the scheduled task.                     |
 | `deleted_in`   | array of string | The `account/organization` of every account that deleted it.           |
 | `listed_in`    | array of string | The `account/organization` of every account that still lists it.       |
 | `remove_waits` | bool            | Removing it has to wait: the desktop app is open with such an account. |
@@ -999,8 +999,8 @@ One result, `tool: "claude"`. `data` is `{"entries": [...]}`, the newest N, olde
 | `at`      | time or null    | When (the last time, for a repeated change).                     |
 | `profile` | string or null  | The sync profile.                                                |
 | `action`  | string          | `add`, `update`, `remove`, `keep`, or `note` (from the watcher). |
-| `chat`    | string or null  | The chat id.                                                     |
-| `title`   | string or null  | The chat title, or the text of a note.                           |
+| `chat`    | string or null  | The chat id, or `task:ID` for a scheduled task.                  |
+| `title`   | string or null  | The chat title, the name of the task, or the text of a note.     |
 | `account` | string or null  | The `account/organization` whose list changed.                   |
 | `kind`    | string          | `chat`, or `task` for a scheduled task.                          |
 | `source`  | string          | `manual` for a sync someone ran, `watch` for the watcher.        |

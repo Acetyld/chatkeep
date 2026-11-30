@@ -150,7 +150,7 @@ struct SyncDecisionsSheet: View {
 
     var body: some View {
         WriteSheet(
-            title: "\(chats.contains(where: \.isTask) ? "Deleted Chats and Tasks" : "Deleted Chats") in \u{201C}\(profile)\u{201D}",
+            title: "\(SyncPending.deletedTitle(chats)) in \u{201C}\(profile)\u{201D}",
             summary: "Choose what happens to each chat or scheduled task you deleted in one account while another account still lists it. The chat or the task's instructions stay on this Mac either way: only the lists in the Claude app change.",
             applyLabel: applyLabel,
             command: command,
@@ -276,8 +276,8 @@ struct SyncProfileSheet: View {
         WriteSheet(
             title: adding ? "Add Accounts to \u{201C}\(name)\u{201D}" : (existingName == nil ? "New Sync Profile" : "Choose Accounts for \u{201C}\(name)\u{201D}"),
             summary: adding
-                ? "The accounts you pick start sharing their chats with the profile."
-                : "The accounts you pick share their chats. A profile with this name is replaced.",
+                ? "The accounts you pick start sharing their chats and scheduled tasks with the profile."
+                : "The accounts you pick share their chats and scheduled tasks. A profile with this name is replaced.",
             applyLabel: adding ? "Add" : "Save Profile",
             command: command,
             flow: flow

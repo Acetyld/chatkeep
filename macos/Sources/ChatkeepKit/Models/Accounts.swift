@@ -157,6 +157,17 @@ public struct SyncPending: Codable, Sendable, Hashable, ResultPayload {
         if tasks == waiting.count { return one ? "1 scheduled task" : "\(waiting.count) scheduled tasks" }
         return "\(waiting.count) chats and scheduled tasks"
     }
+
+    /// What the sheet that decides on them is about: chats, scheduled tasks, or both.
+    public static func deletedTitle(_ waiting: [Chat]) -> String {
+        let tasks = waiting.contains(where: \.isTask)
+        let chats = waiting.contains { !$0.isTask }
+        switch (chats, tasks) {
+        case (true, true): return "Deleted Chats and Tasks"
+        case (false, true): return "Deleted Scheduled Tasks"
+        default: return "Deleted Chats"
+        }
+    }
 }
 
 /// `claude sync auto status`: whether the background sync runs.

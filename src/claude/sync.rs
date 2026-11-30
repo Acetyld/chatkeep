@@ -211,6 +211,10 @@ pub struct Profile {
     /// The accounts whose task list the desktop app could not read at the last sync.
     #[serde(skip)]
     pub task_unreadable: BTreeSet<String>,
+    /// Why what chatkeep records about scheduled tasks cannot be read. Tasks are then left
+    /// alone, and that file stays as it is.
+    #[serde(skip)]
+    pub task_records_error: Option<String>,
 }
 
 /// What a profile records about scheduled tasks. It lives in its own file, so a chatkeep from
@@ -239,6 +243,22 @@ pub fn tasks_path(home: &Path) -> PathBuf {
 pub struct Config {
     #[serde(default)]
     pub profiles: BTreeMap<String, Profile>,
+    /// Why what chatkeep records about scheduled tasks cannot be read. Chats sync all the same;
+    /// tasks are left alone, and that file is not written over.
+    #[serde(skip)]
+    pub task_records_error: Option<String>,
+}
+
+/// What chatkeep records about scheduled tasks, or why that cannot be read.
+fn task_records(path: &Path) -> std::result::Result<BTreeMap<String, TaskRecord>, String> {
+    if !path.is_file() {
+        return Ok(BTreeMap::new());
+    }
+    let shown = ui::home_relative(&path.display().to_string());
+    let raw = fs::read_to_string(path)
+        .map_err(|err| format!("{shown} cannot be read ({err}); chatkeep leaves it as it is"))?;
+    serde_json::from_str(&raw)
+        .map_err(|err| format!("{shown} is not valid JSON ({err}); chatkeep leaves it as it is"))
 }
 
 pub fn load(home: &Path) -> Result<Config> {
@@ -250,33 +270,38 @@ pub fn load(home: &Path) -> Result<Config> {
         fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))?;
     let mut config: Config = serde_json::from_str(&raw)
         .with_context(|| format!("{} is not valid JSON", path.display()))?;
-    let path = tasks_path(home);
-    if path.is_file() {
-        let raw = fs::read_to_string(&path)
-            .with_context(|| format!("failed to read {}", path.display()))?;
-        let records: BTreeMap<String, TaskRecord> = serde_json::from_str(&raw)
-            .with_context(|| format!("{} is not valid JSON", path.display()))?;
-        for (name, record) in records {
-            // A profile that is gone, or an account that left it, takes its records along.
-            let Some(profile) = config.profiles.get_mut(&name) else {
-                continue;
-            };
-            for (account, keys) in record.known {
-                if profile.accounts.contains(&account) {
-                    profile.known.entry(account).or_default().extend(keys);
-                }
+    match task_records(&tasks_path(home)) {
+        Err(why) => {
+            for profile in config.profiles.values_mut() {
+                profile.task_records_error = Some(why.clone());
             }
-            profile.kept.extend(record.kept);
-            profile.task_base = record.base;
-            profile.task_agreed = record.agreed;
-            profile.task_unreadable = record
-                .unreadable
-                .into_iter()
-                .filter(|account| profile.accounts.contains(account))
-                .collect();
+            config.task_records_error = Some(why);
         }
+        Ok(records) => merge_task_records(&mut config, records),
     }
     Ok(config)
+}
+
+fn merge_task_records(config: &mut Config, records: BTreeMap<String, TaskRecord>) {
+    for (name, record) in records {
+        // A profile that is gone, or an account that left it, takes its records along.
+        let Some(profile) = config.profiles.get_mut(&name) else {
+            continue;
+        };
+        for (account, keys) in record.known {
+            if profile.accounts.contains(&account) {
+                profile.known.entry(account).or_default().extend(keys);
+            }
+        }
+        profile.kept.extend(record.kept);
+        profile.task_base = record.base;
+        profile.task_agreed = record.agreed;
+        profile.task_unreadable = record
+            .unreadable
+            .into_iter()
+            .filter(|account| profile.accounts.contains(account))
+            .collect();
+    }
 }
 
 pub fn save(home: &Path, config: &Config) -> Result<()> {
@@ -314,8 +339,9 @@ pub fn save(home: &Path, config: &Config) -> Result<()> {
             records.insert(name.clone(), record);
         }
     }
+    // A records file that could not be read is not written over: what it holds is not known.
     let path = tasks_path(home);
-    if !records.is_empty() || path.is_file() {
+    if config.task_records_error.is_none() && (!records.is_empty() || path.is_file()) {
         write_atomic(&path, serde_json::to_string_pretty(&records)?.as_bytes())?;
     }
     write_atomic(
@@ -490,6 +516,7 @@ fn store_profile(rt: &Runtime, name: &str, labels: Vec<String>) -> Result<Profil
         task_base: old.map(|old| old.task_base.clone()).unwrap_or_default(),
         task_agreed: old.map(|old| old.task_agreed.clone()).unwrap_or_default(),
         task_unreadable,
+        task_records_error: config.task_records_error.clone(),
     };
     if !rt.dry_run {
         config.profiles.insert(name.to_string(), profile.clone());
@@ -1062,7 +1089,12 @@ pub fn execute(rt: &Runtime, plan: &Plan, remove: bool, source: &str) -> Result<
     if rt.dry_run {
         return Ok(report);
     }
-    write_steps(rt, &plan.name, &run, source)?;
+    let (written, failed) = write_steps(rt, &plan.name, &run, source)?;
+    if written.len() < run.len() {
+        report.applied.clear();
+        describe(plan, &written, &mut report);
+    }
+    report.warnings.extend(failed);
     remember(rt, plan)?;
     Ok(report)
 }
@@ -1075,19 +1107,53 @@ fn log_kind(kind: Kind) -> String {
     }
 }
 
-/// Make the list changes of `run` in one journal entry, and log each under `source`.
-fn write_steps(rt: &Runtime, name: &str, run: &[&Step], source: &str) -> Result<()> {
-    if run.is_empty() {
-        return Ok(());
+/// Make the list changes of `run`, and log each one made under `source`. The chats go in one
+/// journal entry. Returns the changes that were made, and why a task list was not changed.
+fn write_steps<'a>(
+    rt: &Runtime,
+    name: &str,
+    run: &[&'a Step],
+    source: &str,
+) -> Result<(Vec<&'a Step>, Vec<String>)> {
+    let mut warnings = Vec::new();
+    let chats: Vec<&Step> = run
+        .iter()
+        .copied()
+        .filter(|step| step.kind == Kind::Chat)
+        .collect();
+    if !chats.is_empty() {
+        write_chats(rt, &chats)?;
     }
+    // Each task list on its own, after the chats: one that cannot be written stays as it was,
+    // and leaves the chats and the other lists as they are.
+    let mut written = chats;
+    let mut lists: BTreeMap<&Path, Vec<&Step>> = BTreeMap::new();
+    for step in run.iter().copied().filter(|step| step.kind == Kind::Task) {
+        lists.entry(step.dest.as_path()).or_default().push(step);
+    }
+    for steps in lists.into_values() {
+        match in_journal(rt, "claude-sync-tasks", |journal| {
+            tasks::write(journal, &steps)
+        }) {
+            Ok(()) => written.extend(steps),
+            Err(err) => {
+                let cause = format!("{err:#}");
+                warnings.push(format!(
+                    "scheduled tasks of {} were not changed: {}",
+                    short(&steps[0].account),
+                    cause.lines().next().unwrap_or_default()
+                ));
+            }
+        }
+    }
+    log_steps(rt, name, &written, source);
+    Ok((written, warnings))
+}
+
+/// Make the chat list changes of `run` in one journal entry.
+fn write_chats(rt: &Runtime, run: &[&Step]) -> Result<()> {
     in_journal(rt, "claude-sync", |journal| {
-        let scheduled: Vec<&Step> = run
-            .iter()
-            .copied()
-            .filter(|step| step.kind == Kind::Task)
-            .collect();
-        tasks::write(journal, &scheduled)?;
-        for step in run.iter().filter(|step| step.kind == Kind::Chat) {
+        for step in run {
             match (&step.action, &step.content) {
                 (Action::Remove, _) => journal.stash(&step.dest)?,
                 (action, Some((text, modified))) => {
@@ -1115,7 +1181,14 @@ fn write_steps(rt: &Runtime, name: &str, run: &[&Step], source: &str) -> Result<
             }
         }
         Ok(())
-    })?;
+    })
+}
+
+/// Log each change of `run` under `source`.
+fn log_steps(rt: &Runtime, name: &str, run: &[&Step], source: &str) {
+    if run.is_empty() {
+        return;
+    }
     let at = chrono::Utc::now().to_rfc3339();
     let entries: Vec<LogEntry> = run
         .iter()
@@ -1136,7 +1209,6 @@ fn write_steps(rt: &Runtime, name: &str, run: &[&Step], source: &str) -> Result<
     if let Err(err) = append_log(&rt.layout.chatkeep_home, &entries) {
         ui::warn(&format!("the sync log was not written: {err:#}"));
     }
-    Ok(())
 }
 
 /// Carry out what the user decided for chats that one account deleted and another still
@@ -1238,6 +1310,7 @@ pub fn decide(rt: &Runtime, name: &str, choices: &[(String, Choice)]) -> Result<
     }));
     let mut report = Report::default();
     describe(&before, &run, &mut report);
+    let described = report.applied.len();
     let mut keeps: BTreeMap<(&str, &str), (Kind, usize)> = BTreeMap::new();
     for chat in pending
         .iter()
@@ -1308,7 +1381,14 @@ pub fn decide(rt: &Runtime, name: &str, choices: &[(String, Choice)]) -> Result<
         return Ok(report);
     }
 
-    write_steps(rt, name, &run, "manual")?;
+    let (written, failed) = write_steps(rt, name, &run, "manual")?;
+    if written.len() < run.len() {
+        let keeps = report.applied.split_off(described);
+        report.applied.clear();
+        describe(&before, &written, &mut report);
+        report.applied.extend(keeps);
+    }
+    report.warnings.extend(failed);
     let at = chrono::Utc::now().to_rfc3339();
     let entries: Vec<LogEntry> = pending
         .iter()

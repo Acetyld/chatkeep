@@ -933,16 +933,20 @@ fn the_copy_that_changed_wins_even_when_another_list_was_written_later() {
         &[task("mail", "0 12 * * *", Some("2026-11-27T11:00:00.000Z"))],
         400,
     );
+    let before = chrono::Utc::now() - chrono::Duration::milliseconds(1);
     run(&home, false);
+    // The new schedule comes with A's run times; B counts missed runs from now on, so the
+    // run it had under the old schedule is not run again.
     for dir in [&a_dir, &b_dir] {
         let synced = &read_tasks(dir)["scheduledTasks"][0];
         assert_eq!(synced["cronExpression"], json!("0 9 * * *"), "{dir:?}");
         assert_eq!(
             synced["lastRunAt"],
-            json!("2026-11-27T11:00:00.000Z"),
+            json!("2026-11-26T11:00:00.000Z"),
             "{dir:?}"
         );
     }
+    floor_at_least(&first_task(&b_dir), before);
     // A list never gets an older time than it had.
     let time = |dir: &Path| fs::metadata(dir.join(TASKS)).unwrap().modified().unwrap();
     assert!(time(&a_dir) >= SystemTime::UNIX_EPOCH + Duration::from_secs(300));
@@ -1294,22 +1298,22 @@ fn a_copied_task_does_not_catch_up_old_runs_in_the_account_it_is_copied_to() {
     assert_eq!(fs::read(a_dir.join(TASKS)).unwrap(), before_a);
     assert!(run(&home, false).applied.is_empty());
 
-    // A floor of its own is no change of the task: the schedule changed under A still wins,
-    // and B keeps its floor.
+    // A floor of its own is no change of the task: the schedule changed under A still wins.
+    // B gets the new schedule and keeps its own floor, as it is later than now.
     write_tasks(
         &a_dir,
         &[task("mail", "0 9 * * *", Some("2026-11-20T11:00:00.000Z"))],
         900,
     );
     let mut later = read_tasks(&b_dir)["scheduledTasks"][0].clone();
-    later["missedRunScanFloor"] = json!("2026-11-30T15:00:00.000Z");
+    later["missedRunScanFloor"] = json!("2099-01-01T00:00:00.000Z");
     write_tasks(&b_dir, &[later], 1000);
     run(&home, false);
     assert_eq!(cron(&a_dir), json!("0 9 * * *"));
     assert_eq!(cron(&b_dir), json!("0 9 * * *"));
     assert_eq!(
         read_tasks(&b_dir)["scheduledTasks"][0]["missedRunScanFloor"],
-        json!("2026-11-30T15:00:00.000Z")
+        json!("2099-01-01T00:00:00.000Z")
     );
     assert_eq!(scan_floor(&a_dir), None);
 }
@@ -1329,11 +1333,13 @@ fn a_task_the_app_would_not_take_is_never_written_to_a_list() {
     let named = task("Mail Copy", "0 5 * * *", None);
     let (_, b_dir) = two_task_lists(&home, &[good, mode, carried, run_time, created, named], &[]);
     let report = run(&home, false);
-    assert_eq!(task_ids(&b_dir), ["mail"]);
+    // The app takes any text as a run time, and sets a carried permission mode that is not
+    // `true` aside without failing: those two are copied.
+    let mut ids = task_ids(&b_dir);
+    ids.sort();
+    assert_eq!(ids, ["carried", "mail", "runtime"]);
     for (id, field) in [
         ("mode", "permissionMode"),
-        ("carried", "permissionModeCarried"),
-        ("runtime", "lastRunAt"),
         ("created", "createdAt"),
         ("Mail Copy", "id"),
     ] {
@@ -1355,15 +1361,16 @@ fn a_run_time_the_app_would_not_read_never_spreads_to_other_accounts() {
     let mut garbled = task("mail", "0 12 * * *", None);
     garbled["lastRunAt"] = json!("never");
     let (a_dir, b_dir) = two_task_lists(&home, &[read_well], &[garbled]);
-    let held_b = fs::read(b_dir.join(TASKS)).unwrap();
     run(&home, false);
-    // The time the app cannot read goes nowhere. B's list is one the app cannot read, so it
-    // is left as it is.
-    assert_eq!(
-        read_tasks(&a_dir)["scheduledTasks"][0]["lastRunAt"],
-        json!("2026-11-27T11:00:00.000Z")
-    );
-    assert_eq!(fs::read(b_dir.join(TASKS)).unwrap(), held_b);
+    // The app reads any text there, so B's list is one it can read. The time that is a time
+    // goes to both; the other goes nowhere.
+    for dir in [&a_dir, &b_dir] {
+        assert_eq!(
+            read_tasks(dir)["scheduledTasks"][0]["lastRunAt"],
+            json!("2026-11-27T11:00:00.000Z"),
+            "{dir:?}"
+        );
+    }
 }
 
 /// A task whose permission mode the app does not take: one such task empties the whole list.
@@ -1584,4 +1591,354 @@ fn a_task_whose_only_copy_the_app_would_not_take_is_not_put_back() {
     );
     assert!(task_ids(&a_dir).is_empty());
     assert_eq!(pending(&home).len(), 1);
+}
+
+/// What the desktop app writes into a task after a run, besides the run times.
+fn observed(runs: u64) -> Value {
+    json!({
+        "promptHash": "h", "promptSalt": "s", "observedToolsVersion": 2,
+        "runsObserved": runs, "localMcpRuns": 0, "chromeRuns": 0, "computerUseRuns": 0,
+        "requestFolderAccessRuns": 0, "firstRunAt": 1, "lastRunAt": 2
+    })
+}
+
+fn first_task(dir: &Path) -> Value {
+    read_tasks(dir)["scheduledTasks"][0].clone()
+}
+
+fn floor_at_least(task: &Value, at: chrono::DateTime<chrono::Utc>) {
+    let floor = task["missedRunScanFloor"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no scan floor: {task}"));
+    let floor = chrono::DateTime::parse_from_rfc3339(floor).unwrap();
+    assert!(floor >= at, "scan floor {floor} is before {at}: {task}");
+}
+
+#[test]
+fn what_a_run_writes_into_a_task_is_no_change_and_stays_with_its_account() {
+    let home = Home::new();
+    let mut noon = task("mail", "0 12 * * *", None);
+    noon["watcher"] =
+        json!({"scriptPath": "/home/w.js", "mcpTools": ["mail"], "lastCursors": {"inbox": "1"}});
+    let (a_dir, b_dir) = two_task_lists(&home, &[noon.clone()], &[noon.clone()]);
+    run(&home, false);
+
+    // The schedule is changed under B. Later the task runs under A, and the app writes the
+    // run time, what the run used, and how far the watcher got.
+    let mut edited = noon.clone();
+    edited["cronExpression"] = json!("0 9 * * *");
+    write_tasks(&b_dir, &[edited], 300);
+    let mut ran = noon.clone();
+    ran["lastRunAt"] = json!("2026-11-28T11:00:00.000Z");
+    ran["lastScheduledFor"] = json!("2026-11-28T11:00:00.000Z");
+    ran["observedToolUse"] = observed(1);
+    ran["watcher"]["lastCursors"] = json!({"inbox": "2"});
+    write_tasks(&a_dir, &[ran], 400);
+    let before = chrono::Utc::now() - chrono::Duration::milliseconds(1);
+    run(&home, false);
+
+    let (a, b) = (first_task(&a_dir), first_task(&b_dir));
+    assert_eq!(a["cronExpression"], json!("0 9 * * *"), "{a}");
+    assert_eq!(b["cronExpression"], json!("0 9 * * *"), "{b}");
+    // What a run leaves behind stays with the account it ran under.
+    assert_eq!(a["observedToolUse"], observed(1));
+    assert!(b.get("observedToolUse").is_none(), "{b}");
+    assert_eq!(a["watcher"]["lastCursors"], json!({"inbox": "2"}));
+    assert_eq!(b["watcher"]["lastCursors"], json!({"inbox": "1"}));
+    // A takes a new schedule, so its old run times go and it counts missed runs from now.
+    assert!(a.get("lastRunAt").is_none(), "{a}");
+    floor_at_least(&a, before);
+    assert!(run(&home, false).applied.is_empty());
+}
+
+#[test]
+fn a_one_time_task_set_to_a_new_time_gets_no_old_run_time_back() {
+    let home = Home::new();
+    let mut ran = task("remind", "unused", Some("2026-11-20T09:00:00.000Z"));
+    ran.as_object_mut().unwrap().remove("cronExpression");
+    ran["fireAt"] = json!(1_795_165_200_000u64);
+    ran["lastScheduledFor"] = json!("2026-11-20T09:00:00.000Z");
+    ran["enabled"] = json!(false);
+    let (a_dir, b_dir) = two_task_lists(&home, &[ran.clone()], &[ran.clone()]);
+    run(&home, false);
+    // A new time under A: the app clears the run times, or the task would never fire.
+    let mut rearmed = ran.clone();
+    let object = rearmed.as_object_mut().unwrap();
+    object.remove("lastRunAt");
+    object.remove("lastScheduledFor");
+    rearmed["fireAt"] = json!(1_796_000_000_000u64);
+    rearmed["enabled"] = json!(true);
+    write_tasks(&a_dir, &[rearmed], 300);
+    run(&home, false);
+    for dir in [&a_dir, &b_dir] {
+        let now = first_task(dir);
+        assert_eq!(now["fireAt"], json!(1_796_000_000_000u64), "{dir:?}");
+        assert_eq!(now["enabled"], json!(true), "{dir:?}");
+        assert!(now.get("lastRunAt").is_none(), "{now}");
+        assert!(now.get("lastScheduledFor").is_none(), "{now}");
+    }
+}
+
+#[test]
+fn a_recurring_task_made_one_time_gets_no_old_run_time_back() {
+    let home = Home::new();
+    let mut daily = task("remind", "0 9 * * *", Some("2026-11-27T08:00:00.000Z"));
+    daily["lastScheduledFor"] = json!("2026-11-27T08:00:00.000Z");
+    let (a_dir, b_dir) = two_task_lists(&home, &[daily.clone()], &[daily.clone()]);
+    run(&home, false);
+    let mut once = daily.clone();
+    let object = once.as_object_mut().unwrap();
+    object.remove("cronExpression");
+    object.remove("lastRunAt");
+    object.remove("lastScheduledFor");
+    once["fireAt"] = json!(1_796_000_000_000u64);
+    write_tasks(&a_dir, &[once], 300);
+    run(&home, false);
+    let b = first_task(&b_dir);
+    assert_eq!(b["fireAt"], json!(1_796_000_000_000u64), "{b}");
+    assert!(b.get("cronExpression").is_none(), "{b}");
+    assert!(b.get("lastRunAt").is_none(), "{b}");
+    assert!(b.get("lastScheduledFor").is_none(), "{b}");
+}
+
+#[test]
+fn a_run_started_by_hand_is_not_followed_by_an_older_scheduled_run_time() {
+    let home = Home::new();
+    let mut daily = task("mail", "0 12 * * *", Some("2026-11-26T11:00:00.000Z"));
+    daily["lastScheduledFor"] = json!("2026-11-26T11:00:00.000Z");
+    let (a_dir, b_dir) = two_task_lists(&home, &[daily.clone()], &[daily.clone()]);
+    run(&home, false);
+    // A run by hand under A: the app sets the run time and clears the scheduled one, so it
+    // counts missed runs from that run on.
+    let mut by_hand = daily.clone();
+    by_hand["lastRunAt"] = json!("2026-11-27T13:00:00.000Z");
+    by_hand.as_object_mut().unwrap().remove("lastScheduledFor");
+    write_tasks(&a_dir, &[by_hand], 300);
+    run(&home, false);
+    for dir in [&a_dir, &b_dir] {
+        let now = first_task(dir);
+        assert_eq!(now["lastRunAt"], json!("2026-11-27T13:00:00.000Z"), "{now}");
+        assert!(now.get("lastScheduledFor").is_none(), "{now}");
+    }
+}
+
+#[test]
+fn a_task_switched_on_elsewhere_counts_missed_runs_from_when_it_reaches_an_account() {
+    let home = Home::new();
+    let mut off = task("mail", "0 9 * * *", Some("2026-11-24T08:00:00.000Z"));
+    off["lastScheduledFor"] = json!("2026-11-24T08:00:00.000Z");
+    off["enabled"] = json!(false);
+    let (a_dir, b_dir) = two_task_lists(&home, &[off.clone()], &[off.clone()]);
+    run(&home, false);
+    let mut on = off.clone();
+    on["enabled"] = json!(true);
+    on["missedRunScanFloor"] = json!("2026-11-30T15:00:00.000Z");
+    write_tasks(&a_dir, &[on], 300);
+    let before = chrono::Utc::now() - chrono::Duration::milliseconds(1);
+    run(&home, false);
+    let b = first_task(&b_dir);
+    assert_eq!(b["enabled"], json!(true));
+    floor_at_least(&b, before);
+}
+
+#[test]
+fn a_task_list_the_app_schema_rejects_is_read_as_the_app_reads_it() {
+    let home = Home::new();
+    let both = [
+        task("mail", "0 12 * * *", None),
+        task("backup", "0 3 * * *", None),
+    ];
+    let (a_dir, b_dir) = two_task_lists(&home, &both, &both);
+    run(&home, false);
+    // An id that is not text empties the whole list for the app: nothing is deleted there.
+    let mut numbered = task("x", "0 5 * * *", None);
+    numbered["id"] = json!(5);
+    write_tasks(&a_dir, &[task("mail", "0 12 * * *", None), numbered], 300);
+    let report = run(&home, false);
+    assert!(pending(&home).is_empty(), "{:?}", pending(&home));
+    assert!(
+        report.warnings.iter().any(|line| line.starts_with(&format!(
+            "scheduled tasks of {A} left alone: the desktop app cannot read its task list"
+        ))),
+        "{:?}",
+        report.warnings
+    );
+
+    // Each of these fails the app's own reading of a task: none of them is copied.
+    let bad = |id: &str, field: &str, value: Value| {
+        let mut task = task(id, "0 4 * * *", None);
+        task[field] = value;
+        task
+    };
+    let odd = [
+        bad("cron", "cronExpression", json!(5)),
+        bad("fire", "fireAt", json!("tomorrow")),
+        bad("named", "displayName", Value::Null),
+        bad("folders", "userSelectedFolders", json!(["/home", 3])),
+        bad("chrome", "chromePermissionMode", json!("always")),
+        bad("watch", "watcher", json!({"scriptPath": "/home/w.js"})),
+        bad("worktree", "useWorktree", json!("yes")),
+        // A wrong approval empties A's list for the app, but approvals stay with their
+        // account: the copy goes without it.
+        bad(
+            "granted",
+            "approvedPermissions",
+            json!([{"ruleContent": "x"}]),
+        ),
+    ];
+    let mut a_list = vec![
+        task("mail", "0 12 * * *", None),
+        task("backup", "0 3 * * *", None),
+    ];
+    a_list.extend(odd.iter().cloned());
+    write_tasks(&a_dir, &a_list, 500);
+    let report = run(&home, false);
+    let mut ids = task_ids(&b_dir);
+    ids.sort();
+    assert_eq!(ids, ["backup", "granted", "mail"], "{:?}", report.warnings);
+    let granted = read_tasks(&b_dir)["scheduledTasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|task| task["id"] == json!("granted"))
+        .cloned()
+        .unwrap();
+    assert!(granted.get("approvedPermissions").is_none(), "{granted}");
+    for (id, field) in [
+        ("cron", "cronExpression"),
+        ("fire", "fireAt"),
+        ("named", "displayName"),
+        ("folders", "userSelectedFolders"),
+        ("chrome", "chromePermissionMode"),
+        ("watch", "watcher"),
+        ("worktree", "useWorktree"),
+    ] {
+        let title = if id == "named" {
+            id.to_string()
+        } else {
+            format!("Task {id}")
+        };
+        let note = format!(
+            "scheduled task {title} is not copied: the desktop app would not take its {field}"
+        );
+        assert!(
+            report.warnings.contains(&note),
+            "{note}: {:?}",
+            report.warnings
+        );
+    }
+}
+
+#[test]
+fn where_a_task_belongs_in_its_organization_is_not_copied_to_another() {
+    let home = Home::new();
+    let mut mail = task("mail", "0 12 * * *", None);
+    mail["spaceId"] = json!("space-a");
+    mail["userSelectedProjectUuids"] = json!(["project-a"]);
+    mail["approvedPermissions"] = json!([{"toolName": "mcp__mail__send"}]);
+    let (a_dir, b_dir) = two_task_lists(&home, &[mail.clone()], &[]);
+    run(&home, false);
+    let b = first_task(&b_dir);
+    for field in ["spaceId", "userSelectedProjectUuids", "approvedPermissions"] {
+        assert!(b.get(field).is_none(), "{field}: {b}");
+    }
+    // B's own space is no change, and stays B's.
+    let mut own = b.clone();
+    own["spaceId"] = json!("space-b");
+    write_tasks(&b_dir, &[own], 900);
+    run(&home, false);
+    assert_eq!(first_task(&a_dir)["spaceId"], json!("space-a"));
+    assert_eq!(first_task(&b_dir)["spaceId"], json!("space-b"));
+    assert!(run(&home, false).applied.is_empty());
+}
+
+#[test]
+fn chats_are_synced_even_when_a_task_list_cannot_be_written() {
+    let home = Home::new();
+    let (a_dir, b_dir) = two_task_lists(&home, &[task("mail", "0 12 * * *", None)], &[]);
+    let config = sync::load(&home.rt.layout.chatkeep_home).unwrap();
+    let plan = sync::plan(&home.rt, "work", &config.profiles["work"]).unwrap();
+    // B's task list turns unreadable before the plan is carried out.
+    fs::write(b_dir.join(TASKS), "{").unwrap();
+    let report = sync::execute(&home.rt, &plan, false, "manual").unwrap();
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|line| line.starts_with(&format!("scheduled tasks of {B} were not changed"))),
+        "{:?}",
+        report.warnings
+    );
+    // The chats of this round are written all the same.
+    assert_eq!(chat_count(&a_dir), 3);
+    assert_eq!(chat_count(&b_dir), 3);
+    assert_eq!(fs::read_to_string(b_dir.join(TASKS)).unwrap(), "{");
+    assert_eq!(task_ids(&a_dir), ["mail"]);
+}
+
+#[test]
+fn chats_are_synced_when_the_task_records_cannot_be_read() {
+    let home = Home::new();
+    let (a_dir, b_dir) = two_task_lists(&home, &[task("mail", "0 12 * * *", None)], &[]);
+    let records = sync::tasks_path(&home.rt.layout.chatkeep_home);
+    fs::write(&records, "{ broken").unwrap();
+    let config = sync::load(&home.rt.layout.chatkeep_home).unwrap();
+    let plan = sync::plan(&home.rt, "work", &config.profiles["work"]).unwrap();
+    let report = sync::execute(&home.rt, &plan, false, "manual").unwrap();
+    // Chats sync; tasks are left alone, the sync says why, and the file stays as it was.
+    assert_eq!(chat_count(&a_dir), 3);
+    assert_eq!(chat_count(&b_dir), 3);
+    assert!(task_ids(&b_dir).is_empty());
+    assert_eq!(task_ids(&a_dir), ["mail"]);
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|line| line.starts_with("scheduled tasks left alone:")
+                && line.contains("sync-tasks.json")),
+        "{:?}",
+        report.warnings
+    );
+    assert_eq!(fs::read_to_string(&records).unwrap(), "{ broken");
+    // Profile changes keep it as it is too.
+    sync::remove_profile(&home.rt, "work").unwrap();
+    assert_eq!(fs::read_to_string(&records).unwrap(), "{ broken");
+}
+
+/// The chat entries in an account's folder, next to its task list.
+fn chat_count(dir: &Path) -> usize {
+    fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("local_"))
+        .count()
+}
+
+fn log_text(home: &Home) -> String {
+    let command = Cli::parse_from(["chatkeep", "claude", "sync", "log", "--last", "50"])
+        .command
+        .unwrap();
+    match chatkeep::claude_cmd::perform(&home.rt, command).unwrap() {
+        chatkeep::cli::Outcome::Text { text, .. } => text,
+        _ => panic!("sync log answers with text"),
+    }
+}
+
+#[test]
+fn the_tables_of_the_sync_say_which_rows_are_scheduled_tasks() {
+    let home = Home::new();
+    let (a_dir, _) = two_task_lists(&home, &[task("mail", "0 12 * * *", None)], &[]);
+    run(&home, false);
+    let log = log_text(&home);
+    assert!(log.contains("Task mail (scheduled task)"), "{log}");
+    assert!(log.contains("chat or task"), "{log}");
+    write_tasks(&a_dir, &[], 300);
+    run(&home, false);
+    let waiting = pending_text(&home);
+    assert!(waiting.contains("chat or task"), "{waiting}");
+    assert!(
+        chatkeep::claude_cmd::AUTO_ON_HINT.contains("scheduled tasks"),
+        "{}",
+        chatkeep::claude_cmd::AUTO_ON_HINT
+    );
 }

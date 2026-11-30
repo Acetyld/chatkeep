@@ -28,13 +28,41 @@ const PREFIX: &str = "task:";
 /// When the app opens a list, it starts one run a task missed in the last week. It looks for
 /// one after the newest of the task's last scheduled run, its creation and this floor.
 const FLOOR: &str = "missedRunScanFloor";
-/// What belongs to one account: the chat a task reports to, and the floor of its missed runs.
-/// A copy for another account gets the time of the copy as its floor, so the app there does
-/// not run it at once for a time it was not listed yet.
-const ACCOUNT_BOUND: [&str; 2] = ["notifySessionId", FLOOR];
+/// What belongs to one account and never goes to another. Each account keeps its own, and a
+/// copy for another account goes without them:
+/// - the chat a task reports to, and the floor of its missed runs;
+/// - what the app writes as it runs and looks after a task: what the runs used, when Claude
+///   changed the task, the approvals and their epoch, who wrote the prompt, the move to the
+///   cloud and where it came from;
+/// - where the task belongs in its organization: its space and its projects (the app's own
+///   import between accounts looks a space up anew and leaves the projects out).
+const ACCOUNT_BOUND: [&str; 15] = [
+    "notifySessionId",
+    FLOOR,
+    "observedToolUse",
+    "changedByClaudeAt",
+    "approvedPermissions",
+    "deleteApprovalEpoch",
+    "promptWrittenBy",
+    "promptFileHash",
+    "foldersNarrowedFor",
+    "migratedToRemote",
+    "migratedToRemoteAt",
+    "migratedFromRemote",
+    "migratedFromSpaceId",
+    "spaceId",
+    "userSelectedProjectUuids",
+];
+/// Where the task's prompt file is. The app sets it itself when it reads the list, so it is no
+/// change; a copy keeps the account's own, or takes the one it came with.
+const FILE_PATH: &str = "filePath";
+/// How far a watcher task got, inside `watcher`: the app writes it with each run.
+const CURSORS: &str = "lastCursors";
 /// When a task last ran. The newest time wins for every account, so a task that ran under
 /// one account is not seen as missed by the next one.
 const RUN_STATE: [&str; 2] = ["lastRunAt", "lastScheduledFor"];
+/// What makes up a task's schedule.
+const SCHEDULE: [&str; 2] = ["cronExpression", "fireAt"];
 /// The permission modes the app takes.
 const PERMISSION_MODES: [&str; 6] = [
     "default",
@@ -44,6 +72,94 @@ const PERMISSION_MODES: [&str; 6] = [
     "dontAsk",
     "auto",
 ];
+const CHROME_MODES: [&str; 3] = ["ask", "skip_all_permission_checks", "follow_a_plan"];
+
+/// What one field of a task holds, as the app reads it.
+enum Shape {
+    Text,
+    Number,
+    Flag,
+    Texts,
+    OneOf(&'static [&'static str]),
+    Approvals,
+    Watcher,
+}
+
+/// The fields of a task the app reads strictly, in the order of its schema, and whether a
+/// task must have them. A wrong value in any of them, or a missing one, makes the app read the
+/// whole list as empty. The fields it is lenient about (it sets a wrong value aside) are not
+/// here, and neither are fields it does not know: it drops those.
+const FIELDS: [(&str, bool, Shape); 29] = [
+    ("id", true, Shape::Text),
+    ("displayName", false, Shape::Text),
+    ("migratedFromRemote", false, Shape::Flag),
+    ("migratedToRemoteAt", false, Shape::Text),
+    ("migratedFromSpaceId", false, Shape::Text),
+    ("cronExpression", false, Shape::Text),
+    ("fireAt", false, Shape::Number),
+    ("enabled", true, Shape::Flag),
+    ("filePath", true, Shape::Text),
+    ("model", false, Shape::Text),
+    ("createdAt", true, Shape::Number),
+    ("lastRunAt", false, Shape::Text),
+    ("lastScheduledFor", false, Shape::Text),
+    (FLOOR, false, Shape::Text),
+    ("userSelectedFolders", false, Shape::Texts),
+    ("userSelectedFiles", false, Shape::Texts),
+    ("userSelectedProjectUuids", false, Shape::Texts),
+    ("chromePermissionMode", false, Shape::OneOf(&CHROME_MODES)),
+    ("chromeAllowedDomains", false, Shape::Texts),
+    ("spaceId", false, Shape::Text),
+    ("cwd", false, Shape::Text),
+    ("useWorktree", false, Shape::Flag),
+    ("sourceBranch", false, Shape::Text),
+    ("permissionMode", false, Shape::OneOf(&PERMISSION_MODES)),
+    ("approvedPermissions", false, Shape::Approvals),
+    ("disableJitter", false, Shape::Flag),
+    ("notifySessionId", false, Shape::Text),
+    ("dispatchSubscribed", false, Shape::Flag),
+    ("watcher", false, Shape::Watcher),
+];
+
+fn fits(value: &Value, shape: &Shape) -> bool {
+    let text = |value: Option<&Value>| value.is_none_or(Value::is_string);
+    match shape {
+        Shape::Text => value.is_string(),
+        Shape::Number => value.is_number(),
+        Shape::Flag => value.is_boolean(),
+        Shape::Texts => value
+            .as_array()
+            .is_some_and(|items| items.iter().all(Value::is_string)),
+        Shape::OneOf(allowed) => value.as_str().is_some_and(|text| allowed.contains(&text)),
+        Shape::Approvals => value.as_array().is_some_and(|items| {
+            items.iter().all(|item| {
+                item.get("toolName").is_some_and(Value::is_string) && text(item.get("ruleContent"))
+            })
+        }),
+        Shape::Watcher => {
+            value.get("scriptPath").is_some_and(Value::is_string)
+                && value
+                    .get("mcpTools")
+                    .is_some_and(|tools| fits(tools, &Shape::Texts))
+                && text(value.get("scriptSha256"))
+                && text(value.get("description"))
+                && value.get("fireThreshold").is_none_or(Value::is_number)
+        }
+    }
+}
+
+/// The first field of `task` the app's schema does not take. With one such task in it, the
+/// app reads the whole list as empty, and its next write saves that empty list.
+fn wrong_field(task: &Value) -> Option<&'static str> {
+    let object = task.as_object()?;
+    FIELDS.iter().find_map(|(key, required, shape)| {
+        let fits = match object.get(*key) {
+            None => !required,
+            Some(value) => fits(value, shape),
+        };
+        (!fits).then_some(*key)
+    })
+}
 
 /// A time as the app writes and reads it, e.g. `2026-11-27T11:09:30.230Z`.
 fn time(value: &Value) -> Option<DateTime<FixedOffset>> {
@@ -57,53 +173,20 @@ fn time(value: &Value) -> Option<DateTime<FixedOffset>> {
     DateTime::parse_from_rfc3339(text).ok()
 }
 
-/// The field of `task` the app would not take, if any. The app reads a list strictly: it
-/// leaves out a task whose id it does not take, and any other wrong field empties the whole
-/// list for it, which its next write saves. So such a task is never written to a list.
+/// The field of `task` the app would not take, if any: such a task is never written to a list.
+/// Besides its schema, the app leaves out a task whose id is not made of `a-z`, `0-9`, `_` and
+/// `-` when it reads the list.
 fn rejected(task: &Value) -> Option<&'static str> {
+    if !task.is_object() {
+        return Some("id");
+    }
+    if let Some(field) = wrong_field(task) {
+        return Some(field);
+    }
     let id = task.get("id").and_then(Value::as_str).unwrap_or_default();
     let plain =
         |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_-".contains(&byte);
-    if id.is_empty() || !id.bytes().all(plain) {
-        return Some("id");
-    }
-    wrong_field(task)
-}
-
-/// The field of `task`, other than its id, the app would not take: with such a task in it, the
-/// app reads the whole list as empty.
-fn wrong_field(task: &Value) -> Option<&'static str> {
-    if !task.get("enabled").is_some_and(Value::is_boolean) {
-        return Some("enabled");
-    }
-    if !task.get("filePath").is_some_and(Value::is_string) {
-        return Some("filePath");
-    }
-    if !task.get("createdAt").is_some_and(Value::is_number) {
-        return Some("createdAt");
-    }
-    let known_mode = |mode: &Value| {
-        mode.as_str()
-            .is_some_and(|mode| PERMISSION_MODES.contains(&mode))
-    };
-    if task
-        .get("permissionMode")
-        .is_some_and(|mode| !known_mode(mode))
-    {
-        return Some("permissionMode");
-    }
-    for key in RUN_STATE.into_iter().chain([FLOOR]) {
-        if task.get(key).is_some_and(|at| time(at).is_none()) {
-            return Some(key);
-        }
-    }
-    if task
-        .get("permissionModeCarried")
-        .is_some_and(|carried| *carried != Value::Bool(true))
-    {
-        return Some("permissionModeCarried");
-    }
-    None
+    (id.is_empty() || !id.bytes().all(plain)).then_some("id")
 }
 
 /// The key a task has among the chats of a profile.
@@ -146,14 +229,19 @@ fn read(account: &str, dir: &Path) -> std::result::Result<TaskFile, &'static str
     // A list that names an id twice: the first one stands, as it is the one `write` changes.
     let mut tasks = BTreeMap::new();
     let mut broken = None;
-    for task in list.iter().filter(|task| task.is_object()) {
+    for (index, task) in list.iter().enumerate() {
         let id = task.get("id").and_then(Value::as_str);
-        if broken.is_none()
-            && let Some(field) = wrong_field(task)
-        {
-            broken = Some(format!("{field} of {}", title(task, id.unwrap_or("?"))));
+        if broken.is_none() {
+            broken = if task.is_object() {
+                wrong_field(task)
+                    .map(|field| format!("{field} of {}", title(task, id.unwrap_or("?"))))
+            } else {
+                Some(format!("entry {} is no task", index + 1))
+            };
         }
-        if let Some(id) = id {
+        if let Some(id) = id
+            && task.is_object()
+        {
             tasks.entry(id.to_string()).or_insert_with(|| task.clone());
         }
     }
@@ -226,16 +314,28 @@ fn title(task: &Value, id: &str) -> String {
         .to_string()
 }
 
-/// What every account has to agree on: the task without what belongs to one account and
-/// without when it last ran.
+/// What every account has to agree on: the task without what belongs to one account, without
+/// when it last ran, and without what the app sets itself as it reads or runs it.
 fn shared(task: &Value) -> Value {
     let mut task = task.clone();
     if let Some(object) = task.as_object_mut() {
-        for key in ACCOUNT_BOUND.iter().chain(&RUN_STATE) {
+        for key in ACCOUNT_BOUND.iter().chain(&RUN_STATE).chain(&[FILE_PATH]) {
             object.shift_remove(*key);
+        }
+        if let Some(watcher) = object.get_mut("watcher").and_then(Value::as_object_mut) {
+            watcher.shift_remove(CURSORS);
         }
     }
     task
+}
+
+/// When a task counts as last run for its missed runs: the app looks from its last scheduled
+/// run on, or from its last run when it has no scheduled one (a run started by hand clears it).
+fn counted_from(task: &Value) -> Option<DateTime<FixedOffset>> {
+    match task.get("lastScheduledFor") {
+        Some(scheduled) => time(scheduled),
+        None => task.get("lastRunAt").and_then(time),
+    }
 }
 
 /// Per task, what each account that lists it holds now. An account whose list cannot be read,
@@ -257,9 +357,9 @@ pub fn shared_now(listings: &[(String, PathBuf)]) -> BTreeMap<String, BTreeMap<S
     found
 }
 
-/// The task as another account lists it: the newest copy, the newest run times of all, and
-/// what belongs to that account itself.
-fn merged(winner: &Value, state: &BTreeMap<&str, Value>, own: Option<&Value>) -> Value {
+/// The task as another account lists it: the copy that wins, with the run times in `times`
+/// (`None` takes one away), and what belongs to that account itself.
+fn merged(winner: &Value, times: &BTreeMap<&str, Option<Value>>, own: Option<&Value>) -> Value {
     let mut task = winner.clone();
     if let Some(object) = task.as_object_mut() {
         for key in ACCOUNT_BOUND {
@@ -268,8 +368,27 @@ fn merged(winner: &Value, state: &BTreeMap<&str, Value>, own: Option<&Value>) ->
                 object.insert(key.to_string(), value.clone());
             }
         }
-        for (key, value) in state {
-            object.insert((*key).to_string(), value.clone());
+        if let Some(path) = own.and_then(|own| own.get(FILE_PATH)) {
+            object.insert(FILE_PATH.to_string(), path.clone());
+        }
+        let cursors = own
+            .and_then(|own| own.get("watcher"))
+            .and_then(|watcher| watcher.get(CURSORS));
+        if let Some(watcher) = object.get_mut("watcher").and_then(Value::as_object_mut) {
+            watcher.shift_remove(CURSORS);
+            if let Some(cursors) = cursors {
+                watcher.insert(CURSORS.to_string(), cursors.clone());
+            }
+        }
+        for (key, value) in times {
+            match value {
+                Some(value) => {
+                    object.insert((*key).to_string(), value.clone());
+                }
+                None => {
+                    object.shift_remove(*key);
+                }
+            }
         }
     }
     task
@@ -283,6 +402,18 @@ pub fn plan(
     short: impl Fn(&str) -> &str,
 ) -> TaskPlan {
     let mut notes = Vec::new();
+    // Without the record of what each account listed, nothing tells a deleted task from a new
+    // one: tasks wait until that record can be read.
+    if let Some(why) = &profile.task_records_error {
+        notes.push(format!("scheduled tasks left alone: {why}"));
+        return TaskPlan {
+            steps: Vec::new(),
+            removals: Vec::new(),
+            deleted: BTreeMap::new(),
+            notes,
+            refused: BTreeMap::new(),
+        };
+    }
     let mut files = Vec::new();
     let mut unread: Vec<&str> = Vec::new();
     let empty = BTreeSet::new();
@@ -434,17 +565,37 @@ pub fn plan(
         }) else {
             continue;
         };
-        let mut state: BTreeMap<&str, Value> = BTreeMap::new();
-        for key in RUN_STATE {
-            if let Some((_, value)) = newest(pool, id, key) {
-                state.insert(key, value);
+        let won = &winner.tasks[id];
+        let mut times: BTreeMap<&str, Option<Value>> = BTreeMap::new();
+        let rescheduled =
+            base.is_some_and(|base| SCHEDULE.iter().any(|key| won.get(*key) != base.get(*key)));
+        if rescheduled {
+            // The copy that wins has another schedule than the one agreed on: the app cleared
+            // or kept its run times for that schedule on purpose, so they go as they are, also
+            // when there are none. An older run time put back would keep a one-time task from
+            // ever firing.
+            for key in RUN_STATE {
+                times.insert(key, won.get(key).cloned());
+            }
+        } else {
+            // Otherwise the newest last run of all goes everywhere, with the scheduled run of
+            // the copy that counts as run last: after a run started by hand, that copy has no
+            // scheduled run, and an older one put back would count runs as missed again.
+            if let Some((_, value)) = newest(pool, id, "lastRunAt") {
+                times.insert("lastRunAt", Some(value));
+            }
+            let latest = pool
+                .iter()
+                .filter_map(|file| Some((counted_from(&file.tasks[id])?, &file.tasks[id])))
+                .max_by_key(|(at, _)| *at);
+            if let Some((_, task)) = latest {
+                times.insert("lastScheduledFor", task.get("lastScheduledFor").cloned());
             }
         }
-        // A copy for another account counts missed runs from the time of the copy, or from a
-        // later floor a copy already has.
-        let floor = match newest(pool, id, FLOOR) {
+        let stamp = Value::String(now.to_rfc3339_opts(SecondsFormat::Millis, true));
+        let later = |floor: Option<(DateTime<FixedOffset>, Value)>| match floor {
             Some((at, value)) if at > now => value,
-            _ => Value::String(now.to_rfc3339_opts(SecondsFormat::Millis, true)),
+            _ => stamp.clone(),
         };
         for file in &files {
             // Nothing is added to or changed in a list the app cannot read.
@@ -452,11 +603,27 @@ pub fn plan(
                 continue;
             }
             let own = file.tasks.get(id);
-            let mut target = merged(&winner.tasks[id], &state, own);
-            if own.is_none()
-                && let Some(object) = target.as_object_mut()
-            {
-                object.insert(FLOOR.to_string(), floor.clone());
+            let mut target = merged(won, &times, own);
+            // A task that reaches an account, or is switched on or gets another schedule
+            // there, counts missed runs from now on, as the app does when it adds, switches on
+            // or reschedules a task itself; a later floor the account or a copy has stands.
+            let starts = match own {
+                None => true,
+                Some(own) => {
+                    (own.get("enabled") != Some(&Value::Bool(true))
+                        && target.get("enabled") == Some(&Value::Bool(true)))
+                        || SCHEDULE.iter().any(|key| own.get(*key) != target.get(*key))
+                }
+            };
+            if starts && let Some(object) = target.as_object_mut() {
+                let floor = match own {
+                    None => later(newest(pool, id, FLOOR)),
+                    Some(own) => later(
+                        own.get(FLOOR)
+                            .and_then(|value| Some((time(value)?, value.clone()))),
+                    ),
+                };
+                object.insert(FLOOR.to_string(), floor);
             }
             let (action, changed) = match own {
                 Some(own) if *own == target => continue,

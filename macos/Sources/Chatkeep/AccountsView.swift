@@ -252,7 +252,7 @@ struct AccountsView: View {
                         Label(problem, systemImage: "exclamationmark.triangle.fill")
                             .foregroundStyle(Theme.warning)
                             .textSelection(.enabled)
-                            .help("Deleted chats of this profile cannot be checked until this is solved")
+                            .help("Deleted chats and tasks of this profile cannot be checked until this is solved")
                     }
                     ForEach(profile.accounts) { member in
                         HStack {
@@ -348,7 +348,7 @@ struct AccountsView: View {
                 .help("Make one account's chats show up for another account too")
             case .profiles:
                 Button("New Profile", systemImage: "plus") { app.present(.editSyncProfile(name: nil, adding: false)) }
-                    .help("Choose accounts that should share their chats")
+                    .help("Choose accounts that should share their chats and scheduled tasks")
                 Button("Sync Now", systemImage: "arrow.triangle.2.circlepath") { app.present(.syncNow(profile: nil)) }
                     .disabled(model.profiles.value?.profiles.isEmpty ?? true)
                     .help("Sync every profile now")
@@ -392,9 +392,9 @@ struct AutoSyncToggle: View {
 
     private func help(_ status: AutoSyncStatus?) -> String {
         switch status?.state {
-        case .on: "Syncs the profiles whenever a chat list changes, from login on. Switch off to stop it."
+        case .on: "Syncs the profiles whenever a chat or task list changes, from login on. Switch off to stop it."
         case .stopped: "Set up, but not running right now. Switch it on to start it again."
-        case .off, nil: "Switch on to sync the profiles whenever a chat list changes, from login on."
+        case .off, nil: "Switch on to sync the profiles whenever a chat or task list changes, from login on."
         case .unknown: "This version of the app does not know this state. Switch on or off to set it."
         }
     }

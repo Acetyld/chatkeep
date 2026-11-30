@@ -691,7 +691,7 @@ fn run_sync(rt: &claude::Runtime, name: Option<&str>) -> Result<Outcome> {
                 validation(
                     Theme::stdout(),
                     &format!("Sync plan for {name}"),
-                    &["change", "chat", "account"],
+                    &["change", ITEM, "account"],
                     &sync_rows(&ready),
                     &[]
                 )
@@ -715,7 +715,7 @@ fn run_sync(rt: &claude::Runtime, name: Option<&str>) -> Result<Outcome> {
                 validation(
                     Theme::stdout(),
                     &format!("Deleted in another account of {name}"),
-                    &["change", "chat", "account"],
+                    &["change", ITEM, "account"],
                     &sync_rows(&removable),
                     &[]
                 )
@@ -762,7 +762,7 @@ fn sync_pending(rt: &claude::Runtime, name: Option<&str>) -> Result<String> {
         out.push_str(&validation(
             theme,
             &format!("Waiting for a decision in {name}"),
-            &["chat", "id", "deleted in", "still listed in"],
+            &[ITEM, "id", "deleted in", "still listed in"],
             &rows,
             &[],
         ));
@@ -1149,7 +1149,7 @@ fn sync_log(rt: &claude::Runtime, last: usize) -> Result<String> {
         &[
             ("when", ui::Align::Left),
             ("change", ui::Align::Left),
-            ("chat", ui::Align::Left),
+            (ITEM, ui::Align::Left),
             ("what", ui::Align::Left),
             ("account", ui::Align::Left),
             ("by", ui::Align::Left),
@@ -1177,10 +1177,10 @@ fn sync_log(rt: &claude::Runtime, last: usize) -> Result<String> {
             "remove" => Some(comfy_table::Color::Red),
             _ => None,
         };
-        let chat = if entry.title.is_empty() {
-            entry.chat.clone()
-        } else {
-            entry.title.clone()
+        let chat = match (entry.title.is_empty(), entry.kind == "task") {
+            (true, _) => entry.chat.clone(),
+            (false, false) => entry.title.clone(),
+            (false, true) => format!("{} (scheduled task)", entry.title),
         };
         sheet.row(vec![
             theme.cell(when, None, &[comfy_table::Attribute::Dim]),
@@ -1201,6 +1201,12 @@ fn sync_log(rt: &claude::Runtime, last: usize) -> Result<String> {
     }
     Ok(format!("{heading}\n{sheet}\n"))
 }
+
+/// What `claude sync auto on` says about what the background sync does.
+pub const AUTO_ON_HINT: &str = "It adds and updates on its own. Chats and scheduled tasks deleted in one account wait for your decision: chatkeep claude sync pending shows them.";
+
+/// The header of the column that names a chat or a scheduled task.
+const ITEM: &str = "chat or task";
 
 /// What the watcher notes when it starts.
 pub const WATCH_START: &str = "watching the chat and task lists of every sync profile";
@@ -1264,10 +1270,7 @@ fn auto_sync(rt: &claude::Runtime, action: &SyncAutoAction) -> Result<Outcome> {
                         ui::home_relative(&path.display().to_string())
                     )
                 ),
-                ui::hint_line(
-                    theme,
-                    "It adds and updates on its own. Chats deleted in one account wait until you run chatkeep claude sync."
-                )
+                ui::hint_line(theme, AUTO_ON_HINT)
             )
         }
         SyncAutoAction::Off => {
