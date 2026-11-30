@@ -972,7 +972,8 @@ Each chat:
 
 | Field          | Type            | Meaning                                                                |
 | -------------- | --------------- | ---------------------------------------------------------------------- |
-| `chat`         | string          | The chat id, to pass to `claude sync decide`.                          |
+| `kind`         | string          | `chat`, or `task` for a scheduled task of the desktop app.             |
+| `chat`         | string          | The chat id, or `task:ID` for a task; pass it to `claude sync decide`. |
 | `title`        | string or null  | The chat title.                                                        |
 | `deleted_in`   | array of string | The `account/organization` of every account that deleted it.           |
 | `listed_in`    | array of string | The `account/organization` of every account that still lists it.       |
@@ -1000,6 +1001,7 @@ One result, `tool: "claude"`. `data` is `{"entries": [...]}`, the newest N, olde
 | `chat`    | string or null  | The chat id.                                                     |
 | `title`   | string or null  | The chat title, or the text of a note.                           |
 | `account` | string or null  | The `account/organization` whose list changed.                   |
+| `kind`    | string          | `chat`, or `task` for a scheduled task.                          |
 | `source`  | string          | `manual` for a sync someone ran, `watch` for the watcher.        |
 | `changed` | array of string | For an update: what differed, e.g. `title`.                      |
 | `times`   | int             | How often this happened in a row.                                |

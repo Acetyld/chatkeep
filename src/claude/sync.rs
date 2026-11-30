@@ -25,6 +25,8 @@ use crate::engine::Report;
 use crate::engine::fsops::{exists, write_atomic};
 use crate::ui;
 
+mod tasks;
+
 /// Words `chatkeep claude sync` takes as actions, so no profile may carry them.
 const RESERVED: [&str; 11] = [
     "profiles", "ls", "list", "set", "add", "rm", "watch", "auto", "log", "pending", "decide",
@@ -59,6 +61,9 @@ pub struct LogEntry {
     pub title: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub account: String,
+    /// `task` for a scheduled task; empty for a chat.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kind: String,
     /// `manual` for a sync someone ran, `watch` for the watcher.
     pub source: String,
     /// For an update: what differed, e.g. `title`.
@@ -159,6 +164,7 @@ pub fn log_note(home: &Path, text: &str) -> Result<()> {
             chat: String::new(),
             title: text.to_string(),
             account: String::new(),
+            kind: String::new(),
             source: "watch".to_string(),
             changed: Vec::new(),
             times: 1,
@@ -186,7 +192,7 @@ pub struct Profile {
     /// `account/organization`, the folders whose lists are kept the same.
     pub accounts: Vec<String>,
     /// Per account, the chats it listed after the last sync. A chat that is in here and no
-    /// longer listed was deleted in that account.
+    /// longer listed was deleted in that account. A scheduled task is in here as `task:ID`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub known: BTreeMap<String, BTreeSet<String>>,
     /// Chats the user chose to keep though an account deleted them, each with the accounts
@@ -194,6 +200,27 @@ pub struct Profile {
     /// those accounts. When another account deletes it later, it waits for a decision again.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub kept: BTreeMap<String, BTreeSet<String>>,
+    /// Per scheduled task (`task:ID`), what every account agreed on at the last sync. The copy
+    /// that differs from it is the one that changed since.
+    #[serde(skip)]
+    pub task_base: BTreeMap<String, Value>,
+}
+
+/// What a profile records about scheduled tasks. It lives in its own file, so a chatkeep from
+/// before tasks were synced (a watcher that still runs, say) rewrites `sync.json` without
+/// losing it.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct TaskRecord {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    known: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    kept: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    base: BTreeMap<String, Value>,
+}
+
+pub fn tasks_path(home: &Path) -> PathBuf {
+    home.join("sync-tasks.json")
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,14 +236,66 @@ pub fn load(home: &Path) -> Result<Config> {
     }
     let raw =
         fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))?;
-    serde_json::from_str(&raw).with_context(|| format!("{} is not valid JSON", path.display()))
+    let mut config: Config = serde_json::from_str(&raw)
+        .with_context(|| format!("{} is not valid JSON", path.display()))?;
+    let path = tasks_path(home);
+    if path.is_file() {
+        let raw = fs::read_to_string(&path)
+            .with_context(|| format!("failed to read {}", path.display()))?;
+        let records: BTreeMap<String, TaskRecord> = serde_json::from_str(&raw)
+            .with_context(|| format!("{} is not valid JSON", path.display()))?;
+        for (name, record) in records {
+            // A profile that is gone, or an account that left it, takes its records along.
+            let Some(profile) = config.profiles.get_mut(&name) else {
+                continue;
+            };
+            for (account, keys) in record.known {
+                if profile.accounts.contains(&account) {
+                    profile.known.entry(account).or_default().extend(keys);
+                }
+            }
+            profile.kept.extend(record.kept);
+            profile.task_base = record.base;
+        }
+    }
+    Ok(config)
 }
 
 pub fn save(home: &Path, config: &Config) -> Result<()> {
     fs::create_dir_all(home).with_context(|| format!("failed to create {}", home.display()))?;
+    // Task records go to their own file; `sync.json` holds what it always held.
+    let mut chats = config.clone();
+    let mut records: BTreeMap<String, TaskRecord> = BTreeMap::new();
+    for (name, profile) in &mut chats.profiles {
+        let mut record = TaskRecord {
+            base: std::mem::take(&mut profile.task_base),
+            ..TaskRecord::default()
+        };
+        for (account, keys) in &mut profile.known {
+            let (scheduled, rest): (BTreeSet<String>, BTreeSet<String>) = std::mem::take(keys)
+                .into_iter()
+                .partition(|key| tasks::is_task(key));
+            *keys = rest;
+            if !scheduled.is_empty() {
+                record.known.insert(account.clone(), scheduled);
+            }
+        }
+        let (scheduled, rest): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut profile.kept)
+            .into_iter()
+            .partition(|(key, _)| tasks::is_task(key));
+        profile.kept = rest;
+        record.kept = scheduled;
+        if !(record.known.is_empty() && record.kept.is_empty() && record.base.is_empty()) {
+            records.insert(name.clone(), record);
+        }
+    }
+    let path = tasks_path(home);
+    if !records.is_empty() || path.is_file() {
+        write_atomic(&path, serde_json::to_string_pretty(&records)?.as_bytes())?;
+    }
     write_atomic(
         &config_path(home),
-        serde_json::to_string_pretty(config)?.as_bytes(),
+        serde_json::to_string_pretty(&chats)?.as_bytes(),
     )
 }
 
@@ -373,6 +452,11 @@ fn store_profile(rt: &Runtime, name: &str, labels: Vec<String>) -> Result<Profil
         accounts: labels,
         known,
         kept,
+        task_base: config
+            .profiles
+            .get(name)
+            .map(|old| old.task_base.clone())
+            .unwrap_or_default(),
     };
     if !rt.dry_run {
         config.profiles.insert(name.to_string(), profile.clone());
@@ -520,9 +604,34 @@ impl Action {
     }
 }
 
+/// What a step or a waiting decision is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Chat,
+    /// A scheduled task of the desktop app.
+    Task,
+}
+
+impl Kind {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Task => "task",
+        }
+    }
+
+    fn counted(self, count: usize) -> String {
+        match self {
+            Self::Chat => ui::plural(count, "chat", "chats"),
+            Self::Task => ui::plural(count, "scheduled task", "scheduled tasks"),
+        }
+    }
+}
+
 /// One change to one account's list.
 #[derive(Debug, Clone)]
 pub struct Step {
+    pub kind: Kind,
     pub action: Action,
     pub chat: String,
     pub title: String,
@@ -531,6 +640,9 @@ pub struct Step {
     dest: PathBuf,
     /// What the entry holds afterwards, and the time it keeps.
     content: Option<(String, SystemTime)>,
+    /// For a scheduled task: the task as the account lists it afterwards, and the time its
+    /// list keeps. `dest` is then the account's task list.
+    task: Option<(Value, SystemTime)>,
     /// The app is open with this account and would write its own copy back; this step waits.
     pub waits: bool,
     /// For an update: the fields that differ from the entry that wins.
@@ -551,6 +663,8 @@ pub enum Choice {
 /// A chat that waits for a decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pending {
+    pub kind: Kind,
+    /// The chat id, or `task:ID` for a scheduled task.
     pub chat: String,
     pub title: String,
     /// `account/organization` of every account that deleted it.
@@ -574,6 +688,8 @@ pub struct Plan {
     deleted: BTreeMap<String, Vec<String>>,
     /// Chats other accounts list that have no transcript on this machine.
     pub without_transcript: usize,
+    /// Accounts whose scheduled tasks were left alone, and why.
+    pub task_notes: Vec<String>,
     listings: Vec<(String, PathBuf)>,
 }
 
@@ -592,6 +708,7 @@ impl Plan {
         let mut found: BTreeMap<&str, Pending> = BTreeMap::new();
         for step in &self.removals {
             let entry = found.entry(step.chat.as_str()).or_insert_with(|| Pending {
+                kind: step.kind,
                 chat: step.chat.clone(),
                 title: step.title.clone(),
                 deleted_in: self.deleted.get(&step.chat).cloned().unwrap_or_default(),
@@ -720,6 +837,8 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
             for index in holders {
                 let entry = &entries[index][chat];
                 removals.push(Step {
+                    kind: Kind::Chat,
+                    task: None,
                     action: Action::Remove,
                     chat: chat.clone(),
                     title: entry.title(),
@@ -761,6 +880,8 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
                         })
                         .unwrap_or_default();
                     steps.push(Step {
+                        kind: Kind::Chat,
+                        task: None,
                         action: Action::Update,
                         chat: chat.clone(),
                         title: winner.title(),
@@ -788,6 +909,8 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
                         stem = format!("local_{}", uuid::Uuid::new_v4());
                     }
                     steps.push(Step {
+                        kind: Kind::Chat,
+                        task: None,
                         action: Action::Add,
                         chat: chat.clone(),
                         title: winner.title(),
@@ -801,6 +924,10 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
             }
         }
     }
+    let scheduled = tasks::plan(&listings, profile, in_use, short);
+    steps.extend(scheduled.steps);
+    removals.extend(scheduled.removals);
+    deleted.extend(scheduled.deleted);
     Ok(Plan {
         name: name.to_string(),
         profile: profile.clone(),
@@ -808,21 +935,23 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
         removals,
         deleted,
         without_transcript,
+        task_notes: scheduled.notes,
         listings,
     })
 }
 
 fn describe(plan: &Plan, steps: &[&Step], report: &mut Report) {
-    let mut counts: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    let mut counts: BTreeMap<(&str, &str, &str), (Kind, usize)> = BTreeMap::new();
     for step in steps {
-        *counts
-            .entry((step.action.verb(), step.account.as_str()))
-            .or_default() += 1;
+        counts
+            .entry((step.kind.word(), step.action.verb(), step.account.as_str()))
+            .or_insert((step.kind, 0))
+            .1 += 1;
     }
-    for ((verb, account), count) in counts {
+    for ((_, verb, account), (kind, count)) in counts {
         report.applied.push(format!(
             "{verb} {} ({}) -> {}",
-            ui::plural(count, "chat", "chats"),
+            kind.counted(count),
             plan.name,
             short(account)
         ));
@@ -846,19 +975,25 @@ pub fn execute(rt: &Runtime, plan: &Plan, remove: bool, source: &str) -> Result<
             ui::plural(waiting, "change waits", "changes wait")
         ));
     }
-    let pending: BTreeSet<&str> = plan
-        .removals
-        .iter()
-        .filter(|step| !remove || step.waits)
-        .map(|step| step.chat.as_str())
-        .collect();
-    if !pending.is_empty() && !remove {
-        report.warnings.push(format!(
-            "{} deleted in one account and still listed in another; decide with chatkeep claude sync decide {}, or in the Chatkeep app",
-            ui::plural(pending.len(), "chat was", "chats were"),
-            plan.name
-        ));
+    for (kind, was, were) in [
+        (Kind::Chat, "chat was", "chats were"),
+        (Kind::Task, "scheduled task was", "scheduled tasks were"),
+    ] {
+        let pending: BTreeSet<&str> = plan
+            .removals
+            .iter()
+            .filter(|step| step.kind == kind && (!remove || step.waits))
+            .map(|step| step.chat.as_str())
+            .collect();
+        if !pending.is_empty() && !remove {
+            report.warnings.push(format!(
+                "{} deleted in one account and still listed in another; decide with chatkeep claude sync decide {}, or in the Chatkeep app",
+                ui::plural(pending.len(), was, were),
+                plan.name
+            ));
+        }
     }
+    report.warnings.extend(plan.task_notes.iter().cloned());
     if plan.without_transcript > 0 {
         report.warnings.push(format!(
             "skipped {}: no transcript on this machine, so there is nothing to open",
@@ -873,13 +1008,27 @@ pub fn execute(rt: &Runtime, plan: &Plan, remove: bool, source: &str) -> Result<
     Ok(report)
 }
 
+/// How the log names what a line is about: nothing for a chat, as before tasks were synced.
+fn log_kind(kind: Kind) -> String {
+    match kind {
+        Kind::Chat => String::new(),
+        Kind::Task => kind.word().to_string(),
+    }
+}
+
 /// Make the list changes of `run` in one journal entry, and log each under `source`.
 fn write_steps(rt: &Runtime, name: &str, run: &[&Step], source: &str) -> Result<()> {
     if run.is_empty() {
         return Ok(());
     }
     in_journal(rt, "claude-sync", |journal| {
-        for step in run {
+        let scheduled: Vec<&Step> = run
+            .iter()
+            .copied()
+            .filter(|step| step.kind == Kind::Task)
+            .collect();
+        tasks::write(journal, &scheduled)?;
+        for step in run.iter().filter(|step| step.kind == Kind::Chat) {
             match (&step.action, &step.content) {
                 (Action::Remove, _) => journal.stash(&step.dest)?,
                 (action, Some((text, modified))) => {
@@ -918,6 +1067,7 @@ fn write_steps(rt: &Runtime, name: &str, run: &[&Step], source: &str) -> Result<
             chat: step.chat.clone(),
             title: step.title.clone(),
             account: step.account.clone(),
+            kind: log_kind(step.kind),
             source: source.to_string(),
             changed: step.changed.clone(),
             times: 1,
@@ -953,13 +1103,15 @@ pub fn decide(rt: &Runtime, name: &str, choices: &[(String, Choice)]) -> Result<
         let [found] = matches.as_slice() else {
             return Err(ui::hinted(
                 if matches.is_empty() {
-                    format!("no chat {spec:?} waits for a decision in profile {name}")
+                    format!(
+                        "no chat or scheduled task {spec:?} waits for a decision in profile {name}"
+                    )
                 } else {
                     format!(
-                        "{spec:?} is the start of more than one chat that waits in profile {name}"
+                        "{spec:?} is the start of more than one chat or scheduled task that waits in profile {name}"
                     )
                 },
-                format!("Run chatkeep claude sync pending {name} to see the chats that wait."),
+                format!("Run chatkeep claude sync pending {name} to see what waits."),
             ));
         };
         match chosen.insert(found.chat.clone(), *choice) {
@@ -989,15 +1141,16 @@ pub fn decide(rt: &Runtime, name: &str, choices: &[(String, Choice)]) -> Result<
         }
     }
     let mut after = plan(rt, name, &updated)?;
-    // A chat without a transcript here cannot be listed again: it keeps waiting.
-    let mut stuck = 0usize;
+    // A chat without a transcript here cannot be listed again, and a scheduled task cannot be
+    // listed for the account the desktop app is open with: both keep waiting.
+    let mut stuck: BTreeMap<&str, usize> = BTreeMap::new();
     for chat in &pending {
         let restorable = after
             .steps
             .iter()
-            .any(|step| step.action == Action::Add && step.chat == chat.chat);
+            .any(|step| step.action == Action::Add && step.chat == chat.chat && !step.waits);
         if wants(&chat.chat, Choice::Restore) && !restorable {
-            stuck += 1;
+            *stuck.entry(chat.kind.word()).or_default() += 1;
             for account in &chat.deleted_in {
                 updated
                     .known
@@ -1014,28 +1167,46 @@ pub fn decide(rt: &Runtime, name: &str, choices: &[(String, Choice)]) -> Result<
         .iter()
         .filter(|step| !step.waits && wants(&step.chat, Choice::Remove))
         .collect();
-    run.extend(
-        after
-            .steps
-            .iter()
-            .filter(|step| step.action == Action::Add && wants(&step.chat, Choice::Restore)),
-    );
+    run.extend(after.steps.iter().filter(|step| {
+        step.action == Action::Add && !step.waits && wants(&step.chat, Choice::Restore)
+    }));
     let mut report = Report::default();
     describe(&before, &run, &mut report);
-    let mut keeps: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut keeps: BTreeMap<(&str, &str), (Kind, usize)> = BTreeMap::new();
     for chat in pending
         .iter()
         .filter(|chat| wants(&chat.chat, Choice::Keep))
     {
         for account in &chat.listed_in {
-            *keeps.entry(account.as_str()).or_default() += 1;
+            keeps
+                .entry((chat.kind.word(), account.as_str()))
+                .or_insert((chat.kind, 0))
+                .1 += 1;
         }
     }
-    for (account, count) in &keeps {
+    for ((_, account), (kind, count)) in &keeps {
         report.applied.push(format!(
             "keep {} ({name}) in {}",
-            ui::plural(*count, "chat", "chats"),
+            kind.counted(*count),
             short(account)
+        ));
+    }
+    // A task that is put back, but not yet for the account the desktop app is open with.
+    let later = pending
+        .iter()
+        .filter(|chat| {
+            wants(&chat.chat, Choice::Restore)
+                && after
+                    .steps
+                    .iter()
+                    .any(|step| step.chat == chat.chat && step.action == Action::Add && step.waits)
+                && run.iter().any(|step| step.chat == chat.chat)
+        })
+        .count();
+    if later > 0 {
+        report.warnings.push(format!(
+            "{} put back for the account the desktop app is open with once the app is quit and a sync runs",
+            ui::plural(later, "scheduled task is", "scheduled tasks are")
         ));
     }
     let waiting = pending
@@ -1048,10 +1219,16 @@ pub fn decide(rt: &Runtime, name: &str, choices: &[(String, Choice)]) -> Result<
             ui::plural(waiting, "removal waits", "removals wait")
         ));
     }
-    if stuck > 0 {
+    if let Some(count) = stuck.get(Kind::Chat.word()) {
         report.warnings.push(format!(
             "{} cannot be put back: no transcript on this machine",
-            ui::plural(stuck, "chat", "chats")
+            ui::plural(*count, "chat", "chats")
+        ));
+    }
+    if let Some(count) = stuck.get(Kind::Task.word()) {
+        report.warnings.push(format!(
+            "{} cannot be put back while the desktop app is open with that account; quit the app and decide again",
+            ui::plural(*count, "scheduled task", "scheduled tasks")
         ));
     }
     if rt.dry_run {
@@ -1072,6 +1249,7 @@ pub fn decide(rt: &Runtime, name: &str, choices: &[(String, Choice)]) -> Result<
                 chat: chat.chat.clone(),
                 title: chat.title.clone(),
                 account: account.clone(),
+                kind: log_kind(chat.kind),
                 source: "manual".to_string(),
                 changed: Vec::new(),
                 times: 1,
@@ -1096,17 +1274,42 @@ pub fn decide(rt: &Runtime, name: &str, choices: &[(String, Choice)]) -> Result<
 /// Record what every account of the profile lists now. A chat an account deleted stays on
 /// record for it while another account still lists that chat, so it is not added back.
 fn remember(rt: &Runtime, plan: &Plan) -> Result<()> {
-    let now: Vec<BTreeSet<String>> = plan
+    let mut now: Vec<BTreeSet<String>> = plan
         .listings
         .iter()
         .map(|(_, dir)| Ok(read_entries(dir)?.into_keys().collect()))
         .collect::<Result<_>>()?;
-    let listed: BTreeSet<&String> = now.iter().flatten().collect();
+    // Scheduled tasks are on record as `task:ID`. An account whose task list cannot be read
+    // keeps its task records exactly as they were: whether it lists a task or deleted it is
+    // not known this time.
+    let scheduled = tasks::listed(&plan.listings);
+    let empty = BTreeSet::new();
+    let mut unread: Vec<usize> = Vec::new();
+    let mut carried: BTreeSet<&String> = BTreeSet::new();
+    for (index, (account, _)) in plan.listings.iter().enumerate() {
+        match scheduled.get(account) {
+            Some(keys) => now[index].extend(keys.iter().cloned()),
+            None => {
+                unread.push(index);
+                let before = plan.profile.known.get(account).unwrap_or(&empty);
+                carried.extend(before.iter().filter(|key| tasks::is_task(key)));
+            }
+        }
+    }
+    let mut listed: BTreeSet<&String> = now.iter().flatten().collect();
+    listed.extend(carried.iter().copied());
     let mut known = BTreeMap::new();
     for (index, (account, _)) in plan.listings.iter().enumerate() {
         let mut keys = now[index].clone();
         if let Some(before) = plan.profile.known.get(account) {
-            keys.extend(before.iter().filter(|key| listed.contains(key)).cloned());
+            keys.extend(
+                before
+                    .iter()
+                    .filter(|key| {
+                        listed.contains(key) || (unread.contains(&index) && tasks::is_task(key))
+                    })
+                    .cloned(),
+            );
         }
         known.insert(account.clone(), keys);
     }
@@ -1128,16 +1331,32 @@ fn remember(rt: &Runtime, plan: &Plan) -> Result<()> {
                     plan.listings
                         .iter()
                         .position(|(label, _)| label == *account)
-                        .is_some_and(|index| !now[index].contains(chat))
+                        .is_some_and(|index| {
+                            // A task list that could not be read has not listed it again.
+                            !now[index].contains(chat)
+                                || (unread.contains(&index) && tasks::is_task(chat))
+                        })
                 })
                 .cloned()
                 .collect();
             (!still.is_empty()).then(|| (chat.clone(), still))
         })
         .collect();
-    if profile.known != known || profile.kept != kept {
+    // What the accounts agree on now is what a later change is measured against. While they
+    // differ (a change waits for the app to quit), the last agreement stands.
+    let mut task_base = profile.task_base.clone();
+    task_base.retain(|key, _| listed.contains(key));
+    for (key, copies) in tasks::shared_now(&plan.listings) {
+        if let [first, rest @ ..] = copies.as_slice()
+            && rest.iter().all(|copy| copy == first)
+        {
+            task_base.insert(key, first.clone());
+        }
+    }
+    if profile.known != known || profile.kept != kept || profile.task_base != task_base {
         profile.known = known;
         profile.kept = kept;
+        profile.task_base = task_base;
         save(home, &config)?;
     }
     Ok(())

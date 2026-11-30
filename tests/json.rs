@@ -667,6 +667,7 @@ fn claude_sync_pending_and_decide_answer_in_json() {
     let body = ok(&tools, &["claude", "sync", "pending", "work", "--json"]);
     let chat = &body["results"][0]["data"]["profiles"][0]["chats"][0];
     assert_eq!(chat["chat"], claude_home::SESSION);
+    assert_eq!(chat["kind"], "chat");
     assert_eq!(chat["deleted_in"][0], format!("{ACCOUNT_A}/org-a"));
     assert_eq!(chat["listed_in"][0], format!("{ACCOUNT_B}/org-b"));
     assert_eq!(chat["remove_waits"], false);

@@ -383,6 +383,7 @@ fn pending(rt: &claude::Runtime, name: Option<&str>) -> Result<Value> {
             "name": name,
             "error": Value::Null,
             "chats": plan.pending().iter().map(|chat| json!({
+                "kind": chat.kind.word(),
                 "chat": chat.chat,
                 "title": (!chat.title.is_empty()).then(|| chat.title.clone()),
                 "deleted_in": chat.deleted_in,
@@ -409,6 +410,7 @@ fn log(rt: &claude::Runtime, last: usize) -> Result<Value> {
             "chat": text(&entry.chat),
             "title": text(&entry.title),
             "account": text(&entry.account),
+            "kind": if entry.kind.is_empty() { "chat" } else { entry.kind.as_str() },
             "source": entry.source,
             "changed": entry.changed,
             "times": entry.times,

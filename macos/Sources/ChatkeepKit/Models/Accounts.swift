@@ -119,6 +119,9 @@ public struct SyncProfiles: Codable, Sendable, Hashable, ResultPayload {
 /// profile still lists them. They wait for a decision.
 public struct SyncPending: Codable, Sendable, Hashable, ResultPayload {
     public struct Chat: Codable, Sendable, Hashable, Identifiable {
+        /// `chat`, or `task` for a scheduled task of the desktop app. Missing from older tools.
+        public var kind: String?
+        /// The chat id, or `task:ID` for a scheduled task.
         public var chat: String
         public var title: String?
         /// The `account/organization` of every account that deleted it.
@@ -129,6 +132,7 @@ public struct SyncPending: Codable, Sendable, Hashable, ResultPayload {
         public var removeWaits: Bool
 
         public var id: String { chat }
+        public var isTask: Bool { kind == "task" }
     }
 
     public struct Profile: Codable, Sendable, Hashable, Identifiable {
@@ -142,8 +146,17 @@ public struct SyncPending: Codable, Sendable, Hashable, ResultPayload {
 
     public var profiles: [Profile]
 
-    /// How many chats wait, over every profile.
+    /// How many chats and scheduled tasks wait, over every profile.
     public var count: Int { profiles.reduce(0) { $0 + $1.chats.count } }
+
+    /// What waits, in words: `1 chat`, `3 scheduled tasks`, or `4 chats and scheduled tasks`.
+    public static func counted(_ waiting: [Chat]) -> String {
+        let tasks = waiting.count { $0.isTask }
+        let one = waiting.count == 1
+        if tasks == 0 { return one ? "1 chat" : "\(waiting.count) chats" }
+        if tasks == waiting.count { return one ? "1 scheduled task" : "\(waiting.count) scheduled tasks" }
+        return "\(waiting.count) chats and scheduled tasks"
+    }
 }
 
 /// `claude sync auto status`: whether the background sync runs.
@@ -227,6 +240,8 @@ public struct SyncLog: Codable, Sendable, Hashable, ResultPayload {
         public var profile: String?
         public var action: Action
         public var chat: String?
+        /// `chat`, or `task` for a scheduled task. Missing from older tools.
+        public var kind: String?
         /// The chat title, or the text of a note.
         public var title: String?
         /// The `account/organization` whose list changed.

@@ -173,7 +173,7 @@ struct MenuCommands: Commands {
         CommandMenu("Accounts") {
             Button("Sync Now…") { app.present(.syncNow(profile: nil)) }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
-            Menu("Decide on Deleted Chats") {
+            Menu("Decide on Deleted Chats and Tasks") {
                 ForEach(app.accounts.profilesWithPending, id: \.self) { profile in
                     Button("\(profile) (\(app.accounts.pending(in: profile).count))…") {
                         app.present(.decideSync(profile: profile))

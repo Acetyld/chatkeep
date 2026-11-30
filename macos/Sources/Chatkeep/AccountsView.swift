@@ -64,6 +64,11 @@ final class AccountsModel {
         pending.value?.profiles.first { $0.name == profile }?.error
     }
 
+    /// Everything that waits, over every profile.
+    var allPending: [SyncPending.Chat] {
+        (pending.value?.profiles ?? []).flatMap(\.chats)
+    }
+
     /// The profiles with chats that wait, in the order the tool lists them.
     var profilesWithPending: [String] {
         (pending.value?.profiles ?? []).filter { !$0.chats.isEmpty }.map(\.name)
@@ -305,7 +310,7 @@ struct AccountsView: View {
                 ContentUnavailableView {
                     Label("No Sync Profiles", systemImage: "arrow.triangle.2.circlepath")
                 } description: {
-                    Text("A sync profile keeps the chat lists of several accounts the same, so every account shows every chat.")
+                    Text("A sync profile keeps the chat lists and scheduled tasks of several accounts the same, so every account shows every chat and runs every task.")
                 } actions: {
                     Button("New Sync Profile…") { app.present(.editSyncProfile(name: nil, adding: false)) }
                         .primaryActionStyle()
@@ -415,9 +420,15 @@ struct SyncLogTable: View {
             }
             .width(80)
             TableColumn("Chat") { row in
-                Text(row.entry.title ?? row.entry.chat.map(Format.shortID) ?? "")
-                    .lineLimit(1)
-                    .help(row.entry.changed.isEmpty ? "" : "Changed: \(row.entry.changed.joined(separator: ", "))")
+                HStack(spacing: 6) {
+                    if row.entry.kind == "task" {
+                        Pill(text: "Task", color: .secondary, systemImage: "clock")
+                            .help("A scheduled task of the Claude desktop app")
+                    }
+                    Text(row.entry.title ?? row.entry.chat.map(Format.shortID) ?? "")
+                        .lineLimit(1)
+                }
+                .help(row.entry.changed.isEmpty ? "" : "Changed: \(row.entry.changed.joined(separator: ", "))")
             }
             .width(min: 180, ideal: 300)
             TableColumn("Account") { row in
@@ -441,7 +452,7 @@ struct SyncLogTable: View {
             if model.log.isLoading, rows.isEmpty {
                 LoadingView(text: "Reading the sync log…")
             } else if model.log.hasLoaded, rows.isEmpty {
-                ContentUnavailableView("Nothing Synced Yet", systemImage: "list.bullet.rectangle", description: Text("Every chat a sync adds, updates or removes is listed here."))
+                ContentUnavailableView("Nothing Synced Yet", systemImage: "list.bullet.rectangle", description: Text("Every chat and scheduled task a sync adds, updates or removes is listed here."))
             }
         }
     }
@@ -490,7 +501,7 @@ struct PendingDecisionsBanner: View {
                 .foregroundStyle(Theme.warning)
                 .font(.title3)
             VStack(alignment: .leading, spacing: 2) {
-                Text(count == 1 ? "1 chat needs your decision" : "\(count) chats need your decision")
+                Text("\(SyncPending.counted(model.allPending)) \(count == 1 ? "needs" : "need") your decision")
                     .fontWeight(.medium)
                 Text("You deleted \(count == 1 ? "it" : "them") in one account, but another account still lists \(count == 1 ? "it" : "them"). Nothing is removed until you choose.")
                     .font(.callout)

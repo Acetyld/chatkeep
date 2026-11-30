@@ -458,6 +458,7 @@ fn a_deleted_chat_waits_with_where_it_went_and_where_it_still_is() {
     assert_eq!(
         pending(&home),
         vec![sync::Pending {
+            kind: sync::Kind::Chat,
             chat: SESSION.to_string(),
             title: "Chat one".to_string(),
             deleted_in: vec![format!("{A}/org-a")],
@@ -635,4 +636,389 @@ fn a_kept_chat_waits_again_when_another_account_deletes_it() {
     assert_eq!(waiting.len(), 1, "{waiting:?}");
     assert_eq!(waiting[0].deleted_in, vec![format!("{B}/org-b")]);
     assert_eq!(waiting[0].listed_in, vec![format!("{A}/org-a")]);
+}
+
+const TASKS: &str = "scheduled-tasks.json";
+
+/// A scheduled task as the desktop app stores it.
+fn task(id: &str, cron: &str, last_run: Option<&str>) -> Value {
+    let mut task = json!({
+        "id": id,
+        "displayName": format!("Task {id}"),
+        "cronExpression": cron,
+        "enabled": true,
+        "filePath": format!("/home/.claude/scheduled-tasks/{id}/SKILL.md"),
+        "createdAt": 1_794_492_187_360u64,
+        "cwd": "/home/app",
+        "permissionMode": "default",
+        "notifySessionId": format!("local_notify-{id}"),
+    });
+    if let Some(last_run) = last_run {
+        task["lastRunAt"] = json!(last_run);
+    }
+    task
+}
+
+/// Write an account's task list, changed at `at` seconds since 1970.
+fn write_tasks(dir: &Path, tasks: &[Value], at: u64) {
+    let doc = json!({
+        "scheduledTasks": tasks,
+        "recordedSkips": {"kept": "as it was"},
+        "sundayAliasBoundaryStamped": true,
+    });
+    fs::write(dir.join(TASKS), serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+    touch(&dir.join(TASKS), at);
+}
+
+fn read_tasks(dir: &Path) -> Value {
+    serde_json::from_str(&fs::read_to_string(dir.join(TASKS)).unwrap()).unwrap()
+}
+
+fn task_ids(dir: &Path) -> Vec<String> {
+    read_tasks(dir)["scheduledTasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|task| task["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// Accounts A and B in step on chats, each with a task list. Returns both list folders.
+fn two_task_lists(home: &Home, a: &[Value], b: &[Value]) -> (PathBuf, PathBuf) {
+    let (a_one, _, b_two, _) = two_accounts(home);
+    let (a_dir, b_dir) = (
+        a_one.parent().unwrap().to_path_buf(),
+        b_two.parent().unwrap().to_path_buf(),
+    );
+    write_tasks(&a_dir, a, 200);
+    write_tasks(&b_dir, b, 100);
+    (a_dir, b_dir)
+}
+
+#[test]
+fn a_scheduled_task_is_listed_for_every_account_of_the_profile() {
+    let home = Home::new();
+    let (a_dir, b_dir) = two_task_lists(&home, &[task("mail", "0 12 * * *", None)], &[]);
+    let before_a = fs::read(a_dir.join(TASKS)).unwrap();
+
+    let report = run(&home, false);
+    assert!(
+        report
+            .applied
+            .iter()
+            .any(|line| line.starts_with("add 1 scheduled task (work)")),
+        "{:?}",
+        report.applied
+    );
+    assert_eq!(task_ids(&b_dir), ["mail"]);
+    let added = &read_tasks(&b_dir)["scheduledTasks"][0];
+    assert_eq!(added["cronExpression"], json!("0 12 * * *"));
+    assert_eq!(added["permissionMode"], json!("default"));
+    // The chat a task reports to belongs to the account that set it.
+    assert!(added.get("notifySessionId").is_none());
+    // Everything else in the list is left as it was, and A's list is not touched.
+    assert_eq!(
+        read_tasks(&b_dir)["recordedSkips"],
+        json!({"kept": "as it was"})
+    );
+    assert_eq!(fs::read(a_dir.join(TASKS)).unwrap(), before_a);
+    let log = sync::read_log(&home.rt.layout.chatkeep_home).unwrap();
+    assert!(
+        log.iter()
+            .any(|entry| entry.kind == "task" && entry.chat == "task:mail")
+    );
+
+    // In step now: a second run has nothing to do.
+    let again = run(&home, false);
+    assert!(
+        !again
+            .applied
+            .iter()
+            .any(|line| line.contains("scheduled task")),
+        "{:?}",
+        again.applied
+    );
+}
+
+#[test]
+fn the_newest_copy_of_a_task_wins_and_the_newest_run_time_goes_everywhere() {
+    let home = Home::new();
+    // A changed the schedule last; B ran the task last.
+    let (a_dir, b_dir) = two_task_lists(
+        &home,
+        &[task("mail", "0 9 * * *", Some("2026-11-26T11:00:00.000Z"))],
+        &[task("mail", "0 12 * * *", Some("2026-11-27T11:00:00.000Z"))],
+    );
+    run(&home, false);
+    for dir in [&a_dir, &b_dir] {
+        let synced = &read_tasks(dir)["scheduledTasks"][0];
+        assert_eq!(synced["cronExpression"], json!("0 9 * * *"), "{dir:?}");
+        assert_eq!(
+            synced["lastRunAt"],
+            json!("2026-11-27T11:00:00.000Z"),
+            "{dir:?}"
+        );
+        // Each account keeps the chat its own copy reports to.
+        assert_eq!(synced["notifySessionId"], json!("local_notify-mail"));
+    }
+    assert!(
+        !run(&home, false)
+            .applied
+            .iter()
+            .any(|line| line.contains("scheduled task"))
+    );
+}
+
+#[test]
+fn a_task_change_for_the_account_the_app_is_open_with_waits() {
+    let mut home = Home::new();
+    let (_, b_dir) = two_task_lists(&home, &[task("mail", "0 12 * * *", None)], &[]);
+    // B is signed in and the app is open: it keeps its task list in memory.
+    home.running(vec![process(7, DESKTOP_APP)]);
+    let report = run(&home, false);
+    assert!(
+        !report
+            .applied
+            .iter()
+            .any(|line| line.contains("scheduled task")),
+        "{:?}",
+        report.applied
+    );
+    assert!(report.warnings.iter().any(|line| line.contains("waits")));
+    assert!(task_ids(&b_dir).is_empty());
+
+    home.running(Vec::new());
+    run(&home, false);
+    assert_eq!(task_ids(&b_dir), ["mail"]);
+}
+
+#[test]
+fn a_deleted_task_waits_for_a_decision_like_a_chat() {
+    let home = Home::new();
+    let both = [
+        task("mail", "0 12 * * *", None),
+        task("backup", "0 3 * * *", None),
+    ];
+    let (a_dir, b_dir) = two_task_lists(&home, &both, &both);
+    run(&home, false);
+    // A deletes both tasks.
+    write_tasks(&a_dir, &[], 300);
+
+    let report = run(&home, false);
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|line| line.contains("2 scheduled tasks were deleted in one account")),
+        "{:?}",
+        report.warnings
+    );
+    assert!(task_ids(&a_dir).is_empty());
+    assert_eq!(task_ids(&b_dir).len(), 2);
+    let waiting = pending(&home);
+    assert_eq!(waiting.len(), 2, "{waiting:?}");
+    assert!(waiting.iter().all(|item| item.kind == sync::Kind::Task));
+    assert_eq!(waiting[0].chat, "task:backup");
+    assert_eq!(waiting[0].title, "Task backup");
+    assert_eq!(waiting[0].deleted_in, vec![format!("{A}/org-a")]);
+
+    // Keep one where it is, put the other back.
+    let choices = [
+        ("task:backup".to_string(), sync::Choice::Keep),
+        ("task:mail".to_string(), sync::Choice::Restore),
+    ];
+    let report = sync::decide(&home.rt, "work", &choices).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!(task_ids(&a_dir), ["mail"]);
+    assert_eq!(task_ids(&b_dir).len(), 2);
+    assert!(pending(&home).is_empty());
+    let again = run(&home, false);
+    assert!(again.applied.is_empty(), "{:?}", again.applied);
+    assert!(again.warnings.is_empty(), "{:?}", again.warnings);
+    assert_eq!(task_ids(&a_dir), ["mail"]);
+}
+
+#[test]
+fn removing_a_deleted_task_takes_it_from_the_other_account_only() {
+    let home = Home::new();
+    let both = [
+        task("mail", "0 12 * * *", None),
+        task("backup", "0 3 * * *", None),
+    ];
+    let (a_dir, b_dir) = two_task_lists(&home, &both, &both);
+    run(&home, false);
+    write_tasks(&a_dir, &[task("backup", "0 3 * * *", None)], 300);
+    run(&home, false);
+
+    let remove = [("task:mail".to_string(), sync::Choice::Remove)];
+    let report = sync::decide(&home.rt, "work", &remove).unwrap();
+    assert_eq!(
+        report.applied,
+        vec![format!("remove 1 scheduled task (work) -> {B}")]
+    );
+    assert_eq!(task_ids(&b_dir), ["backup"]);
+    assert_eq!(task_ids(&a_dir), ["backup"]);
+    assert_eq!(
+        read_tasks(&b_dir)["recordedSkips"],
+        json!({"kept": "as it was"})
+    );
+    assert!(pending(&home).is_empty());
+    assert!(run(&home, false).applied.is_empty());
+}
+
+#[test]
+fn an_account_without_a_readable_task_list_is_left_alone() {
+    let home = Home::new();
+    let (a_dir, b_dir) = two_task_lists(&home, &[task("mail", "0 12 * * *", None)], &[]);
+    run(&home, false);
+    assert_eq!(task_ids(&b_dir), ["mail"]);
+
+    // A's list is half written: nothing counts as deleted there, and B keeps its task.
+    fs::write(a_dir.join(TASKS), "{ \"scheduledTasks\": [").unwrap();
+    let report = run(&home, false);
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|line| line.contains("scheduled tasks of") && line.contains("left alone")),
+        "{:?}",
+        report.warnings
+    );
+    assert!(pending(&home).is_empty());
+    assert_eq!(task_ids(&b_dir), ["mail"]);
+
+    // A never had a list at all: the same.
+    fs::remove_file(a_dir.join(TASKS)).unwrap();
+    run(&home, false);
+    assert!(pending(&home).is_empty());
+    assert_eq!(task_ids(&b_dir), ["mail"]);
+    assert!(!a_dir.join(TASKS).exists());
+}
+
+#[test]
+fn a_dry_run_leaves_the_task_lists_alone() {
+    let home = Home::new();
+    let (_, b_dir) = two_task_lists(&home, &[task("mail", "0 12 * * *", None)], &[]);
+    let mut dry = home.rt.clone();
+    dry.dry_run = true;
+    let config = sync::load(&dry.layout.chatkeep_home).unwrap();
+    let plan = sync::plan(&dry, "work", &config.profiles["work"]).unwrap();
+    let report = sync::execute(&dry, &plan, false, "manual").unwrap();
+    assert!(
+        report
+            .applied
+            .iter()
+            .any(|line| line.contains("scheduled task"))
+    );
+    assert!(task_ids(&b_dir).is_empty());
+}
+
+#[test]
+fn the_copy_that_changed_wins_even_when_another_list_was_written_later() {
+    let home = Home::new();
+    let same = [task("mail", "0 12 * * *", Some("2026-11-26T11:00:00.000Z"))];
+    let (a_dir, b_dir) = two_task_lists(&home, &same, &same);
+    run(&home, false);
+
+    // The schedule is changed under A. Later the app runs the task under B and writes B's
+    // whole list again, with the old schedule in it.
+    write_tasks(
+        &a_dir,
+        &[task("mail", "0 9 * * *", Some("2026-11-26T11:00:00.000Z"))],
+        300,
+    );
+    write_tasks(
+        &b_dir,
+        &[task("mail", "0 12 * * *", Some("2026-11-27T11:00:00.000Z"))],
+        400,
+    );
+    run(&home, false);
+    for dir in [&a_dir, &b_dir] {
+        let synced = &read_tasks(dir)["scheduledTasks"][0];
+        assert_eq!(synced["cronExpression"], json!("0 9 * * *"), "{dir:?}");
+        assert_eq!(
+            synced["lastRunAt"],
+            json!("2026-11-27T11:00:00.000Z"),
+            "{dir:?}"
+        );
+    }
+    // A list never gets an older time than it had.
+    let time = |dir: &Path| fs::metadata(dir.join(TASKS)).unwrap().modified().unwrap();
+    assert!(time(&a_dir) >= SystemTime::UNIX_EPOCH + Duration::from_secs(300));
+    assert!(time(&b_dir) >= SystemTime::UNIX_EPOCH + Duration::from_secs(400));
+    assert!(run(&home, false).applied.is_empty());
+}
+
+#[test]
+fn a_kept_task_stays_kept_while_the_deleting_account_cannot_be_read() {
+    let home = Home::new();
+    let one = [task("mail", "0 12 * * *", None)];
+    let (a_dir, b_dir) = two_task_lists(&home, &one, &one);
+    run(&home, false);
+    write_tasks(&a_dir, &[], 300);
+    run(&home, false);
+    let keep = [("task:mail".to_string(), sync::Choice::Keep)];
+    sync::decide(&home.rt, "work", &keep).unwrap();
+    assert!(pending(&home).is_empty());
+
+    // A's list is half written for one sync.
+    fs::write(a_dir.join(TASKS), "{").unwrap();
+    run(&home, false);
+    write_tasks(&a_dir, &[], 500);
+    let again = run(&home, false);
+    assert!(pending(&home).is_empty(), "{:?}", pending(&home));
+    assert!(again.applied.is_empty(), "{:?}", again.applied);
+    assert!(task_ids(&a_dir).is_empty());
+    assert_eq!(task_ids(&b_dir), ["mail"]);
+}
+
+#[test]
+fn a_task_is_handed_to_no_one_while_an_account_that_knew_it_cannot_be_read() {
+    let home = Home::new();
+    let one = [task("mail", "0 12 * * *", None)];
+    let (a_dir, b_dir) = two_task_lists(&home, &one, &one);
+    run(&home, false);
+    // A deleted the task, and then its list cannot be read.
+    fs::write(a_dir.join(TASKS), "{").unwrap();
+    let report = run(&home, false);
+    assert!(report.applied.is_empty(), "{:?}", report.applied);
+    assert!(pending(&home).is_empty());
+    assert_eq!(task_ids(&b_dir), ["mail"]);
+
+    // Readable again and without the task: now it waits for a decision, and is not added back.
+    write_tasks(&a_dir, &[], 500);
+    run(&home, false);
+    assert_eq!(pending(&home).len(), 1);
+    assert!(task_ids(&a_dir).is_empty());
+}
+
+#[test]
+fn task_records_survive_a_chatkeep_from_before_tasks_were_synced() {
+    let home = Home::new();
+    let one = [task("mail", "0 12 * * *", None)];
+    let (a_dir, b_dir) = two_task_lists(&home, &one, &one);
+    run(&home, false);
+    write_tasks(&a_dir, &[], 300);
+    run(&home, false);
+    assert_eq!(pending(&home).len(), 1);
+
+    // The file older versions read and rewrite holds nothing about tasks.
+    let chatkeep = &home.rt.layout.chatkeep_home;
+    let old_file = sync::config_path(chatkeep);
+    let raw = fs::read_to_string(&old_file).unwrap();
+    assert!(!raw.contains("task:"), "{raw}");
+    assert!(sync::tasks_path(chatkeep).is_file());
+    // An old version rewrites it from what it knows: only the accounts and their chats.
+    let mut old: Value = serde_json::from_str(&raw).unwrap();
+    old["profiles"]["work"]
+        .as_object_mut()
+        .unwrap()
+        .remove("kept");
+    fs::write(&old_file, serde_json::to_string_pretty(&old).unwrap()).unwrap();
+
+    // The deleted task still waits and is not added back.
+    run(&home, false);
+    assert_eq!(pending(&home).len(), 1);
+    assert!(task_ids(&a_dir).is_empty());
+    assert_eq!(task_ids(&b_dir), ["mail"]);
 }

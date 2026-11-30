@@ -665,10 +665,10 @@ fn sync_rows(steps: &[&sync::Step]) -> Vec<Vec<String>> {
         .map(|step| {
             vec![
                 step.action.verb().to_string(),
-                if step.title.is_empty() {
-                    step.chat.clone()
-                } else {
-                    step.title.clone()
+                match (step.kind, step.title.is_empty()) {
+                    (_, true) => step.chat.clone(),
+                    (sync::Kind::Chat, false) => step.title.clone(),
+                    (sync::Kind::Task, false) => format!("{} (scheduled task)", step.title),
                 },
                 step.account.clone(),
             ]
@@ -699,7 +699,11 @@ fn run_sync(rt: &claude::Runtime, name: Option<&str>) -> Result<Outcome> {
         }
         if !ready.is_empty()
             && !rt.dry_run
-            && !ui::confirm("Sync these chats?", rt.yes, rt.interactive)?
+            && !ui::confirm(
+                "Sync these chats and scheduled tasks?",
+                rt.yes,
+                rt.interactive,
+            )?
         {
             bail!("aborted");
         }
@@ -716,7 +720,7 @@ fn run_sync(rt: &claude::Runtime, name: Option<&str>) -> Result<Outcome> {
                     &[]
                 )
             );
-            remove = ui::confirm("Remove these chats from these accounts too?", false, true)?;
+            remove = ui::confirm("Remove these from these accounts too?", false, true)?;
         }
         let done = sync::execute(rt, &plan, remove, "manual")?;
         report.applied.extend(done.applied);
@@ -744,10 +748,10 @@ fn sync_pending(rt: &claude::Runtime, name: Option<&str>) -> Result<String> {
             .iter()
             .map(|chat| {
                 vec![
-                    if chat.title.is_empty() {
-                        "Untitled".to_string()
-                    } else {
-                        chat.title.clone()
+                    match (chat.kind, chat.title.is_empty()) {
+                        (_, true) => "Untitled".to_string(),
+                        (sync::Kind::Chat, false) => chat.title.clone(),
+                        (sync::Kind::Task, false) => format!("{} (scheduled task)", chat.title),
                     },
                     chat.chat.clone(),
                     chat.deleted_in.join(", "),

@@ -74,7 +74,7 @@ struct SyncNowSheet: View {
     var body: some View {
         WriteSheet(
             title: "Sync Now",
-            summary: "Copies chats between the accounts of a sync profile, so each account lists the same chats. A chat you deleted in one account stays in the others until you decide what happens to it.",
+            summary: "Copies chats and scheduled tasks between the accounts of a sync profile, so each account lists the same ones. A task keeps its schedule and its permission mode. A chat or task you deleted in one account stays in the others until you decide what happens to it.",
             applyLabel: "Sync",
             command: CLI.sync(profile: profile.trimmedOrNil),
             flow: flow,
@@ -91,10 +91,11 @@ struct SyncNowSheet: View {
             },
             extra: { _ in
                 if flow.isFinished, let waiting = profileToDecide {
-                    let count = app.accounts.pending(in: waiting).count
+                    let items = app.accounts.pending(in: waiting)
+                    let count = items.count
                     HStack(spacing: 10) {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
-                        Text(count == 1 ? "1 chat in \(waiting) needs your decision." : "\(count) chats in \(waiting) need your decision.")
+                        Text("\(SyncPending.counted(items)) in \(waiting) \(count == 1 ? "needs" : "need") your decision.")
                         Spacer(minLength: 0)
                         Button("Decide…") { app.present(.decideSync(profile: waiting)) }
                             .primaryActionStyle()
@@ -149,8 +150,8 @@ struct SyncDecisionsSheet: View {
 
     var body: some View {
         WriteSheet(
-            title: "Deleted Chats in \u{201C}\(profile)\u{201D}",
-            summary: "Choose what happens to each chat you deleted in one account while another account still lists it. The chat itself stays on this Mac either way: only the chat lists in the Claude app change.",
+            title: "\(chats.contains(where: \.isTask) ? "Deleted Chats and Tasks" : "Deleted Chats") in \u{201C}\(profile)\u{201D}",
+            summary: "Choose what happens to each chat or scheduled task you deleted in one account while another account still lists it. The chat or the task's instructions stay on this Mac either way: only the lists in the Claude app change.",
             applyLabel: applyLabel,
             command: command,
             flow: flow
@@ -162,7 +163,7 @@ struct SyncDecisionsSheet: View {
             }
             Section {
                 if chats.isEmpty {
-                    Text(app.accounts.pending.hasLoaded ? "No chat waits for a decision in this profile." : "Reading the chats that wait…")
+                    Text(app.accounts.pending.hasLoaded ? "Nothing waits for a decision in this profile." : "Reading what waits…")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(chats) { chat in
@@ -175,7 +176,12 @@ struct SyncDecisionsSheet: View {
                         Text("Put back in \(app.accounts.labels(for: chat.deletedIn))").tag(Choice.decided(.restore))
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(chat.title ?? "Untitled").lineLimit(1)
+                            HStack(spacing: 6) {
+                                Text(chat.title ?? "Untitled").lineLimit(1)
+                                if chat.isTask {
+                                    Pill(text: "Scheduled task", color: .secondary, systemImage: "clock")
+                                }
+                            }
                             Text("Deleted in \(app.accounts.labels(for: chat.deletedIn)) · still listed in \(app.accounts.labels(for: chat.listedIn))")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -189,7 +195,7 @@ struct SyncDecisionsSheet: View {
                 }
             } header: {
                 HStack {
-                    Text("Where each chat goes")
+                    Text("Where each one goes")
                     Spacer()
                     Menu("Set All To") {
                         Button("Remove") { setAll(.decided(.remove)) }
@@ -202,7 +208,7 @@ struct SyncDecisionsSheet: View {
                     .disabled(chats.isEmpty)
                 }
             } footer: {
-                Text("Change any chat, then preview again before you apply.")
+                Text("Change any of them, then preview again before you apply.")
             }
         }
         .onAppear { chats = waiting }
