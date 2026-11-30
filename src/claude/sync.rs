@@ -339,15 +339,17 @@ pub fn save(home: &Path, config: &Config) -> Result<()> {
             records.insert(name.clone(), record);
         }
     }
+    // The chat records first: task records that cannot be written must not hold them back.
+    write_atomic(
+        &config_path(home),
+        serde_json::to_string_pretty(&chats)?.as_bytes(),
+    )?;
     // A records file that could not be read is not written over: what it holds is not known.
     let path = tasks_path(home);
     if config.task_records_error.is_none() && (!records.is_empty() || path.is_file()) {
         write_atomic(&path, serde_json::to_string_pretty(&records)?.as_bytes())?;
     }
-    write_atomic(
-        &config_path(home),
-        serde_json::to_string_pretty(&chats)?.as_bytes(),
-    )
+    Ok(())
 }
 
 fn valid_name(name: &str) -> Result<()> {
@@ -703,10 +705,22 @@ pub struct Step {
     /// For a scheduled task: the task as the account lists it afterwards, and the time its
     /// list keeps. `dest` is then the account's task list.
     task: Option<(Value, SystemTime)>,
+    /// For a scheduled task: the copies the plan was made from, so a list that changed before
+    /// the plan is carried out is not written over.
+    seen: Option<Seen>,
     /// The app is open with this account and would write its own copy back; this step waits.
     pub waits: bool,
     /// For an update: the fields that differ from the entry that wins.
     pub changed: Vec<String>,
+}
+
+/// The copies of a scheduled task a step was planned from.
+#[derive(Debug, Clone)]
+struct Seen {
+    /// The account's own copy; none when the task is added.
+    own: Option<Value>,
+    /// The list the winning copy came from, and that copy.
+    source: Option<(PathBuf, Value)>,
 }
 
 /// What the user wants for a chat that one account deleted and another still lists.
@@ -909,6 +923,7 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
                 removals.push(Step {
                     kind: Kind::Chat,
                     task: None,
+                    seen: None,
                     action: Action::Remove,
                     chat: chat.clone(),
                     title: entry.title(),
@@ -952,6 +967,7 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
                     steps.push(Step {
                         kind: Kind::Chat,
                         task: None,
+                        seen: None,
                         action: Action::Update,
                         chat: chat.clone(),
                         title: winner.title(),
@@ -981,6 +997,7 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
                     steps.push(Step {
                         kind: Kind::Chat,
                         task: None,
+                        seen: None,
                         action: Action::Add,
                         chat: chat.clone(),
                         title: winner.title(),
@@ -995,7 +1012,7 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
         }
     }
     let held = |account: &str| holds_tasks(app_open, signed_in.as_deref(), account);
-    let scheduled = tasks::plan(&listings, profile, held, short);
+    let scheduled = tasks::plan(&listings, profile, held);
     steps.extend(scheduled.steps);
     removals.extend(scheduled.removals);
     deleted.extend(scheduled.deleted);
@@ -1132,18 +1149,22 @@ fn write_steps<'a>(
         lists.entry(step.dest.as_path()).or_default().push(step);
     }
     for steps in lists.into_values() {
-        match in_journal(rt, "claude-sync-tasks", |journal| {
-            tasks::write(journal, &steps)
-        }) {
-            Ok(()) => written.extend(steps),
-            Err(err) => {
-                let cause = format!("{err:#}");
-                warnings.push(format!(
-                    "scheduled tasks of {} were not changed: {}",
-                    short(&steps[0].account),
-                    cause.lines().next().unwrap_or_default()
-                ));
+        let mut outcome = None;
+        let wrote = in_journal(rt, "claude-sync-tasks", |journal| {
+            outcome = Some(tasks::write(journal, &steps)?);
+            Ok(())
+        });
+        match (wrote, outcome) {
+            (Ok(()), Some((done, left))) => {
+                written.extend(done);
+                warnings.extend(left);
             }
+            (Ok(()), None) => {}
+            // The whole error: what went wrong, and what became of the list.
+            (Err(err), _) => warnings.push(format!(
+                "scheduled tasks of {} were not changed: {err:#}",
+                short(&steps[0].account)
+            )),
         }
     }
     log_steps(rt, name, &written, source);
@@ -1623,6 +1644,17 @@ pub fn watch_round(rt: &Runtime, only: Option<&str>, last: &mut String) -> Resul
         let done = execute(rt, &found, false, "watch")?;
         report.applied.extend(done.applied);
         report.warnings.extend(done.warnings);
+    }
+    // No one reads the watcher's terminal: what it says about scheduled tasks goes in the log,
+    // where the same note again only counts up.
+    for line in report
+        .warnings
+        .iter()
+        .filter(|line| line.contains("scheduled task"))
+    {
+        if let Err(err) = log_note(&rt.layout.chatkeep_home, line) {
+            ui::warn(&format!("the sync log was not written: {err:#}"));
+        }
     }
     // The sync itself changed files; what counts as "last seen" is the state after it.
     *last = fingerprint(rt)?;

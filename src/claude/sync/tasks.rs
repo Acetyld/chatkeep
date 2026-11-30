@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::SystemTime;
 
-use super::{Action, Kind, Profile, Step, differing};
+use super::{Action, Kind, Profile, Seen, Step, differing, short};
 use crate::engine::fsops::write_atomic;
 use crate::engine::journal::Journal;
 
@@ -226,7 +226,7 @@ fn read(account: &str, dir: &Path) -> std::result::Result<TaskFile, &'static str
     let Some(list) = doc.get(LIST).and_then(Value::as_array) else {
         return Err("has a scheduled task list in a form chatkeep does not know");
     };
-    // A list that names an id twice: the first one stands, as it is the one `write` changes.
+    // A list that names an id twice: the last one stands, as the app keeps the last one.
     let mut tasks = BTreeMap::new();
     let mut broken = None;
     for (index, task) in list.iter().enumerate() {
@@ -242,7 +242,7 @@ fn read(account: &str, dir: &Path) -> std::result::Result<TaskFile, &'static str
         if let Some(id) = id
             && task.is_object()
         {
-            tasks.entry(id.to_string()).or_insert_with(|| task.clone());
+            tasks.insert(id.to_string(), task.clone());
         }
     }
     let modified = fs::metadata(&path)
@@ -329,6 +329,36 @@ fn shared(task: &Value) -> Value {
     task
 }
 
+/// Whether the app moved the task to the cloud in this account's organization: it keeps this
+/// copy switched off then, until the move is taken back.
+fn in_cloud(task: &Value) -> bool {
+    task.get("migratedToRemoteAt").is_some()
+        && task
+            .get("migratedToRemote")
+            .and_then(|link| link.get("revertedAt"))
+            .is_none()
+}
+
+/// The task this one is a copy of, made by the app's own import between accounts, when that
+/// task belongs to an account of the profile: its id. The import marks a copy with
+/// `<tree>:<account>/<organization>:<id>`, and as the original keeps its folder on this Mac,
+/// the copy gets another id (`<id>-imported`).
+fn imported_from<'a>(task: &'a Value, labels: &BTreeSet<&str>) -> Option<&'a str> {
+    let from = task.get("importedFrom")?.as_str()?;
+    let (_, rest) = from.split_once(':')?;
+    let (label, id) = rest.rsplit_once(':')?;
+    labels.contains(label).then_some(id)
+}
+
+/// Whether `new` runs somewhere else than `old`: on another host, or on this computer instead
+/// of a host or the other way round. The app takes the task's approvals away then.
+fn moved(old: &Value, new: &Value) -> bool {
+    fn host(task: &Value) -> Option<&Value> {
+        task.get("place")?.get("remoteTarget")
+    }
+    host(old) != host(new)
+}
+
 /// When a task counts as last run for its missed runs: the app looks from its last scheduled
 /// run on, or from its last run when it has no scheduled one (a run started by hand clears it).
 fn counted_from(task: &Value) -> Option<DateTime<FixedOffset>> {
@@ -340,13 +370,14 @@ fn counted_from(task: &Value) -> Option<DateTime<FixedOffset>> {
 
 /// Per task, what each account that lists it holds now. An account whose list cannot be read,
 /// by chatkeep or by the app, is left out: it takes no part in what the accounts agree on.
+/// So is a copy the app keeps switched off because the task moved to the cloud there.
 pub fn shared_now(listings: &[(String, PathBuf)]) -> BTreeMap<String, BTreeMap<String, Value>> {
     let mut found: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
     for (account, dir) in listings {
         if let Ok(file) = read(account, dir)
             && file.broken.is_none()
         {
-            for (id, task) in &file.tasks {
+            for (id, task) in file.tasks.iter().filter(|(_, task)| !in_cloud(task)) {
                 found
                     .entry(key(id))
                     .or_default()
@@ -399,7 +430,6 @@ pub fn plan(
     listings: &[(String, PathBuf)],
     profile: &Profile,
     in_use: impl Fn(&str) -> bool,
-    short: impl Fn(&str) -> &str,
 ) -> TaskPlan {
     let mut notes = Vec::new();
     // Without the record of what each account listed, nothing tells a deleted task from a new
@@ -447,6 +477,28 @@ pub fn plan(
     if ids.is_empty() && !on_record {
         notes.clear();
     }
+    // A copy the app's own import made of a task of another account of the profile stands for
+    // that task in its account: the account runs it already. It stays where it is, and the
+    // task it was made of does not go to that account as well, or it would run twice there.
+    let labels: BTreeSet<&str> = listings.iter().map(|(label, _)| label.as_str()).collect();
+    let mut imports: BTreeMap<&str, BTreeMap<&str, &str>> = BTreeMap::new();
+    for file in &files {
+        for (id, task) in &file.tasks {
+            if let Some(original) = imported_from(task, &labels) {
+                imports
+                    .entry(file.account.as_str())
+                    .or_default()
+                    .insert(original, id.as_str());
+                if let Some(both) = file.tasks.get(original) {
+                    notes.push(format!(
+                        "scheduled task {} is listed twice for {}: also as {id}, the desktop app's own import of it, so it runs twice there; delete one of them in the app",
+                        title(both, original),
+                        short(&file.account)
+                    ));
+                }
+            }
+        }
+    }
     let mut steps = Vec::new();
     let mut removals = Vec::new();
     let mut deleted = BTreeMap::new();
@@ -458,6 +510,12 @@ pub fn plan(
             .iter()
             .filter(|file| file.tasks.contains_key(id))
             .collect();
+        if holders
+            .iter()
+            .any(|file| imported_from(&file.tasks[id], &labels).is_some())
+        {
+            continue;
+        }
         // The app could not read this list at the last sync, so the next time it wrote the
         // list it saved only what it had: a task on record that is gone from it was dropped by
         // the app, not deleted. It goes back like to an account that never had it, unless the
@@ -469,6 +527,12 @@ pub fn plan(
                     .get(&chat)
                     .is_some_and(|accounts| accounts.contains(&file.account))
         };
+        // An account that runs the app's own import of this task still has it.
+        let runs_import = |file: &TaskFile| {
+            imports
+                .get(file.account.as_str())
+                .is_some_and(|originals| originals.contains_key(id.as_str()))
+        };
         // A list the app cannot read misses tasks for that reason only: nothing counts as
         // deleted there.
         let deleted_in: Vec<&str> = files
@@ -478,6 +542,7 @@ pub fn plan(
                     && !file.tasks.contains_key(id)
                     && known(&file.account).contains(&chat)
                     && !dropped(file)
+                    && !runs_import(file)
             })
             .map(|file| file.account.as_str())
             .collect();
@@ -510,6 +575,10 @@ pub fn plan(
                     dest: file.path.clone(),
                     content: None,
                     task: None,
+                    seen: Some(Seen {
+                        own: Some(file.tasks[id].clone()),
+                        source: None,
+                    }),
                     waits: in_use(&file.account),
                     changed: Vec::new(),
                 });
@@ -566,31 +635,41 @@ pub fn plan(
             continue;
         };
         let won = &winner.tasks[id];
+        // The newest last run goes everywhere, with the scheduled run of the copy that counts
+        // as run last: after a run started by hand, that copy has no scheduled run, and an
+        // older one put back would count runs as missed again. The app keeps run times when a
+        // task gets a new cron. A one-time task's run times belong to its time, as the app
+        // clears them when it gets a new one: they only come from copies set for the time
+        // that wins, also when none of them ran. An older run put back would keep it from ever
+        // firing, and a run under one account is not owed again under another.
+        let fire_at = won.get("fireAt");
+        let timed: Vec<&TaskFile> = pool
+            .iter()
+            .copied()
+            .filter(|file| fire_at.is_none() || file.tasks[id].get("fireAt") == fire_at)
+            .collect();
         let mut times: BTreeMap<&str, Option<Value>> = BTreeMap::new();
-        let rescheduled =
-            base.is_some_and(|base| SCHEDULE.iter().any(|key| won.get(*key) != base.get(*key)));
-        if rescheduled {
-            // The copy that wins has another schedule than the one agreed on: the app cleared
-            // or kept its run times for that schedule on purpose, so they go as they are, also
-            // when there are none. An older run time put back would keep a one-time task from
-            // ever firing.
-            for key in RUN_STATE {
-                times.insert(key, won.get(key).cloned());
-            }
-        } else {
-            // Otherwise the newest last run of all goes everywhere, with the scheduled run of
-            // the copy that counts as run last: after a run started by hand, that copy has no
-            // scheduled run, and an older one put back would count runs as missed again.
-            if let Some((_, value)) = newest(pool, id, "lastRunAt") {
+        match newest(&timed, id, "lastRunAt") {
+            Some((_, value)) => {
                 times.insert("lastRunAt", Some(value));
             }
-            let latest = pool
-                .iter()
-                .filter_map(|file| Some((counted_from(&file.tasks[id])?, &file.tasks[id])))
-                .max_by_key(|(at, _)| *at);
-            if let Some((_, task)) = latest {
+            None if fire_at.is_some() => {
+                times.insert("lastRunAt", None);
+            }
+            None => {}
+        }
+        let latest = timed
+            .iter()
+            .filter_map(|file| Some((counted_from(&file.tasks[id])?, &file.tasks[id])))
+            .max_by_key(|(at, _)| *at);
+        match latest {
+            Some((_, task)) => {
                 times.insert("lastScheduledFor", task.get("lastScheduledFor").cloned());
             }
+            None if fire_at.is_some() => {
+                times.insert("lastScheduledFor", None);
+            }
+            None => {}
         }
         let stamp = Value::String(now.to_rfc3339_opts(SecondsFormat::Millis, true));
         let later = |floor: Option<(DateTime<FixedOffset>, Value)>| match floor {
@@ -602,8 +681,26 @@ pub fn plan(
             if file.broken.is_some() || deleted_in.contains(&file.account.as_str()) {
                 continue;
             }
+            if runs_import(file) && !file.tasks.contains_key(id) {
+                continue;
+            }
             let own = file.tasks.get(id);
             let mut target = merged(won, &times, own);
+            if let (Some(own), Some(object)) = (own, target.as_object_mut()) {
+                // A task the app moved to the cloud in this account's organization stays
+                // switched off here; switching it off still reaches it.
+                if in_cloud(own) && object.get("enabled") == Some(&Value::Bool(true)) {
+                    let off = own.get("enabled").cloned().unwrap_or(Value::Bool(false));
+                    object.insert("enabled".to_string(), off);
+                }
+            }
+            if let Some(own) = own
+                && moved(own, &target)
+                && let Some(object) = target.as_object_mut()
+            {
+                // The app takes a task's approvals away when it moves to another host.
+                object.shift_remove("approvedPermissions");
+            }
             // A task that reaches an account, or is switched on or gets another schedule
             // there, counts missed runs from now on, as the app does when it adds, switches on
             // or reschedules a task itself; a later floor the account or a copy has stands.
@@ -648,6 +745,10 @@ pub fn plan(
                 dest: file.path.clone(),
                 content: None,
                 task: Some((target, winner.modified)),
+                seen: Some(Seen {
+                    own: own.cloned(),
+                    source: Some((winner.path.clone(), won.clone())),
+                }),
                 // The app reads a list once, when it opens it, and writes its own copy back
                 // over any change, so every change to a list it holds waits.
                 waits: in_use(&file.account),
@@ -664,14 +765,31 @@ pub fn plan(
     }
 }
 
+/// The copy of task `id` the app uses in `list`: the last one, when it is named twice.
+fn used<'a>(list: &'a [Value], id: &str) -> Option<&'a Value> {
+    list.iter()
+        .rev()
+        .find(|task| task.get("id").and_then(Value::as_str) == Some(id))
+}
+
+/// The copy of task `id` the app uses in the list at `path` now, if it can be read.
+fn used_now(path: &Path, id: &str) -> Option<Value> {
+    let doc: Value = serde_json::from_str(&fs::read_to_string(path).ok()?).ok()?;
+    used(doc.get(LIST)?.as_array()?, id).cloned()
+}
+
 /// Make the task changes of `run`, one write per account's list. Each list keeps everything
 /// else it holds, and the time of the copy that won, so the next sync does not take the
-/// written list for a newer change.
-pub fn write(journal: &mut Journal, run: &[&Step]) -> Result<()> {
+/// written list for a newer change. A task whose copy in the list, or in the list its winning
+/// copy came from, is not what the plan saw is left for the next sync: the list changed since
+/// (the plan waited for a yes, say). Returns the changes made, and a note for each one left.
+pub fn write<'a>(journal: &mut Journal, run: &[&'a Step]) -> Result<(Vec<&'a Step>, Vec<String>)> {
     let mut by_file: BTreeMap<&Path, Vec<&Step>> = BTreeMap::new();
     for step in run {
         by_file.entry(step.dest.as_path()).or_default().push(step);
     }
+    let mut written = Vec::new();
+    let mut notes = Vec::new();
     for (path, steps) in by_file {
         let raw = fs::read_to_string(path)
             .with_context(|| format!("failed to read {}", path.display()))?;
@@ -682,16 +800,31 @@ pub fn write(journal: &mut Journal, run: &[&Step]) -> Result<()> {
             .and_then(Value::as_array_mut)
             .with_context(|| format!("{} holds no task list", path.display()))?;
         let mut newest = None;
+        let mut changes = Vec::new();
         for step in steps {
             let id = id_of(&step.chat);
-            let at = list
-                .iter()
-                .position(|task| task.get("id").and_then(Value::as_str) == Some(id));
-            match (&step.action, &step.task, at) {
-                (Action::Remove, _, Some(at)) => {
-                    list.remove(at);
+            if let Some(seen) = &step.seen {
+                let source_kept = seen.source.as_ref().is_none_or(|(source, copy)| {
+                    used_now(source, id).is_some_and(|now| shared(&now) == shared(copy))
+                });
+                if used(list, id) != seen.own.as_ref() || !source_kept {
+                    notes.push(format!(
+                        "scheduled task {} was not changed for {}: a task list changed since the plan, so the next sync looks at it again",
+                        step.title,
+                        short(&step.account)
+                    ));
+                    continue;
                 }
-                (_, Some((task, modified)), at) => {
+            }
+            match (&step.action, &step.task) {
+                // Every copy goes: the app would take an earlier one for the task otherwise.
+                (Action::Remove, _) => {
+                    list.retain(|task| task.get("id").and_then(Value::as_str) != Some(id));
+                }
+                (_, Some((task, modified))) => {
+                    let at = list
+                        .iter()
+                        .rposition(|task| task.get("id").and_then(Value::as_str) == Some(id));
                     match at {
                         Some(at) => list[at] = task.clone(),
                         None => list.push(task.clone()),
@@ -700,6 +833,10 @@ pub fn write(journal: &mut Journal, run: &[&Step]) -> Result<()> {
                 }
                 _ => {}
             }
+            changes.push(step);
+        }
+        if changes.is_empty() {
+            continue;
         }
         let before = fs::metadata(path).ok();
         journal.save(path)?;
@@ -718,6 +855,7 @@ pub fn write(journal: &mut Journal, run: &[&Step]) -> Result<()> {
                 .and_then(|file| file.set_modified(keep))
                 .with_context(|| format!("failed to set the time of {}", path.display()))?;
         }
+        written.extend(changes);
     }
-    Ok(())
+    Ok((written, notes))
 }

@@ -935,14 +935,14 @@ fn the_copy_that_changed_wins_even_when_another_list_was_written_later() {
     );
     let before = chrono::Utc::now() - chrono::Duration::milliseconds(1);
     run(&home, false);
-    // The new schedule comes with A's run times; B counts missed runs from now on, so the
-    // run it had under the old schedule is not run again.
+    // The new schedule goes to B, and the newest run time to both, as the app keeps run
+    // times for a new cron. B counts missed runs from now on.
     for dir in [&a_dir, &b_dir] {
         let synced = &read_tasks(dir)["scheduledTasks"][0];
         assert_eq!(synced["cronExpression"], json!("0 9 * * *"), "{dir:?}");
         assert_eq!(
             synced["lastRunAt"],
-            json!("2026-11-26T11:00:00.000Z"),
+            json!("2026-11-27T11:00:00.000Z"),
             "{dir:?}"
         );
     }
@@ -1645,8 +1645,10 @@ fn what_a_run_writes_into_a_task_is_no_change_and_stays_with_its_account() {
     assert!(b.get("observedToolUse").is_none(), "{b}");
     assert_eq!(a["watcher"]["lastCursors"], json!({"inbox": "2"}));
     assert_eq!(b["watcher"]["lastCursors"], json!({"inbox": "1"}));
-    // A takes a new schedule, so its old run times go and it counts missed runs from now.
-    assert!(a.get("lastRunAt").is_none(), "{a}");
+    // A new cron keeps the run times, as the app keeps them: the run under A counts for
+    // both. A counts missed runs from now on.
+    assert_eq!(a["lastRunAt"], json!("2026-11-28T11:00:00.000Z"), "{a}");
+    assert_eq!(b["lastRunAt"], json!("2026-11-28T11:00:00.000Z"), "{b}");
     floor_at_least(&a, before);
     assert!(run(&home, false).applied.is_empty());
 }
@@ -1862,10 +1864,10 @@ fn chats_are_synced_even_when_a_task_list_cannot_be_written() {
     fs::write(b_dir.join(TASKS), "{").unwrap();
     let report = sync::execute(&home.rt, &plan, false, "manual").unwrap();
     assert!(
-        report
-            .warnings
-            .iter()
-            .any(|line| line.starts_with(&format!("scheduled tasks of {B} were not changed"))),
+        report.warnings.iter().any(|line| line
+            .starts_with(&format!("scheduled tasks of {B} were not changed"))
+            && line.contains("is not valid JSON")
+            && line.contains("All changes were rolled back")),
         "{:?}",
         report.warnings
     );
@@ -1941,4 +1943,344 @@ fn the_tables_of_the_sync_say_which_rows_are_scheduled_tasks() {
         "{}",
         chatkeep::claude_cmd::AUTO_ON_HINT
     );
+}
+
+/// A one-time task as the app stores it: set for `fire_at`, and run at `last_run` if it ran.
+fn one_time(last_run: Option<&str>, fire_at: u64) -> Value {
+    let mut task = task("remind", "unused", last_run);
+    task.as_object_mut().unwrap().remove("cronExpression");
+    task["fireAt"] = json!(fire_at);
+    if let Some(at) = last_run {
+        task["lastScheduledFor"] = json!(at);
+        task["enabled"] = json!(false);
+    }
+    task
+}
+
+#[test]
+fn a_one_time_task_keeps_the_run_times_of_its_own_time_only() {
+    // First sync: no agreement on record. A holds the task set to a new time, B the copy that
+    // ran at the old one.
+    let home = Home::new();
+    let (a_dir, b_dir) = two_task_lists(
+        &home,
+        &[one_time(None, 1_796_000_000_000)],
+        &[one_time(
+            Some("2026-11-20T09:00:00.000Z"),
+            1_795_165_200_000,
+        )],
+    );
+    run(&home, false);
+    for dir in [&a_dir, &b_dir] {
+        let now = first_task(dir);
+        assert_eq!(now["fireAt"], json!(1_796_000_000_000u64), "{now}");
+        assert!(now.get("lastRunAt").is_none(), "{now}");
+        assert!(now.get("lastScheduledFor").is_none(), "{now}");
+    }
+
+    // An account joins with the copy that ran at the old time: its run times stay out.
+    let app = home.root.join("app");
+    let c_dir = home
+        .desktop_entry(C, "org-c", "own", THIRD, &app)
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    write_tasks(
+        &c_dir,
+        &[one_time(
+            Some("2026-11-20T09:00:00.000Z"),
+            1_795_165_200_000,
+        )],
+        50,
+    );
+    sync::add_to_profile(&home.rt, "work", &["cccc".to_string()]).unwrap();
+    run(&home, false);
+    for dir in [&a_dir, &b_dir, &c_dir] {
+        let now = first_task(dir);
+        assert!(now.get("lastRunAt").is_none(), "{now}");
+    }
+}
+
+#[test]
+fn a_one_time_task_that_fired_does_not_fire_again_after_an_edit_elsewhere() {
+    let home = Home::new();
+    let set = one_time(None, 1_795_165_200_000);
+    let both = std::slice::from_ref(&set);
+    let (a_dir, b_dir) = two_task_lists(&home, both, both);
+    run(&home, false);
+    // It fires under A; meanwhile it gets a new name under B, written later.
+    write_tasks(
+        &a_dir,
+        &[one_time(
+            Some("2026-11-20T09:00:00.000Z"),
+            1_795_165_200_000,
+        )],
+        300,
+    );
+    let mut renamed = set.clone();
+    renamed["displayName"] = json!("Call the bank");
+    write_tasks(&b_dir, &[renamed], 400);
+    run(&home, false);
+    for dir in [&a_dir, &b_dir] {
+        let now = first_task(dir);
+        assert_eq!(now["lastRunAt"], json!("2026-11-20T09:00:00.000Z"), "{now}");
+    }
+}
+
+#[test]
+fn a_task_switched_off_under_one_account_can_be_switched_on_under_another() {
+    let home = Home::new();
+    let on = task("mail", "0 12 * * *", None);
+    let both = std::slice::from_ref(&on);
+    let (a_dir, b_dir) = two_task_lists(&home, both, both);
+    run(&home, false);
+    let mut off = on.clone();
+    off["enabled"] = json!(false);
+    write_tasks(&a_dir, &[off], 300);
+    run(&home, false);
+    assert_eq!(first_task(&b_dir)["enabled"], json!(false));
+    // Switched on again under B: a change like any other, though it brings back the copy
+    // the accounts agreed on before.
+    write_tasks(&b_dir, &[on], 400);
+    run(&home, false);
+    for dir in [&a_dir, &b_dir] {
+        assert_eq!(first_task(dir)["enabled"], json!(true), "{dir:?}");
+    }
+}
+
+#[test]
+fn a_task_that_moved_to_the_cloud_is_not_switched_on_from_elsewhere() {
+    let home = Home::new();
+    let on = [task("mail", "0 12 * * *", None)];
+    let (a_dir, b_dir) = two_task_lists(&home, &on, &on);
+    run(&home, false);
+    // The app moves the task to the cloud in A's organization and switches A's copy off.
+    let mut moved = task("mail", "0 12 * * *", None);
+    moved["enabled"] = json!(false);
+    moved["migratedToRemoteAt"] = json!("2026-11-29T10:00:00.000Z");
+    moved["migratedToRemote"] = json!({"triggerId": "trig_1", "via": "sweep"});
+    write_tasks(&a_dir, &[moved], 300);
+    run(&home, false);
+    let b = first_task(&b_dir);
+    assert_eq!(b["enabled"], json!(false), "the switch-off travels: {b}");
+    // B switches it on again: A keeps it off while it is linked to the cloud.
+    let mut b_on = b.clone();
+    b_on["enabled"] = json!(true);
+    b_on["displayName"] = json!("Mail round");
+    write_tasks(&b_dir, &[b_on], 400);
+    run(&home, false);
+    let a = first_task(&a_dir);
+    assert_eq!(a["enabled"], json!(false), "{a}");
+    assert_eq!(a["displayName"], json!("Mail round"), "{a}");
+    assert_eq!(first_task(&b_dir)["enabled"], json!(true));
+    assert!(run(&home, false).applied.is_empty());
+}
+
+#[test]
+fn a_task_listed_twice_is_read_and_written_as_the_app_uses_it() {
+    let home = Home::new();
+    let (a_dir, b_dir) = two_task_lists(
+        &home,
+        &[
+            task("mail", "0 12 * * *", None),
+            task("mail", "0 9 * * *", None),
+        ],
+        &[],
+    );
+    run(&home, false);
+    // The app keeps the last of the two.
+    assert_eq!(cron(&b_dir), json!("0 9 * * *"));
+    // Removing it takes out every copy, or the first would stand again.
+    write_tasks(&b_dir, &[], 300);
+    run(&home, false);
+    sync::decide(
+        &home.rt,
+        "work",
+        &[("task:mail".to_string(), sync::Choice::Remove)],
+    )
+    .unwrap();
+    assert!(task_ids(&a_dir).is_empty(), "{:?}", task_ids(&a_dir));
+}
+
+#[test]
+fn a_task_whose_list_changed_after_the_plan_is_left_for_the_next_sync() {
+    let home = Home::new();
+    let (a_dir, b_dir) = two_task_lists(
+        &home,
+        &[
+            task("mail", "0 12 * * *", None),
+            task("news", "0 7 * * *", None),
+        ],
+        &[task("mail", "0 12 * * *", None)],
+    );
+    run(&home, false);
+    // A changes both; the plan is made; then, before it is carried out, the app runs "mail"
+    // under B (its copy there changes) and "news" is changed under A once more.
+    write_tasks(
+        &a_dir,
+        &[
+            task("mail", "0 9 * * *", None),
+            task("news", "0 8 * * *", None),
+        ],
+        300,
+    );
+    let config = sync::load(&home.rt.layout.chatkeep_home).unwrap();
+    let plan = sync::plan(&home.rt, "work", &config.profiles["work"]).unwrap();
+    let b_news = read_tasks(&b_dir)["scheduledTasks"][1].clone();
+    write_tasks(
+        &b_dir,
+        &[
+            task("mail", "0 12 * * *", Some("2026-11-28T11:00:00.000Z")),
+            b_news,
+        ],
+        400,
+    );
+    write_tasks(
+        &a_dir,
+        &[
+            task("mail", "0 9 * * *", None),
+            task("news", "0 6 * * *", None),
+        ],
+        500,
+    );
+    let report = sync::execute(&home.rt, &plan, false, "manual").unwrap();
+    let b = read_tasks(&b_dir)["scheduledTasks"].clone();
+    assert_eq!(b[0]["cronExpression"], json!("0 12 * * *"), "{b}");
+    assert_eq!(b[1]["cronExpression"], json!("0 7 * * *"), "{b}");
+    for name in ["Task mail", "Task news"] {
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|line| line.starts_with(&format!("scheduled task {name} was not changed"))),
+            "{name}: {:?}",
+            report.warnings
+        );
+    }
+    // The next sync takes both up.
+    run(&home, false);
+    let b = read_tasks(&b_dir)["scheduledTasks"].clone();
+    assert_eq!(b[0]["cronExpression"], json!("0 9 * * *"), "{b}");
+    assert_eq!(b[1]["cronExpression"], json!("0 6 * * *"), "{b}");
+}
+
+#[test]
+fn approvals_go_when_a_task_moves_to_another_host() {
+    let home = Home::new();
+    let mut on_host = task("mail", "0 12 * * *", None);
+    on_host.as_object_mut().unwrap().remove("cwd");
+    on_host["place"] =
+        json!({"remoteTarget": {"kind": "ssh", "sshHost": "old-host"}, "cwd": "/srv"});
+    on_host["approvedPermissions"] =
+        json!([{"toolName": "Bash", "ruleContent": "rm -rf /srv/tmp/*"}]);
+    let (a_dir, b_dir) = two_task_lists(&home, &[on_host.clone()], &[on_host.clone()]);
+    run(&home, false);
+    // Under A the task moves to another host; the app clears A's approvals then.
+    let mut moved = on_host.clone();
+    moved["place"] = json!({"remoteTarget": {"kind": "ssh", "sshHost": "new-host"}, "cwd": "/srv"});
+    moved.as_object_mut().unwrap().remove("approvedPermissions");
+    write_tasks(&a_dir, &[moved], 300);
+    run(&home, false);
+    let b = first_task(&b_dir);
+    assert_eq!(
+        b["place"]["remoteTarget"]["sshHost"],
+        json!("new-host"),
+        "{b}"
+    );
+    assert!(b.get("approvedPermissions").is_none(), "{b}");
+    // A new folder on the same host keeps them.
+    let mut b_own = b.clone();
+    b_own["approvedPermissions"] = json!([{"toolName": "Bash", "ruleContent": "ls"}]);
+    write_tasks(&b_dir, &[b_own], 400);
+    let mut a_folder = first_task(&a_dir);
+    a_folder["place"]["cwd"] = json!("/srv/app");
+    write_tasks(&a_dir, &[a_folder], 500);
+    run(&home, false);
+    assert_eq!(
+        first_task(&b_dir)["approvedPermissions"],
+        json!([{"toolName": "Bash", "ruleContent": "ls"}])
+    );
+}
+
+#[test]
+fn chat_records_are_saved_when_the_task_records_cannot_be() {
+    let home = Home::new();
+    let (a_dir, _) = two_task_lists(&home, &[task("mail", "0 12 * * *", None)], &[]);
+    run(&home, false);
+    let records = sync::tasks_path(&home.rt.layout.chatkeep_home);
+    fs::remove_file(&records).unwrap();
+    fs::create_dir(&records).unwrap();
+    // A new chat under B reaches A: what A lists now has to be on record.
+    let fresh = "44444444-4444-4444-8444-444444444444";
+    let app = home.root.join("app");
+    home.session(&app, fresh);
+    home.desktop_entry(B, "org-b", "four", fresh, &app);
+    let config = sync::load(&home.rt.layout.chatkeep_home).unwrap();
+    let plan = sync::plan(&home.rt, "work", &config.profiles["work"]).unwrap();
+    let outcome = sync::execute(&home.rt, &plan, false, "manual");
+    assert!(outcome.is_err(), "the task records could not be written");
+    assert_eq!(chat_count(&a_dir), 4);
+    let saved = fs::read_to_string(sync::config_path(&home.rt.layout.chatkeep_home)).unwrap();
+    let saved: Value = serde_json::from_str(&saved).unwrap();
+    let a_known = &saved["profiles"]["work"]["known"][format!("{A}/org-a")];
+    assert!(
+        a_known.as_array().unwrap().contains(&json!(fresh)),
+        "the chat A lists now is not on record: {a_known}"
+    );
+}
+
+#[test]
+fn the_watcher_puts_its_task_warnings_in_the_sync_log() {
+    let home = Home::new();
+    let (_, b_dir) = two_task_lists(&home, &[task("mail", "0 12 * * *", None)], &[]);
+    fs::remove_file(b_dir.join(TASKS)).unwrap();
+    let mut last = String::new();
+    sync::watch_round(&home.rt, None, &mut last)
+        .unwrap()
+        .unwrap();
+    let log = sync::read_log(&home.rt.layout.chatkeep_home).unwrap();
+    let note =
+        format!("scheduled tasks of {B} left alone: the account has no scheduled task list yet");
+    assert!(
+        log.iter()
+            .any(|entry| entry.action == "note" && entry.title == note && entry.source == "watch"),
+        "{log:?}"
+    );
+}
+
+#[test]
+fn a_task_the_app_imported_from_another_account_is_left_where_it_is() {
+    let home = Home::new();
+    let mut twin = task("mail-imported", "0 12 * * *", None);
+    twin["importedFrom"] = json!(format!("code:{A}/org-a:mail"));
+    let (a_dir, b_dir) =
+        two_task_lists(&home, &[task("mail", "0 12 * * *", None)], &[twin.clone()]);
+    run(&home, false);
+    // B runs the task as its import already: neither copy goes to the other account.
+    assert_eq!(task_ids(&a_dir), ["mail"]);
+    assert_eq!(task_ids(&b_dir), ["mail-imported"]);
+    assert!(run(&home, false).applied.is_empty());
+
+    // When B lists both, the sync says the task runs twice there.
+    write_tasks(
+        &b_dir,
+        &[task("mail", "0 12 * * *", None), twin.clone()],
+        300,
+    );
+    let report = run(&home, false);
+    assert!(
+        report.warnings.iter().any(|line| line.contains("Task mail")
+            && line.contains("mail-imported")
+            && line.contains("twice")),
+        "{:?}",
+        report.warnings
+    );
+    assert_eq!(task_ids(&a_dir), ["mail"]);
+    // B deletes the one it does not need: B still runs the task as its import, so that is no
+    // deletion of the task to ask about, and A keeps it.
+    write_tasks(&b_dir, &[twin], 400);
+    run(&home, false);
+    assert!(pending(&home).is_empty(), "{:?}", pending(&home));
+    assert_eq!(task_ids(&a_dir), ["mail"]);
+    assert_eq!(task_ids(&b_dir), ["mail-imported"]);
 }

@@ -181,6 +181,13 @@ struct DecodingTests {
         #expect(entry.source == .watch)
         #expect(entry.changed == ["lastActivityAt"])
         #expect(entry.times == 1)
+        #expect(entry.kind == "chat")
+        let task = try #require(log.entries.last)
+        #expect(log.entries.count == 2)
+        #expect(task.kind == "task")
+        #expect(task.chat == "task:dagelijkse-mailronde")
+        #expect(task.action == .add)
+        #expect(task.changed.isEmpty)
 
         let pending = try #require(try Fixture.decode("claude-sync-pending", as: SyncPending.self).data)
         #expect(pending.count == 3)

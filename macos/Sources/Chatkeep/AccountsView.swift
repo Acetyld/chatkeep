@@ -419,7 +419,7 @@ struct SyncLogTable: View {
                 Pill(text: Self.action(row.entry.action), color: Self.color(row.entry.action))
             }
             .width(80)
-            TableColumn("Chat") { row in
+            TableColumn("Chat or Task") { row in
                 HStack(spacing: 6) {
                     if row.entry.kind == "task" {
                         Pill(text: "Task", color: .secondary, systemImage: "clock")
