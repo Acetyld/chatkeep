@@ -7,6 +7,7 @@ use chatkeep::cli::{Cli, Tools, dispatch_with, help_request};
 use clap::Parser;
 use common::claude_home::*;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -1021,4 +1022,566 @@ fn task_records_survive_a_chatkeep_from_before_tasks_were_synced() {
     assert_eq!(pending(&home).len(), 1);
     assert!(task_ids(&a_dir).is_empty());
     assert_eq!(task_ids(&b_dir), ["mail"]);
+}
+
+fn cron(dir: &Path) -> Value {
+    read_tasks(dir)["scheduledTasks"][0]["cronExpression"].clone()
+}
+
+/// What `chatkeep claude sync pending work` prints.
+fn pending_text(home: &Home) -> String {
+    let command = Cli::parse_from(["chatkeep", "claude", "sync", "pending", "work"])
+        .command
+        .unwrap();
+    match chatkeep::claude_cmd::perform(&home.rt, command).unwrap() {
+        chatkeep::cli::Outcome::Text { text, .. } => text,
+        _ => panic!("sync pending answers with text"),
+    }
+}
+
+#[test]
+fn the_words_about_what_waits_cover_scheduled_tasks() {
+    let home = Home::new();
+    let one = [task("mail", "0 12 * * *", None)];
+    let (a_dir, _) = two_task_lists(&home, &one, &one);
+    run(&home, false);
+    let none = pending_text(&home);
+    assert!(
+        none.contains("work: nothing waits for a decision"),
+        "{none}"
+    );
+
+    write_tasks(&a_dir, &[], 300);
+    run(&home, false);
+    let waiting = pending_text(&home);
+    assert!(waiting.contains("Task mail (scheduled task)"), "{waiting}");
+    assert!(waiting.contains("task:mail"), "{waiting}");
+    let twice = [
+        ("task:mail".to_string(), sync::Choice::Keep),
+        ("task:mail".to_string(), sync::Choice::Restore),
+    ];
+    let err = sync::decide(&home.rt, "work", &twice).unwrap_err();
+    assert_eq!(format!("{err:#}"), "task:mail got two different decisions");
+}
+
+#[test]
+fn an_account_that_joins_takes_the_task_as_the_profile_has_it() {
+    let home = Home::new();
+    let noon = [task("mail", "0 12 * * *", None)];
+    let (a_dir, b_dir) = two_task_lists(&home, &noon, &noon);
+    run(&home, false);
+    // The schedule is changed under A and reaches B: the profile agrees on 09:00 now.
+    write_tasks(&a_dir, &[task("mail", "0 9 * * *", None)], 300);
+    run(&home, false);
+    assert_eq!(cron(&b_dir), json!("0 9 * * *"));
+
+    // C still lists the task as it was when C last synced with this profile, and joins again.
+    let app = home.root.join("app");
+    let c_dir = home
+        .desktop_entry(C, "org-c", "own", THIRD, &app)
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    write_tasks(&c_dir, &noon, 50);
+    sync::add_to_profile(&home.rt, "work", &["cccc".to_string()]).unwrap();
+    run(&home, false);
+    for dir in [&a_dir, &b_dir, &c_dir] {
+        assert_eq!(cron(dir), json!("0 9 * * *"), "{dir:?}");
+    }
+    assert!(run(&home, false).applied.is_empty());
+}
+
+#[test]
+fn an_account_that_joins_while_the_app_is_open_with_it_still_takes_the_profiles_task() {
+    let mut home = Home::new();
+    let noon = [task("mail", "0 12 * * *", None)];
+    let (a_dir, b_dir) = two_task_lists(&home, &noon, &noon);
+    run(&home, false);
+    write_tasks(&a_dir, &[task("mail", "0 9 * * *", None)], 300);
+    run(&home, false);
+
+    // C joins while the app is open with it, so its copy from before waits to be replaced.
+    let app = home.root.join("app");
+    let c_dir = home
+        .desktop_entry(C, "org-c", "own", THIRD, &app)
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    write_tasks(&c_dir, &noon, 50);
+    home.signed_in(C);
+    home.running(vec![process(7, DESKTOP_APP)]);
+    sync::add_to_profile(&home.rt, "work", &["cccc".to_string()]).unwrap();
+    run(&home, false);
+    assert_eq!(cron(&c_dir), json!("0 12 * * *"));
+
+    // The task runs under C, so the app writes C's list once more. Then the app is quit.
+    let ran = task("mail", "0 12 * * *", Some("2026-11-28T11:00:00.000Z"));
+    write_tasks(&c_dir, &[ran], 600);
+    home.running(Vec::new());
+    run(&home, false);
+    for dir in [&a_dir, &b_dir, &c_dir] {
+        assert_eq!(cron(dir), json!("0 9 * * *"), "{dir:?}");
+    }
+}
+
+#[test]
+fn a_change_made_while_an_account_could_not_be_read_wins_once_it_can() {
+    let home = Home::new();
+    let noon = [task("mail", "0 12 * * *", None)];
+    let (a_dir, b_dir) = two_task_lists(&home, &noon, &noon);
+    run(&home, false);
+
+    // A's list cannot be read for one sync, and meanwhile the schedule is changed under B.
+    fs::write(a_dir.join(TASKS), "{").unwrap();
+    write_tasks(&b_dir, &[task("mail", "0 9 * * *", None)], 300);
+    run(&home, false);
+    assert_eq!(cron(&b_dir), json!("0 9 * * *"));
+
+    // A's list can be read again and holds the task as A last agreed to it. The app wrote it
+    // last, but only B changed the task.
+    write_tasks(&a_dir, &noon, 400);
+    run(&home, false);
+    for dir in [&a_dir, &b_dir] {
+        assert_eq!(cron(dir), json!("0 9 * * *"), "{dir:?}");
+    }
+}
+
+#[test]
+fn every_organization_of_the_account_the_app_is_open_with_waits() {
+    let mut home = Home::new();
+    let app = home.folder("app");
+    home.session(&app, THIRD);
+    let folder = |org: &str, name: &str| {
+        home.desktop_entry(C, org, name, THIRD, &app)
+            .parent()
+            .unwrap()
+            .to_path_buf()
+    };
+    let (open, other) = (folder("org-c", "one"), folder("org-other", "two"));
+    write_tasks(&open, &[task("mail", "0 12 * * *", None)], 200);
+    write_tasks(&other, &[], 100);
+    let specs = ["cccc/org-c".to_string(), "cccc/org-other".to_string()];
+    sync::set_profile(&home.rt, "orgs", &specs).unwrap();
+    // The app is open with C; which of its organizations is open is not known.
+    home.signed_in(C);
+    home.running(vec![process(7, DESKTOP_APP)]);
+    let sync_orgs = |home: &Home| {
+        let config = sync::load(&home.rt.layout.chatkeep_home).unwrap();
+        let plan = sync::plan(&home.rt, "orgs", &config.profiles["orgs"]).unwrap();
+        sync::execute(&home.rt, &plan, false, "manual").unwrap()
+    };
+    let report = sync_orgs(&home);
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|line| line.contains("for the account the desktop app is open with")),
+        "{:?}",
+        report.warnings
+    );
+    assert!(task_ids(&other).is_empty());
+
+    home.running(Vec::new());
+    sync_orgs(&home);
+    assert_eq!(task_ids(&other), ["mail"]);
+}
+
+#[test]
+fn task_changes_wait_while_the_app_is_open_and_its_account_cannot_be_told() {
+    let mut home = Home::new();
+    let (_, b_dir) = two_task_lists(&home, &[task("mail", "0 12 * * *", None)], &[]);
+    // The app is open, but which account it holds cannot be read from its settings right now.
+    home.running(vec![process(7, DESKTOP_APP)]);
+    let settings = home
+        .rt
+        .layout
+        .desktop_dir
+        .clone()
+        .unwrap()
+        .join("config.json");
+    fs::write(&settings, "{ \"lastKnownAcc").unwrap();
+    let report = run(&home, false);
+    assert!(
+        !report
+            .applied
+            .iter()
+            .any(|line| line.contains("scheduled task")),
+        "{:?}",
+        report.applied
+    );
+    assert!(task_ids(&b_dir).is_empty());
+
+    home.signed_in(A);
+    run(&home, false);
+    assert_eq!(task_ids(&b_dir), ["mail"]);
+}
+
+#[test]
+fn a_task_change_survives_a_sync_that_found_its_list_half_written() {
+    let mut home = Home::new();
+    let noon = [task("mail", "0 12 * * *", None)];
+    let (a_dir, b_dir) = two_task_lists(&home, &noon, &noon);
+    run(&home, false);
+
+    // The app is open with A, and the schedule is changed there. A sync reads A's list while
+    // the app is still writing it.
+    home.signed_in(A);
+    home.running(vec![process(7, DESKTOP_APP)]);
+    fs::write(a_dir.join(TASKS), "{ \"scheduledTasks\": [").unwrap();
+    run(&home, false);
+    // The app is done writing: the change reaches B.
+    write_tasks(&a_dir, &[task("mail", "0 9 * * *", None)], 500);
+    run(&home, false);
+    assert_eq!(cron(&b_dir), json!("0 9 * * *"));
+
+    home.running(Vec::new());
+    run(&home, false);
+    for dir in [&a_dir, &b_dir] {
+        assert_eq!(cron(dir), json!("0 9 * * *"), "{dir:?}");
+    }
+}
+
+#[test]
+fn a_task_list_the_app_opened_after_the_plan_is_left_alone() {
+    let mut home = Home::new();
+    let (_, b_dir) = two_task_lists(&home, &[task("mail", "0 12 * * *", None)], &[]);
+    // The plan is made while the app is closed. Before it is carried out (a person answers a
+    // question in between), the app opens with B and reads B's list.
+    let config = sync::load(&home.rt.layout.chatkeep_home).unwrap();
+    let plan = sync::plan(&home.rt, "work", &config.profiles["work"]).unwrap();
+    home.running(vec![process(7, DESKTOP_APP)]);
+    let report = sync::execute(&home.rt, &plan, false, "manual").unwrap();
+    assert!(
+        !report
+            .applied
+            .iter()
+            .any(|line| line.contains("scheduled task")),
+        "{:?}",
+        report.applied
+    );
+    assert!(
+        report.warnings.iter().any(|line| line.contains("waits")),
+        "{:?}",
+        report.warnings
+    );
+    assert!(task_ids(&b_dir).is_empty());
+
+    home.running(Vec::new());
+    run(&home, false);
+    assert_eq!(task_ids(&b_dir), ["mail"]);
+}
+
+fn scan_floor(dir: &Path) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    let floor = read_tasks(dir)["scheduledTasks"][0]["missedRunScanFloor"].clone();
+    let floor = floor.as_str()?;
+    assert!(floor.ends_with('Z'), "{floor}");
+    Some(chrono::DateTime::parse_from_rfc3339(floor).unwrap())
+}
+
+#[test]
+fn a_copied_task_does_not_catch_up_old_runs_in_the_account_it_is_copied_to() {
+    let home = Home::new();
+    let ran = task("mail", "0 12 * * *", Some("2026-11-20T11:00:00.000Z"));
+    let (a_dir, b_dir) = two_task_lists(&home, &[ran], &[]);
+    let before_a = fs::read(a_dir.join(TASKS)).unwrap();
+    let before = chrono::Utc::now() - chrono::Duration::milliseconds(1);
+    run(&home, false);
+    // The app runs one missed run when it opens a list, counted from this floor on.
+    let floor = scan_floor(&b_dir).expect("the copy has a floor");
+    assert!(floor >= before, "{floor} is before {before}");
+    assert!(floor <= chrono::Utc::now());
+    // The account the task came from keeps its own list as it was.
+    assert_eq!(fs::read(a_dir.join(TASKS)).unwrap(), before_a);
+    assert!(run(&home, false).applied.is_empty());
+
+    // A floor of its own is no change of the task: the schedule changed under A still wins,
+    // and B keeps its floor.
+    write_tasks(
+        &a_dir,
+        &[task("mail", "0 9 * * *", Some("2026-11-20T11:00:00.000Z"))],
+        900,
+    );
+    let mut later = read_tasks(&b_dir)["scheduledTasks"][0].clone();
+    later["missedRunScanFloor"] = json!("2026-11-30T15:00:00.000Z");
+    write_tasks(&b_dir, &[later], 1000);
+    run(&home, false);
+    assert_eq!(cron(&a_dir), json!("0 9 * * *"));
+    assert_eq!(cron(&b_dir), json!("0 9 * * *"));
+    assert_eq!(
+        read_tasks(&b_dir)["scheduledTasks"][0]["missedRunScanFloor"],
+        json!("2026-11-30T15:00:00.000Z")
+    );
+    assert_eq!(scan_floor(&a_dir), None);
+}
+
+#[test]
+fn a_task_the_app_would_not_take_is_never_written_to_a_list() {
+    let home = Home::new();
+    let good = task("mail", "0 12 * * *", None);
+    let mut mode = task("mode", "0 1 * * *", None);
+    mode["permissionMode"] = json!("everything");
+    let mut carried = task("carried", "0 2 * * *", None);
+    carried["permissionModeCarried"] = json!(false);
+    let mut run_time = task("runtime", "0 3 * * *", None);
+    run_time["lastRunAt"] = json!("yesterday");
+    let mut created = task("created", "0 4 * * *", None);
+    created["createdAt"] = json!("1794492187360");
+    let named = task("Mail Copy", "0 5 * * *", None);
+    let (_, b_dir) = two_task_lists(&home, &[good, mode, carried, run_time, created, named], &[]);
+    let report = run(&home, false);
+    assert_eq!(task_ids(&b_dir), ["mail"]);
+    for (id, field) in [
+        ("mode", "permissionMode"),
+        ("carried", "permissionModeCarried"),
+        ("runtime", "lastRunAt"),
+        ("created", "createdAt"),
+        ("Mail Copy", "id"),
+    ] {
+        assert!(
+            report.warnings.iter().any(|line| line
+                == &format!(
+                    "scheduled task Task {id} is not copied: the desktop app would not take its {field}"
+                )),
+            "{id}: {:?}",
+            report.warnings
+        );
+    }
+}
+
+#[test]
+fn a_run_time_the_app_would_not_read_never_spreads_to_other_accounts() {
+    let home = Home::new();
+    let read_well = task("mail", "0 12 * * *", Some("2026-11-27T11:00:00.000Z"));
+    let mut garbled = task("mail", "0 12 * * *", None);
+    garbled["lastRunAt"] = json!("never");
+    let (a_dir, b_dir) = two_task_lists(&home, &[read_well], &[garbled]);
+    let held_b = fs::read(b_dir.join(TASKS)).unwrap();
+    run(&home, false);
+    // The time the app cannot read goes nowhere. B's list is one the app cannot read, so it
+    // is left as it is.
+    assert_eq!(
+        read_tasks(&a_dir)["scheduledTasks"][0]["lastRunAt"],
+        json!("2026-11-27T11:00:00.000Z")
+    );
+    assert_eq!(fs::read(b_dir.join(TASKS)).unwrap(), held_b);
+}
+
+/// A task whose permission mode the app does not take: one such task empties the whole list.
+fn unreadable_task(id: &str) -> Value {
+    let mut task = task(id, "0 4 * * *", None);
+    task["permissionMode"] = json!("everything");
+    task
+}
+
+fn unreadable_lists(home: &Home) -> BTreeSet<String> {
+    let config = sync::load(&home.rt.layout.chatkeep_home).unwrap();
+    config.profiles["work"].task_unreadable.clone()
+}
+
+#[test]
+fn a_task_list_the_app_cannot_read_is_left_alone_and_gets_its_tasks_back_once_it_can() {
+    let home = Home::new();
+    let both = [
+        task("mail", "0 12 * * *", None),
+        task("backup", "0 3 * * *", None),
+    ];
+    let (a_dir, b_dir) = two_task_lists(&home, &both, &both);
+    run(&home, false);
+
+    // A's list gets a task the app rejects, and "backup" is gone from it. B gets a new task.
+    let a_now = [task("mail", "0 12 * * *", None), unreadable_task("broken")];
+    write_tasks(&a_dir, &a_now, 300);
+    let b_now = [
+        task("mail", "0 12 * * *", None),
+        task("backup", "0 3 * * *", None),
+        task("news", "0 7 * * *", None),
+    ];
+    write_tasks(&b_dir, &b_now, 300);
+    let held = fs::read(a_dir.join(TASKS)).unwrap();
+    let report = run(&home, false);
+    // Nothing is added to A's list or changed in it, and the sync says why.
+    assert_eq!(fs::read(a_dir.join(TASKS)).unwrap(), held);
+    let note = format!(
+        "scheduled tasks of {A} left alone: the desktop app cannot read its task list (permissionMode of Task broken)"
+    );
+    assert!(report.warnings.contains(&note), "{:?}", report.warnings);
+    // What A's list misses is not taken for deleted there.
+    assert!(pending(&home).is_empty(), "{:?}", pending(&home));
+    assert_eq!(task_ids(&b_dir), ["mail", "backup", "news"]);
+    assert_eq!(
+        unreadable_lists(&home),
+        BTreeSet::from([format!("{A}/org-a")])
+    );
+
+    // The app shows A an empty list, and its next write saves only what it has: a new task.
+    write_tasks(&a_dir, &[task("fresh", "0 8 * * *", None)], 600);
+    run(&home, false);
+    // The app dropped the old tasks: they come back without a question, like to an account
+    // that never had them, so they do not catch up on old runs either.
+    assert!(pending(&home).is_empty(), "{:?}", pending(&home));
+    let mut ids = task_ids(&a_dir);
+    ids.sort();
+    assert_eq!(ids, ["backup", "fresh", "mail", "news"]);
+    for given_back in read_tasks(&a_dir)["scheduledTasks"].as_array().unwrap() {
+        if given_back["id"] != json!("fresh") {
+            assert!(given_back["missedRunScanFloor"].is_string(), "{given_back}");
+        }
+    }
+    assert!(task_ids(&b_dir).contains(&"fresh".to_string()));
+    assert!(unreadable_lists(&home).is_empty());
+
+    // From now on a task deleted in A is a deletion again.
+    let without_mail: Vec<Value> = read_tasks(&a_dir)["scheduledTasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|task| task["id"] != json!("mail"))
+        .cloned()
+        .collect();
+    write_tasks(&a_dir, &without_mail, 900);
+    run(&home, false);
+    let waiting = pending(&home);
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    assert_eq!(waiting[0].chat, "task:mail");
+    assert_eq!(waiting[0].deleted_in, vec![format!("{A}/org-a")]);
+}
+
+#[test]
+fn tasks_the_app_dropped_come_back_once_the_app_lets_go_of_the_list() {
+    let mut home = Home::new();
+    let one = [task("mail", "0 12 * * *", None)];
+    let (a_dir, b_dir) = two_task_lists(&home, &one, &one);
+    run(&home, false);
+    write_tasks(
+        &a_dir,
+        &[task("mail", "0 12 * * *", None), unreadable_task("broken")],
+        300,
+    );
+    run(&home, false);
+
+    // The app opens A: it shows an empty list, saves only a new task, and holds the list.
+    home.signed_in(A);
+    home.running(vec![process(7, DESKTOP_APP)]);
+    write_tasks(&a_dir, &[task("fresh", "0 8 * * *", None)], 600);
+    run(&home, false);
+    assert!(pending(&home).is_empty(), "{:?}", pending(&home));
+    assert_eq!(task_ids(&a_dir), ["fresh"]);
+    assert!(task_ids(&b_dir).contains(&"fresh".to_string()));
+    run(&home, false);
+    assert!(pending(&home).is_empty(), "{:?}", pending(&home));
+
+    // Deleting the new task in A is a deletion like any other.
+    write_tasks(&a_dir, &[], 700);
+    run(&home, false);
+    let waiting = pending(&home);
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    assert_eq!(waiting[0].chat, "task:fresh");
+
+    // Once the app is quit, the task it dropped comes back to A.
+    home.running(Vec::new());
+    run(&home, false);
+    assert_eq!(task_ids(&a_dir), ["mail"]);
+}
+
+#[test]
+fn an_account_with_tasks_on_record_whose_list_cannot_be_read_is_named() {
+    let home = Home::new();
+    let one = [task("mail", "0 12 * * *", None)];
+    let (a_dir, b_dir) = two_task_lists(&home, &one, &one);
+    run(&home, false);
+    // B deletes its task and A's list cannot be read: no account lists a task now.
+    write_tasks(&b_dir, &[], 300);
+    fs::write(a_dir.join(TASKS), "{").unwrap();
+    let report = run(&home, false);
+    let note = format!(
+        "scheduled tasks of {A} left alone: the account has a scheduled task list that cannot be read right now"
+    );
+    assert!(report.warnings.contains(&note), "{:?}", report.warnings);
+}
+
+#[test]
+fn the_watcher_runs_when_the_app_switches_accounts() {
+    let mut home = Home::new();
+    let (_, b_dir) = two_task_lists(&home, &[task("mail", "0 12 * * *", None)], &[]);
+    // The app is open with B, so the task waits for B.
+    home.running(vec![process(7, DESKTOP_APP)]);
+    let mut last = String::new();
+    sync::watch_round(&home.rt, None, &mut last)
+        .unwrap()
+        .unwrap();
+    assert!(task_ids(&b_dir).is_empty());
+
+    // The app switches to A: no list changes, but B's list is free now.
+    home.signed_in(A);
+    let round = sync::watch_round(&home.rt, None, &mut last).unwrap();
+    assert!(round.is_some());
+    assert_eq!(task_ids(&b_dir), ["mail"]);
+}
+
+fn help_texts(command: &clap::Command, out: &mut Vec<String>) {
+    for text in [command.get_about(), command.get_long_about()]
+        .into_iter()
+        .flatten()
+    {
+        out.push(text.to_string());
+    }
+    for arg in command.get_arguments() {
+        for text in [arg.get_help(), arg.get_long_help()].into_iter().flatten() {
+            out.push(text.to_string());
+        }
+    }
+    for sub in command.get_subcommands() {
+        help_texts(sub, out);
+    }
+}
+
+#[test]
+fn the_words_of_the_sync_commands_cover_scheduled_tasks() {
+    use clap::CommandFactory;
+    let root = Cli::command();
+    let claude = root.find_subcommand("claude").unwrap();
+    let mut texts = Vec::new();
+    help_texts(claude.find_subcommand("sync").unwrap(), &mut texts);
+    let about_chats: Vec<&String> = texts.iter().filter(|text| text.contains("chat")).collect();
+    assert!(!about_chats.is_empty());
+    for text in about_chats {
+        assert!(text.contains("task"), "{text}");
+    }
+    let overview = chatkeep::ui::help_text(chatkeep::ui::Theme::plain(), 200);
+    assert!(!overview.contains("chat lists"), "{overview}");
+    assert!(
+        chatkeep::claude_cmd::WATCH_START.contains("task lists"),
+        "{}",
+        chatkeep::claude_cmd::WATCH_START
+    );
+}
+
+#[test]
+fn a_task_whose_only_copy_the_app_would_not_take_is_not_put_back() {
+    let home = Home::new();
+    // An id the app does not take: it leaves out that one task and reads the rest of the list.
+    let one = [task("Mail Copy", "0 12 * * *", None)];
+    let (a_dir, _) = two_task_lists(&home, &one, &one);
+    run(&home, false);
+    write_tasks(&a_dir, &[], 300);
+    assert_eq!(pending(&home).len(), 1);
+
+    let restore = [("task:Mail Copy".to_string(), sync::Choice::Restore)];
+    let report = sync::decide(&home.rt, "work", &restore).unwrap();
+    assert!(report.applied.is_empty(), "{:?}", report.applied);
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|line| line.contains("the desktop app would not take its id")),
+        "{:?}",
+        report.warnings
+    );
+    assert!(
+        !report.warnings.iter().any(|line| line.contains("is open")),
+        "{:?}",
+        report.warnings
+    );
+    assert!(task_ids(&a_dir).is_empty());
+    assert_eq!(pending(&home).len(), 1);
 }

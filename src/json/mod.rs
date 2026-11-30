@@ -548,7 +548,7 @@ fn missing(command: &Command) -> Option<&'static str> {
                 action: Some(SyncAction::Decide(args)),
                 ..
             }) if args.remove.is_empty() && args.keep.is_empty() && args.restore.is_empty() => {
-                Some("a decision: --remove, --keep or --restore with a chat id")
+                Some("a decision: --remove, --keep or --restore with a chat id or task:ID")
             }
             _ => None,
         },

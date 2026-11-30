@@ -981,11 +981,12 @@ Each chat:
 
 ### `claude sync decide`
 
-`chatkeep claude sync decide --json NAME [--remove CHAT]... [--keep CHAT]... [--restore CHAT]... -y|-n`
+`chatkeep claude sync decide --json NAME [--remove ID]... [--keep ID]... [--restore ID]... -y|-n`
 
-A write: it answers with a report like `claude sync`. `--remove` takes the chat out of the
-accounts that still list it, `--keep` leaves it there and stops asking, `--restore` lists it
-again in the account that deleted it. A chat is its id or the start of it.
+A write: it answers with a report like `claude sync`. `--remove` takes the chat or scheduled
+task out of the accounts that still list it, `--keep` leaves it there and stops asking,
+`--restore` lists it again in the account that deleted it. ID is the `chat` field of
+`claude sync pending`: a chat id, or `task:ID` for a scheduled task, or the start of one.
 
 ### `claude sync log`
 

@@ -739,7 +739,7 @@ fn sync_pending(rt: &claude::Runtime, name: Option<&str>) -> Result<String> {
         if pending.is_empty() {
             out.push_str(&ui::info_line(
                 theme,
-                &format!("{name}: no chat waits for a decision."),
+                &format!("{name}: nothing waits for a decision."),
             ));
             out.push('\n');
             continue;
@@ -791,7 +791,7 @@ fn decide_sync(rt: &claude::Runtime, args: cli::SyncDecideArgs) -> Result<Outcom
         return Err(ui::hinted(
             "no decision given",
             format!(
-                "Name the chats: chatkeep claude sync decide {name} --remove ID --keep ID --restore ID. chatkeep claude sync pending {name} shows them.",
+                "Name the chats and scheduled tasks: chatkeep claude sync decide {name} --remove ID --keep ID --restore ID. chatkeep claude sync pending {name} shows them.",
                 name = args.name
             ),
         ));
@@ -1202,7 +1202,11 @@ fn sync_log(rt: &claude::Runtime, last: usize) -> Result<String> {
     Ok(format!("{heading}\n{sheet}\n"))
 }
 
-/// `claude sync watch`: look at the chat lists every few seconds and sync when one changed.
+/// What the watcher notes when it starts.
+pub const WATCH_START: &str = "watching the chat and task lists of every sync profile";
+
+/// `claude sync watch`: look at the chat and task lists every few seconds, and sync when one
+/// changed or the desktop app switched accounts.
 /// It never asks and never removes; it runs until it is stopped.
 fn watch_sync(rt: &claude::Runtime, name: Option<&str>, interval: u64) -> Result<Outcome> {
     let config = sync::load(&rt.layout.chatkeep_home)?;
@@ -1214,7 +1218,7 @@ fn watch_sync(rt: &claude::Runtime, name: Option<&str>, interval: u64) -> Result
     rt.quiet = true;
     rt.interactive = false;
     let pause = std::time::Duration::from_secs(interval.max(1));
-    watch_note(&rt, "watching the chat lists of every sync profile");
+    watch_note(&rt, WATCH_START);
     let mut last = String::new();
     let mut failing: Option<String> = None;
     loop {

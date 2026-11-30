@@ -204,6 +204,13 @@ pub struct Profile {
     /// that differs from it is the one that changed since.
     #[serde(skip)]
     pub task_base: BTreeMap<String, Value>,
+    /// Per scheduled task, the accounts that listed it as `task_base` has it when that was
+    /// recorded. Another account's copy is older than that agreement, not a change.
+    #[serde(skip)]
+    pub task_agreed: BTreeMap<String, BTreeSet<String>>,
+    /// The accounts whose task list the desktop app could not read at the last sync.
+    #[serde(skip)]
+    pub task_unreadable: BTreeSet<String>,
 }
 
 /// What a profile records about scheduled tasks. It lives in its own file, so a chatkeep from
@@ -217,6 +224,11 @@ struct TaskRecord {
     kept: BTreeMap<String, BTreeSet<String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     base: BTreeMap<String, Value>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    agreed: BTreeMap<String, BTreeSet<String>>,
+    /// Accounts whose task list the desktop app could not read at the last sync.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    unreadable: BTreeSet<String>,
 }
 
 pub fn tasks_path(home: &Path) -> PathBuf {
@@ -256,6 +268,12 @@ pub fn load(home: &Path) -> Result<Config> {
             }
             profile.kept.extend(record.kept);
             profile.task_base = record.base;
+            profile.task_agreed = record.agreed;
+            profile.task_unreadable = record
+                .unreadable
+                .into_iter()
+                .filter(|account| profile.accounts.contains(account))
+                .collect();
         }
     }
     Ok(config)
@@ -269,6 +287,8 @@ pub fn save(home: &Path, config: &Config) -> Result<()> {
     for (name, profile) in &mut chats.profiles {
         let mut record = TaskRecord {
             base: std::mem::take(&mut profile.task_base),
+            agreed: std::mem::take(&mut profile.task_agreed),
+            unreadable: std::mem::take(&mut profile.task_unreadable),
             ..TaskRecord::default()
         };
         for (account, keys) in &mut profile.known {
@@ -285,7 +305,12 @@ pub fn save(home: &Path, config: &Config) -> Result<()> {
             .partition(|(key, _)| tasks::is_task(key));
         profile.kept = rest;
         record.kept = scheduled;
-        if !(record.known.is_empty() && record.kept.is_empty() && record.base.is_empty()) {
+        if !(record.known.is_empty()
+            && record.kept.is_empty()
+            && record.base.is_empty()
+            && record.agreed.is_empty()
+            && record.unreadable.is_empty())
+        {
             records.insert(name.clone(), record);
         }
     }
@@ -448,15 +473,23 @@ fn store_profile(rt: &Runtime, name: &str, labels: Vec<String>) -> Result<Profil
         .get(name)
         .map(|old| old.kept.clone())
         .unwrap_or_default();
+    let old = config.profiles.get(name);
+    let task_unreadable = old
+        .map(|old| {
+            old.task_unreadable
+                .iter()
+                .filter(|label| labels.contains(label))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
     let profile = Profile {
         accounts: labels,
         known,
         kept,
-        task_base: config
-            .profiles
-            .get(name)
-            .map(|old| old.task_base.clone())
-            .unwrap_or_default(),
+        task_base: old.map(|old| old.task_base.clone()).unwrap_or_default(),
+        task_agreed: old.map(|old| old.task_agreed.clone()).unwrap_or_default(),
+        task_unreadable,
     };
     if !rt.dry_run {
         config.profiles.insert(name.to_string(), profile.clone());
@@ -690,6 +723,8 @@ pub struct Plan {
     pub without_transcript: usize,
     /// Accounts whose scheduled tasks were left alone, and why.
     pub task_notes: Vec<String>,
+    /// Per scheduled task the desktop app would not take, why it is not copied.
+    task_refused: BTreeMap<String, String>,
     listings: Vec<(String, PathBuf)>,
 }
 
@@ -723,18 +758,28 @@ impl Plan {
         }
         found.into_values().collect()
     }
-
-    pub fn waiting(&self) -> usize {
-        self.steps
-            .iter()
-            .chain(&self.removals)
-            .filter(|step| step.waits)
-            .count()
-    }
 }
 
 fn short(account: &str) -> &str {
     account.split('/').next().unwrap_or(account)
+}
+
+/// Whether the desktop app is open, and the account it was last signed in with.
+fn app_state(rt: &Runtime) -> Result<(bool, Option<String>)> {
+    let processes = rt.processes.processes()?;
+    Ok((
+        !live::desktop_apps(&processes).is_empty(),
+        accounts::current(&rt.layout),
+    ))
+}
+
+/// Whether the desktop app holds the task list of `account`. It reads a list once, when it
+/// opens that account or one of its organizations, and writes its own copy back over any
+/// change. Which organization is open is not known, so every list of the account counts; when
+/// the app is open and its settings do not say which account (it may be writing them), every
+/// list counts.
+fn holds_tasks(app_open: bool, signed_in: Option<&str>, account: &str) -> bool {
+    app_open && signed_in.is_none_or(|current| current == short(account))
 }
 
 /// The entry `winner` becomes in another account: the same chat, under that account's own
@@ -786,9 +831,7 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
         };
         listings.push((label.clone(), found.dir.clone()));
     }
-    let processes = rt.processes.processes()?;
-    let app_open = !live::desktop_apps(&processes).is_empty();
-    let signed_in = accounts::current(&rt.layout);
+    let (app_open, signed_in) = app_state(rt)?;
     let in_use = |account: &str| app_open && signed_in.as_deref() == Some(short(account));
 
     let entries: Vec<BTreeMap<String, Entry>> = listings
@@ -924,7 +967,8 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
             }
         }
     }
-    let scheduled = tasks::plan(&listings, profile, in_use, short);
+    let held = |account: &str| holds_tasks(app_open, signed_in.as_deref(), account);
+    let scheduled = tasks::plan(&listings, profile, held, short);
     steps.extend(scheduled.steps);
     removals.extend(scheduled.removals);
     deleted.extend(scheduled.deleted);
@@ -936,6 +980,7 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
         deleted,
         without_transcript,
         task_notes: scheduled.notes,
+        task_refused: scheduled.refused,
         listings,
     })
 }
@@ -963,12 +1008,25 @@ fn describe(plan: &Plan, steps: &[&Step], report: &mut Report) {
 /// change under `source`: `manual` or `watch`.
 pub fn execute(rt: &Runtime, plan: &Plan, remove: bool, source: &str) -> Result<Report> {
     let mut report = Report::default();
-    let mut run: Vec<&Step> = plan.ready().collect();
+    // The plan can be older than this moment (someone answered a question in between), and the
+    // desktop app may hold a task list now that it did not hold then: that change waits too.
+    let (app_open, signed_in) = app_state(rt)?;
+    let waits = |step: &Step| {
+        step.waits
+            || (step.kind == Kind::Task
+                && holds_tasks(app_open, signed_in.as_deref(), &step.account))
+    };
+    let mut run: Vec<&Step> = plan.steps.iter().filter(|step| !waits(step)).collect();
     if remove {
-        run.extend(plan.removals.iter().filter(|step| !step.waits));
+        run.extend(plan.removals.iter().filter(|step| !waits(step)));
     }
     describe(plan, &run, &mut report);
-    let waiting = plan.waiting();
+    let waiting = plan
+        .steps
+        .iter()
+        .chain(&plan.removals)
+        .filter(|step| waits(step))
+        .count();
     if waiting > 0 {
         report.warnings.push(format!(
             "{} for the account the desktop app is open with; quit the app and sync again",
@@ -994,6 +1052,7 @@ pub fn execute(rt: &Runtime, plan: &Plan, remove: bool, source: &str) -> Result<
         }
     }
     report.warnings.extend(plan.task_notes.iter().cloned());
+    report.warnings.extend(plan.task_refused.values().cloned());
     if plan.without_transcript > 0 {
         report.warnings.push(format!(
             "skipped {}: no transcript on this machine, so there is nothing to open",
@@ -1116,7 +1175,7 @@ pub fn decide(rt: &Runtime, name: &str, choices: &[(String, Choice)]) -> Result<
         };
         match chosen.insert(found.chat.clone(), *choice) {
             Some(earlier) if earlier != *choice => {
-                bail!("chat {} got two different decisions", found.chat)
+                bail!("{} got two different decisions", found.chat)
             }
             _ => {}
         }
@@ -1141,16 +1200,23 @@ pub fn decide(rt: &Runtime, name: &str, choices: &[(String, Choice)]) -> Result<
         }
     }
     let mut after = plan(rt, name, &updated)?;
-    // A chat without a transcript here cannot be listed again, and a scheduled task cannot be
-    // listed for the account the desktop app is open with: both keep waiting.
+    // A chat without a transcript here cannot be listed again. A scheduled task cannot be
+    // listed for the account the desktop app is open with, nor as a copy the app would not
+    // take. Each of them keeps waiting.
     let mut stuck: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut refused: Vec<String> = Vec::new();
     for chat in &pending {
-        let restorable = after
+        let adds: Vec<&Step> = after
             .steps
             .iter()
-            .any(|step| step.action == Action::Add && step.chat == chat.chat && !step.waits);
+            .filter(|step| step.action == Action::Add && step.chat == chat.chat)
+            .collect();
+        let restorable = adds.iter().any(|step| !step.waits);
         if wants(&chat.chat, Choice::Restore) && !restorable {
-            *stuck.entry(chat.kind.word()).or_default() += 1;
+            match after.task_refused.get(&chat.chat) {
+                Some(why) if adds.is_empty() => refused.push(why.clone()),
+                _ => *stuck.entry(chat.kind.word()).or_default() += 1,
+            }
             for account in &chat.deleted_in {
                 updated
                     .known
@@ -1231,6 +1297,13 @@ pub fn decide(rt: &Runtime, name: &str, choices: &[(String, Choice)]) -> Result<
             ui::plural(*count, "scheduled task", "scheduled tasks")
         ));
     }
+    if !refused.is_empty() {
+        report.warnings.push(format!(
+            "{} cannot be put back: the desktop app would not take the copy that is left",
+            ui::plural(refused.len(), "scheduled task", "scheduled tasks")
+        ));
+        report.warnings.extend(refused);
+    }
     if rt.dry_run {
         return Ok(report);
     }
@@ -1288,7 +1361,7 @@ fn remember(rt: &Runtime, plan: &Plan) -> Result<()> {
     let mut carried: BTreeSet<&String> = BTreeSet::new();
     for (index, (account, _)) in plan.listings.iter().enumerate() {
         match scheduled.get(account) {
-            Some(keys) => now[index].extend(keys.iter().cloned()),
+            Some(list) => now[index].extend(list.keys.iter().cloned()),
             None => {
                 unread.push(index);
                 let before = plan.profile.known.get(account).unwrap_or(&empty);
@@ -1301,18 +1374,44 @@ fn remember(rt: &Runtime, plan: &Plan) -> Result<()> {
     let mut known = BTreeMap::new();
     for (index, (account, _)) in plan.listings.iter().enumerate() {
         let mut keys = now[index].clone();
+        // The app could not read this list at the last sync and can now: what it dropped from
+        // the list leaves the record, so it goes back like to an account that never had it.
+        // What the user chose to keep out of this account stays on record.
+        let recovered = plan.profile.task_unreadable.contains(account)
+            && scheduled.get(account).is_some_and(|list| !list.broken);
+        let kept_out = |key: &String| {
+            plan.profile
+                .kept
+                .get(key)
+                .is_some_and(|accounts| accounts.contains(account))
+        };
         if let Some(before) = plan.profile.known.get(account) {
             keys.extend(
                 before
                     .iter()
                     .filter(|key| {
-                        listed.contains(key) || (unread.contains(&index) && tasks::is_task(key))
+                        if unread.contains(&index) && tasks::is_task(key) {
+                            return true;
+                        }
+                        listed.contains(key)
+                            && !(recovered && tasks::is_task(key) && !kept_out(key))
                     })
                     .cloned(),
             );
         }
         known.insert(account.clone(), keys);
     }
+    // Which lists the app could not read at this sync. One that cannot be read at all keeps
+    // what was on record.
+    let task_unreadable: BTreeSet<String> = plan
+        .listings
+        .iter()
+        .filter(|(account, _)| match scheduled.get(account) {
+            Some(list) => list.broken,
+            None => plan.profile.task_unreadable.contains(account),
+        })
+        .map(|(account, _)| account.clone())
+        .collect();
     let home = &rt.layout.chatkeep_home;
     let mut config = load(home)?;
     let Some(profile) = config.profiles.get_mut(&plan.name) else {
@@ -1342,28 +1441,46 @@ fn remember(rt: &Runtime, plan: &Plan) -> Result<()> {
             (!still.is_empty()).then(|| (chat.clone(), still))
         })
         .collect();
-    // What the accounts agree on now is what a later change is measured against. While they
-    // differ (a change waits for the app to quit), the last agreement stands.
+    // What the accounts agree on now is what a later change is measured against, together with
+    // the accounts that hold it. While they differ (a change waits for the app to quit), the
+    // last agreement stands. So it does while an account that listed the task cannot be read:
+    // its copy is not known, and once it can be read, a change made elsewhere in the meantime
+    // has to stand out against it.
     let mut task_base = profile.task_base.clone();
     task_base.retain(|key, _| listed.contains(key));
+    let mut task_agreed = profile.task_agreed.clone();
+    task_agreed.retain(|key, _| task_base.contains_key(key));
     for (key, copies) in tasks::shared_now(&plan.listings) {
-        if let [first, rest @ ..] = copies.as_slice()
-            && rest.iter().all(|copy| copy == first)
+        if carried.contains(&key) {
+            continue;
+        }
+        let mut held = copies.values();
+        if let Some(first) = held.next()
+            && held.all(|copy| copy == first)
         {
-            task_base.insert(key, first.clone());
+            task_base.insert(key.clone(), first.clone());
+            task_agreed.insert(key, copies.keys().cloned().collect());
         }
     }
-    if profile.known != known || profile.kept != kept || profile.task_base != task_base {
+    if profile.known != known
+        || profile.kept != kept
+        || profile.task_base != task_base
+        || profile.task_agreed != task_agreed
+        || profile.task_unreadable != task_unreadable
+    {
         profile.known = known;
         profile.kept = kept;
         profile.task_base = task_base;
+        profile.task_agreed = task_agreed;
+        profile.task_unreadable = task_unreadable;
         save(home, &config)?;
     }
     Ok(())
 }
 
 /// Everything a change to which means a sync may have work: the list entries of every
-/// account in a profile, the profiles themselves, and whether the desktop app is open.
+/// account in a profile, the profiles themselves, whether the desktop app is open, and the
+/// account it is open with (a change that waited for that account can go once it switches).
 pub fn fingerprint(rt: &Runtime) -> Result<String> {
     let home = &rt.layout.chatkeep_home;
     let config = load(home)?;
@@ -1405,11 +1522,9 @@ pub fn fingerprint(rt: &Runtime) -> Result<String> {
             parts.push(format!("{label}={}", files.join(",")));
         }
     }
-    let processes = rt.processes.processes()?;
-    parts.push(format!(
-        "app={}",
-        !live::desktop_apps(&processes).is_empty()
-    ));
+    let (app_open, signed_in) = app_state(rt)?;
+    parts.push(format!("app={app_open}"));
+    parts.push(format!("account={}", signed_in.unwrap_or_default()));
     Ok(parts.join("\n"))
 }
 

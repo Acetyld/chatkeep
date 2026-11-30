@@ -128,7 +128,7 @@ pub enum ClaudeCommand {
     Accounts(AccountsArgs),
     /// Inspect or clear the index of what every transcript says.
     Cache(ClaudeCacheArgs),
-    /// Keep the chat lists of several desktop app accounts the same.
+    /// Keep the chats and scheduled tasks of several desktop app accounts the same.
     Sync(SyncArgs),
 }
 
@@ -149,24 +149,26 @@ pub enum SyncAction {
     /// Show the sync profiles and their accounts. Alias: ls.
     #[command(alias = "ls")]
     Profiles,
-    /// Create or replace a sync profile: the accounts that share their chats. Without accounts,
-    /// pick them from a list.
+    /// Create or replace a sync profile: the accounts that share their chats and scheduled
+    /// tasks. Without accounts, pick them from a list.
     Set(SyncSetArgs),
     /// Add accounts to a sync profile. Without accounts, pick them from a list.
     Add(SyncSetArgs),
     /// Remove accounts from a sync profile, or the whole profile when none are named. The chat
-    /// lists stay as they are.
+    /// and task lists stay as they are.
     Rm(SyncRmArgs),
-    /// Keep syncing: act whenever a chat list changes, until stopped.
+    /// Keep syncing: act whenever a chat or task list changes, or the desktop app switches
+    /// accounts, until stopped.
     Watch(SyncWatchArgs),
     /// Run the watcher in the background from login on.
     Auto(SyncAutoArgs),
     /// Show what the syncs changed, newest last.
     Log(SyncLogArgs),
-    /// Show the chats that were deleted in one account and are still listed in another.
+    /// Show the chats and scheduled tasks that were deleted in one account and are still
+    /// listed in another.
     Pending(SyncPendingArgs),
-    /// Decide what happens to those chats: remove them from the other accounts, keep them
-    /// there, or put them back.
+    /// Decide what happens to those chats and scheduled tasks: remove them from the other
+    /// accounts, keep them there, or put them back.
     Decide(SyncDecideArgs),
 }
 
@@ -181,18 +183,19 @@ pub struct SyncPendingArgs {
 pub struct SyncDecideArgs {
     #[command(flatten)]
     pub flags: WriteFlags,
-    /// The profile the chats wait in.
+    /// The profile they wait in.
     #[arg(value_hint = ValueHint::Other)]
     pub name: String,
-    /// Remove this chat from the accounts that still list it. A chat id or the start of one;
-    /// chatkeep claude sync pending shows them.
-    #[arg(long, value_name = "CHAT", value_hint = ValueHint::Other)]
+    /// Remove this chat or scheduled task from the accounts that still list it. A chat id,
+    /// task:ID for a scheduled task, or the start of one; chatkeep claude sync pending shows
+    /// them.
+    #[arg(long, value_name = "ID", value_hint = ValueHint::Other)]
     pub remove: Vec<String>,
-    /// Keep this chat where it is still listed, and stop asking about it.
-    #[arg(long, value_name = "CHAT", value_hint = ValueHint::Other)]
+    /// Keep this chat or scheduled task where it is still listed, and stop asking about it.
+    #[arg(long, value_name = "ID", value_hint = ValueHint::Other)]
     pub keep: Vec<String>,
-    /// List this chat again in the account that deleted it.
-    #[arg(long, value_name = "CHAT", value_hint = ValueHint::Other)]
+    /// List this chat or scheduled task again in the account that deleted it.
+    #[arg(long, value_name = "ID", value_hint = ValueHint::Other)]
     pub restore: Vec<String>,
 }
 
@@ -233,7 +236,7 @@ pub struct SyncWatchArgs {
     /// The sync profile to watch. Without it, every profile.
     #[arg(value_hint = ValueHint::Other)]
     pub profile: Option<String>,
-    /// Seconds between two looks at the chat lists.
+    /// Seconds between two looks at the chat and task lists.
     #[arg(long, default_value_t = 5, value_name = "SECONDS", value_hint = ValueHint::Other)]
     pub interval: u64,
 }
