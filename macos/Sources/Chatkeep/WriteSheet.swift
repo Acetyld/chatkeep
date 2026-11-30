@@ -10,6 +10,8 @@ struct WriteSheet<Payload: ReportPayload, Fields: View, Extra: View>: View {
     let command: WriteCommand<Payload>?
     var flow: WriteFlow<Payload>
     var previewAutomatically = false
+    /// A condition worth knowing before the run, in a line under the summary.
+    var note: String?
     @ViewBuilder var fields: () -> Fields
     /// What a payload shows beyond its report, such as the chats of a split.
     @ViewBuilder var extra: (Response<Payload>) -> Extra
@@ -30,6 +32,12 @@ struct WriteSheet<Payload: ReportPayload, Fields: View, Extra: View>: View {
                 Text(summary)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if let note {
+                    Text(note)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding([.horizontal, .top], 20)

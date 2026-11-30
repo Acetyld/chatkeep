@@ -115,51 +115,146 @@ public struct SyncProfiles: Codable, Sendable, Hashable, ResultPayload {
     public var auto: AutoSyncStatus
 }
 
-/// `claude sync pending`: the chats one account deleted while another account of the same
-/// profile still lists them. They wait for a decision.
+/// What a sync carries between accounts: a chat, or an item of the desktop app that syncs the
+/// same way.
+public enum SyncKind: TolerantValue {
+    case chat
+    /// A scheduled task of the desktop app.
+    case task
+    /// A saved environment of the desktop app: the folders, model and effort to start work with.
+    case environment
+    /// A word this app does not know yet, as the tool wrote it.
+    case unknown(String)
+
+    public static let known: [Self] = [.chat, .task, .environment]
+
+    public var rawValue: String {
+        switch self {
+        case .chat: "chat"
+        case .task: "task"
+        case .environment: "environment"
+        case .unknown(let raw): raw
+        }
+    }
+
+    /// `1 chat`, `2 scheduled tasks`, `3 environments`. A kind this app does not know is an
+    /// other item, as its plural is not known either.
+    public func counted(_ count: Int) -> String {
+        switch self {
+        case .chat: count == 1 ? "1 chat" : "\(count) chats"
+        case .task: count == 1 ? "1 scheduled task" : "\(count) scheduled tasks"
+        case .environment: count == 1 ? "1 environment" : "\(count) environments"
+        case .unknown: count == 1 ? "1 other item" : "\(count) other items"
+        }
+    }
+}
+
+/// `claude sync pending`: what waits for a decision in each sync profile. A chat, scheduled task
+/// or environment that one account deleted while another account of the profile still lists it,
+/// and an environment that each account changed in its own way.
 public struct SyncPending: Codable, Sendable, Hashable, ResultPayload {
     public struct Chat: Codable, Sendable, Hashable, Identifiable {
-        /// `chat`, or `task` for a scheduled task of the desktop app. Missing from older tools.
-        public var kind: String?
-        /// The chat id, or `task:ID` for a scheduled task.
+        /// What it is. Missing from older tools, which only synced chats.
+        public var kind: SyncKind?
+        /// The chat id, `task:ID` for a scheduled task, or `env:NAME` for an environment.
         public var chat: String
         public var title: String?
         /// The `account/organization` of every account that deleted it.
         public var deletedIn: [String]
         /// The `account/organization` of every account that still lists it.
         public var listedIn: [String]
-        /// Removing it has to wait: the desktop app is open with an account that lists it.
+        /// Removing it has to wait: the desktop app is open with an account that lists it. For an
+        /// environment this holds while the app is open at all.
         public var removeWaits: Bool
+        /// For an environment: the version that is still listed. Missing for chats and tasks.
+        public var environment: EnvironmentSummary?
 
         public var id: String { chat }
-        public var isTask: Bool { kind == "task" }
+        public var isTask: Bool { kind == .task }
+        public var isEnvironment: Bool { kind == .environment }
+    }
+
+    /// An environment whose versions differ between the accounts of a profile, so no version can
+    /// win by itself: the user picks one, or keeps them apart.
+    public struct Conflict: Codable, Sendable, Hashable, Identifiable {
+        /// One version, and every account that has it.
+        public struct Version: Codable, Sendable, Hashable {
+            /// The `account/organization` of each account with this version. Any of them names the
+            /// version in `claude sync decide --use`.
+            public var accounts: [String]
+            public var environment: EnvironmentSummary
+        }
+
+        /// `env:NAME`, as `claude sync decide` takes it.
+        public var key: String
+        public var kind: SyncKind
+        /// The environment's name.
+        public var title: String
+        /// The accounts held one version at an earlier sync and changed it differently since.
+        /// `false` when chatkeep never saw them agree.
+        public var agreedBefore: Bool
+        /// The desktop app is open, so a choice cannot be carried out now.
+        public var waits: Bool
+        /// The settings that are not the same in every version.
+        public var differs: [EnvironmentSummary.Field]
+        /// The most recently used first.
+        public var versions: [Version]
+
+        public var id: String { key }
+
+        /// What differs, in words: `folders and model`. The folder work starts in and the other
+        /// folders are both folders here, so the phrase never says folder twice.
+        public var differences: String {
+            var words: [String] = []
+            for field in differs where !words.contains(field.words) {
+                words.append(field.words)
+            }
+            return Words.list(words)
+        }
     }
 
     public struct Profile: Codable, Sendable, Hashable, Identifiable {
         public var name: String
-        /// Why this profile could not be read; `chats` is then empty.
+        /// Why this profile could not be read; `chats` and `conflicts` are then empty.
         public var error: String?
+        /// What one account deleted while another still lists it.
         public var chats: [Chat]
+        /// Environments that differ between the accounts. Missing from older tools.
+        public var conflicts: [Conflict]
 
         public var id: String { name }
+        /// Every decision that waits here: the deleted items and the environments that differ.
+        public var count: Int { chats.count + conflicts.count }
     }
 
     public var profiles: [Profile]
 
-    /// How many chats and scheduled tasks wait, over every profile.
-    public var count: Int { profiles.reduce(0) { $0 + $1.chats.count } }
+    /// How many decisions wait, over every profile.
+    public var count: Int { profiles.reduce(0) { $0 + $1.count } }
 
-    /// What waits, in words: `1 chat`, `3 scheduled tasks`, or `4 chats and scheduled tasks`.
-    public static func counted(_ waiting: [Chat]) -> String {
-        let tasks = waiting.count { $0.isTask }
-        let one = waiting.count == 1
-        if tasks == 0 { return one ? "1 chat" : "\(waiting.count) chats" }
-        if tasks == waiting.count { return one ? "1 scheduled task" : "\(waiting.count) scheduled tasks" }
-        return "\(waiting.count) chats and scheduled tasks"
+    /// What waits, in words, each kind with its own count: `1 chat`, `2 chats and 1 scheduled
+    /// task`, `2 chats, 1 scheduled task and 1 environment`. An environment that differs between
+    /// accounts counts as an environment.
+    public static func counted(_ waiting: [Chat], conflicts: [Conflict] = []) -> String {
+        let kinds = waiting.map { $0.kind ?? .chat } + conflicts.map(\.kind)
+        var parts = SyncKind.known.compactMap { kind in
+            let count = kinds.count { $0 == kind }
+            return count > 0 ? kind.counted(count) : nil
+        }
+        // Kinds from a newer tool are counted together: each of them is an other item.
+        if let other = kinds.first(where: { !$0.isKnown }) {
+            parts.append(other.counted(kinds.count { !$0.isKnown }))
+        }
+        return parts.isEmpty ? "nothing" : Words.list(parts)
     }
 
-    /// What the sheet that decides on them is about: chats, scheduled tasks, or both.
-    public static func deletedTitle(_ waiting: [Chat]) -> String {
+    /// What the sheet that decides on them is about: chats, scheduled tasks, or both. With an
+    /// environment among them, deleted or differing between accounts, they are items: three
+    /// kinds do not fit a title.
+    public static func deletedTitle(_ waiting: [Chat], conflicts: [Conflict] = []) -> String {
+        if !conflicts.isEmpty || waiting.contains(where: { $0.isEnvironment || $0.kind?.isKnown == false }) {
+            return "Deleted Items"
+        }
         let tasks = waiting.contains(where: \.isTask)
         let chats = waiting.contains { !$0.isTask }
         switch (chats, tasks) {
@@ -167,6 +262,134 @@ public struct SyncPending: Codable, Sendable, Hashable, ResultPayload {
         case (false, true): return "Deleted Scheduled Tasks"
         default: return "Deleted Chats"
         }
+    }
+}
+
+extension SyncPending.Profile {
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decode(String.self, forKey: .name)
+        error = try container.decodeIfPresent(String.self, forKey: .error)
+        chats = try container.decode([SyncPending.Chat].self, forKey: .chats)
+        // A tool from before environments synced writes no conflicts at all.
+        conflicts = try container.decodeIfPresent([SyncPending.Conflict].self, forKey: .conflicts) ?? []
+    }
+}
+
+/// A saved environment of the desktop app, as far as chatkeep shows it: enough to tell its
+/// versions apart.
+public struct EnvironmentSummary: Codable, Sendable, Hashable {
+    /// How work starts in one folder.
+    public struct FolderSetting: Codable, Sendable, Hashable {
+        /// Whether work starts in a git worktree; `nil` leaves it to the app.
+        public var worktree: Bool?
+        /// The branch a worktree starts from.
+        public var branch: String?
+    }
+
+    /// A setting, as `differs` names it.
+    public enum Field: TolerantValue {
+        case name
+        case target
+        case cwd
+        case folders
+        case folderSettings
+        case model
+        case effort
+        case worktree
+        case fastMode
+        /// A setting the summary does not show.
+        case other
+        /// A word this app does not know yet, as the tool wrote it.
+        case unknown(String)
+
+        public static let known: [Self] = [.name, .target, .cwd, .folders, .folderSettings, .model, .effort, .worktree, .fastMode, .other]
+
+        public var rawValue: String {
+            switch self {
+            case .name: "name"
+            case .target: "target"
+            case .cwd: "cwd"
+            case .folders: "folders"
+            case .folderSettings: "folder_settings"
+            case .model: "model"
+            case .effort: "effort"
+            case .worktree: "worktree"
+            case .fastMode: "fast_mode"
+            case .other: "other"
+            case .unknown(let raw): raw
+            }
+        }
+
+        /// The setting in plain words, for `Differs in …`.
+        public var words: String {
+            switch self {
+            case .name: "name"
+            case .target: "where it runs"
+            case .cwd, .folders: "folders"
+            case .folderSettings: "folder settings"
+            case .model: "model"
+            case .effort: "effort"
+            case .worktree: "worktree"
+            case .fastMode: "fast mode"
+            case .other: "other settings"
+            case .unknown(let raw): raw.replacingOccurrences(of: "_", with: " ")
+            }
+        }
+    }
+
+    public var name: String
+    /// Where work runs, as the app names it.
+    public var target: String?
+    /// The folder work starts in.
+    public var cwd: String?
+    /// The other folders it opens.
+    public var folders: [String]
+    /// Per folder path.
+    public var folderSettings: [String: FolderSetting]
+    /// The model id, such as `claude-opus-5-5`.
+    public var model: String?
+    public var effort: String?
+    /// Whether work starts in a git worktree; `nil` leaves it to the app.
+    public var worktree: Bool?
+    public var fastMode: Bool?
+    public var lastUsed: Date?
+
+    /// The folder work starts in and the other folders, each counted once.
+    public var folderCount: Int {
+        Set((cwd.map { [$0] } ?? []) + folders).count
+    }
+
+    /// A few words to recognize it in a list: `Opus 5.5, high effort, 2 folders`. Empty when the
+    /// summary holds none of these.
+    public var brief: String {
+        var parts: [String] = []
+        if let model { parts.append(Self.modelName(model)) }
+        if let effort { parts.append("\(effort.lowercased()) effort") }
+        if folderCount > 0 { parts.append(folderCount == 1 ? "1 folder" : "\(folderCount) folders") }
+        return parts.joined(separator: ", ")
+    }
+
+    /// A model id as people say it: `claude-opus-5-5` is `Opus 5.5`, `claude-fable-5` is
+    /// `Fable 5`. Any other form, such as an id with a date at the end, shows as the tool wrote
+    /// it, so two ids that differ never look the same.
+    public static func modelName(_ id: String) -> String {
+        let parts = id.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 3 || parts.count == 4, parts[0] == "claude" else { return id }
+        let family = parts[1]
+        let version = parts[2...]
+        let isFamily = !family.isEmpty && family.allSatisfy { letter in ("a"..."z").contains(letter) }
+        // A part of more than two digits is a date, and such an id shows as written.
+        let isVersion = version.allSatisfy { number in
+            (1...2).contains(number.count) && number.allSatisfy { digit in ("0"..."9").contains(digit) }
+        }
+        guard isFamily, isVersion else { return id }
+        return "\(family.prefix(1).uppercased())\(family.dropFirst()) \(version.joined(separator: "."))"
+    }
+
+    /// An effort as a value on its own: `high` is `High`.
+    public static func effortName(_ effort: String) -> String {
+        "\(effort.prefix(1).uppercased())\(effort.dropFirst())"
     }
 }
 
@@ -206,7 +429,8 @@ public struct SyncLog: Codable, Sendable, Hashable, ResultPayload {
             case add
             case update
             case remove
-            /// A deleted chat the user chose to keep where it is still listed.
+            /// A deleted item the user chose to keep where it is still listed, or an environment
+            /// whose versions the user kept apart.
             case keep
             /// A message from the watcher; `title` holds its text.
             case note
@@ -251,18 +475,34 @@ public struct SyncLog: Codable, Sendable, Hashable, ResultPayload {
         public var profile: String?
         public var action: Action
         public var chat: String?
-        /// `chat`, or `task` for a scheduled task. Missing from older tools.
-        public var kind: String?
-        /// The chat title, or the text of a note.
+        /// What changed. Missing from older tools, and from a note that is about no one kind.
+        public var kind: SyncKind?
+        /// The chat title, the name of a task or environment, or the text of a note.
         public var title: String?
         /// The `account/organization` whose list changed.
         public var account: String?
         public var source: Source
-        /// For an update: what differed.
+        /// For an update: what differed. A renamed environment has `name` here.
         public var changed: [String]
         /// How often this happened in a row.
         public var times: Int
+
+        /// The kind to show: an older tool that wrote none only synced chats, while a note shows
+        /// a kind only when it names one.
+        public var shownKind: SyncKind? {
+            kind ?? (action == .note ? nil : .chat)
+        }
     }
 
     public var entries: [Entry]
+}
+
+/// Words in a sentence.
+enum Words {
+    /// `a`, `a and b`, `a, b and c`: the app writes no comma before the last one.
+    static func list(_ items: [String]) -> String {
+        guard let last = items.last else { return "" }
+        guard items.count > 1 else { return last }
+        return items.dropLast().joined(separator: ", ") + " and " + last
+    }
 }

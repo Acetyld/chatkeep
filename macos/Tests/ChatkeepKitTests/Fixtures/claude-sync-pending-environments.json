@@ -1,0 +1,194 @@
+{
+  "ok": true,
+  "command": "claude sync pending",
+  "dry_run": false,
+  "results": [
+    {
+      "tool": "claude",
+      "data": {
+        "profiles": [
+          {
+            "name": "everything",
+            "error": null,
+            "chats": [
+              {
+                "kind": "chat",
+                "chat": "704b8a53-43db-48be-87e4-41dfb6f00b48",
+                "title": "Refactor invoice export",
+                "deleted_in": [
+                  "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d"
+                ],
+                "listed_in": [
+                  "1d2c3b4a-0000-4000-8000-000000000001/d68212da-94ca-4311-9743-1c72b0f9362b"
+                ],
+                "remove_waits": false,
+                "environment": null
+              },
+              {
+                "kind": "chat",
+                "chat": "local_0c1d2e3f",
+                "title": "Trip planning notes",
+                "deleted_in": [
+                  "1d2c3b4a-0000-4000-8000-000000000001/d68212da-94ca-4311-9743-1c72b0f9362b"
+                ],
+                "listed_in": [
+                  "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d"
+                ],
+                "remove_waits": false
+              },
+              {
+                "kind": "task",
+                "chat": "task:daily-mail-round",
+                "title": "Daily mail round (12:00)",
+                "deleted_in": [
+                  "1d2c3b4a-0000-4000-8000-000000000001/d68212da-94ca-4311-9743-1c72b0f9362b"
+                ],
+                "listed_in": [
+                  "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d"
+                ],
+                "remove_waits": true,
+                "environment": null
+              },
+              {
+                "kind": "environment",
+                "chat": "env:api + frontend",
+                "title": "api + frontend",
+                "deleted_in": [
+                  "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d"
+                ],
+                "listed_in": [
+                  "1d2c3b4a-0000-4000-8000-000000000001/d68212da-94ca-4311-9743-1c72b0f9362b"
+                ],
+                "remove_waits": true,
+                "environment": {
+                  "name": "api + frontend",
+                  "target": "local",
+                  "cwd": "/Users/me/projects/resolved/api",
+                  "folders": ["/Users/me/projects/resolved/frontend"],
+                  "folder_settings": {},
+                  "model": "claude-opus-5-5",
+                  "effort": "high",
+                  "worktree": true,
+                  "fast_mode": null,
+                  "last_used": "2026-11-23T08:30:00Z"
+                }
+              }
+            ],
+            "conflicts": [
+              {
+                "key": "env:infra review",
+                "kind": "environment",
+                "title": "Infra review",
+                "agreed_before": false,
+                "waits": false,
+                "differs": ["folders", "model", "folder_settings"],
+                "versions": [
+                  {
+                    "accounts": [
+                      "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d"
+                    ],
+                    "environment": {
+                      "name": "Infra review",
+                      "target": "local",
+                      "cwd": "/Users/me/projects/infra",
+                      "folders": ["/Users/me/projects/My_Infra_Docs"],
+                      "folder_settings": {
+                        "/Users/me/projects/My_Infra_Docs": {
+                          "worktree": true,
+                          "branch": "main"
+                        },
+                        "/Users/me/projects/infra": {
+                          "worktree": null,
+                          "branch": null
+                        }
+                      },
+                      "model": "claude-opus-5-5",
+                      "effort": "high",
+                      "worktree": true,
+                      "fast_mode": true,
+                      "last_used": "2026-11-30T09:12:00Z"
+                    }
+                  },
+                  {
+                    "accounts": [
+                      "1d2c3b4a-0000-4000-8000-000000000001/d68212da-94ca-4311-9743-1c72b0f9362b"
+                    ],
+                    "environment": {
+                      "name": "Infra review",
+                      "target": "local",
+                      "cwd": "/Users/me/projects/infra",
+                      "folders": [],
+                      "folder_settings": {},
+                      "model": "claude-sonnet-5-5",
+                      "effort": "high",
+                      "worktree": true,
+                      "fast_mode": true,
+                      "last_used": "2026-11-09T16:40:00Z"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "name": "side-projects",
+            "error": null,
+            "chats": [],
+            "conflicts": [
+              {
+                "key": "env:sandbox",
+                "kind": "environment",
+                "title": "Sandbox",
+                "agreed_before": true,
+                "waits": true,
+                "differs": ["name", "other", "sandbox_mode"],
+                "versions": [
+                  {
+                    "accounts": [
+                      "1d2c3b4a-0000-4000-8000-000000000001/d68212da-94ca-4311-9743-1c72b0f9362b"
+                    ],
+                    "environment": {
+                      "name": "Sandbox",
+                      "target": null,
+                      "cwd": null,
+                      "folders": [],
+                      "folder_settings": {},
+                      "model": null,
+                      "effort": null,
+                      "worktree": null,
+                      "fast_mode": null,
+                      "last_used": null
+                    }
+                  },
+                  {
+                    "accounts": [
+                      "5c91aa07-0000-4000-8000-000000000002/d68212da-94ca-4311-9743-1c72b0f9362b"
+                    ],
+                    "environment": {
+                      "name": "sandbox",
+                      "target": null,
+                      "cwd": null,
+                      "folders": [],
+                      "folder_settings": {},
+                      "model": null,
+                      "effort": null,
+                      "worktree": null,
+                      "fast_mode": null,
+                      "last_used": null
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "name": "broken",
+            "error": "sync profile broken: account 5c91aa07/org has no chat list on this machine",
+            "chats": [],
+            "conflicts": []
+          }
+        ]
+      }
+    }
+  ]
+}

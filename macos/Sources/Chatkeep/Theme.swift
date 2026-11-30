@@ -102,6 +102,35 @@ enum Format {
         return date.formatted(.relative(presentation: .named))
     }
 
+    private static let daysAgo: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.dateTimeStyle = .named
+        formatter.unitsStyle = .full
+        return formatter
+    }()
+
+    /// The day of a time, counted in calendar days from today: `today`, `yesterday`, `5 days
+    /// ago`, `last week`, `3 weeks ago`, `last month`. A time a little ahead of this Mac's clock
+    /// is today.
+    static func day(_ date: Date, now: Date = .now) -> String {
+        let calendar = Calendar.current
+        let apart = calendar.dateComponents(
+            [.year, .month, .day],
+            from: calendar.startOfDay(for: date),
+            to: calendar.startOfDay(for: now)
+        )
+        let ago: DateComponents
+        if let years = apart.year, years > 0 {
+            ago = DateComponents(year: -years)
+        } else if let months = apart.month, months > 0 {
+            ago = DateComponents(month: -months)
+        } else {
+            let days = max(apart.day ?? 0, 0)
+            ago = days < 7 ? DateComponents(day: -days) : DateComponents(weekOfMonth: -(days / 7))
+        }
+        return daysAgo.localizedString(from: ago)
+    }
+
     /// `2026-09` as `Sep 2026`.
     static func month(_ text: String) -> String {
         guard let date = monthDate(text) else { return text }

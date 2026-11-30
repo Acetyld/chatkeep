@@ -26,8 +26,9 @@ final class AccountsModel {
     let profiles = Loadable<SyncProfiles>()
     let log = Loadable<SyncLog>()
     let auto = Loadable<AutoSyncStatus>()
-    /// Chats one account deleted while another still lists them. Read for the sidebar badge
-    /// too, so before this page is opened.
+    /// What waits for a decision: items one account deleted while another still lists them, and
+    /// environments that differ between accounts. Read for the sidebar badge too, so before this
+    /// page is opened.
     let pending = Loadable<SyncPending>()
     private(set) var isSwitchingAuto = false
     /// The account whose name is being edited, and the name typed so far. Kept here so the
@@ -52,26 +53,47 @@ final class AccountsModel {
         pending.load(CLI.syncPending(), with: runner) { $0.data }
     }
 
+    /// Every decision that waits, over every profile.
     var pendingCount: Int { pending.value?.count ?? 0 }
 
-    /// The chats that wait for a decision in one profile.
+    /// What waits in one profile.
+    func pendingProfile(_ profile: String) -> SyncPending.Profile? {
+        pending.value?.profiles.first { $0.name == profile }
+    }
+
+    /// The deleted items that wait for a decision in one profile.
     func pending(in profile: String) -> [SyncPending.Chat] {
-        pending.value?.profiles.first { $0.name == profile }?.chats ?? []
+        pendingProfile(profile)?.chats ?? []
     }
 
-    /// Why the chats that wait in a profile could not be read, if so.
+    /// How many decisions wait in one profile: deleted items and environments that differ.
+    func waitingCount(in profile: String) -> Int {
+        pendingProfile(profile)?.count ?? 0
+    }
+
+    /// What waits in one profile, in words: `2 chats and 1 environment`.
+    func waitingWords(in profile: String) -> String {
+        SyncPending.counted(pending(in: profile), conflicts: pendingProfile(profile)?.conflicts ?? [])
+    }
+
+    /// Why what waits in a profile could not be read, if so.
     func pendingError(in profile: String) -> String? {
-        pending.value?.profiles.first { $0.name == profile }?.error
+        pendingProfile(profile)?.error
     }
 
-    /// Everything that waits, over every profile.
+    /// Every deleted item that waits, over every profile.
     var allPending: [SyncPending.Chat] {
         (pending.value?.profiles ?? []).flatMap(\.chats)
     }
 
-    /// The profiles with chats that wait, in the order the tool lists them.
+    /// Every environment that differs between accounts, over every profile.
+    var allConflicts: [SyncPending.Conflict] {
+        (pending.value?.profiles ?? []).flatMap(\.conflicts)
+    }
+
+    /// The profiles where something waits, in the order the tool lists them.
     var profilesWithPending: [String] {
-        (pending.value?.profiles ?? []).filter { !$0.chats.isEmpty }.map(\.name)
+        (pending.value?.profiles ?? []).filter { $0.count > 0 }.map(\.name)
     }
 
     func loadAuto() {
@@ -252,7 +274,7 @@ struct AccountsView: View {
                         Label(problem, systemImage: "exclamationmark.triangle.fill")
                             .foregroundStyle(Theme.warning)
                             .textSelection(.enabled)
-                            .help("Deleted chats and tasks of this profile cannot be checked until this is solved")
+                            .help("What waits for a decision in this profile cannot be checked until this is solved")
                     }
                     ForEach(profile.accounts) { member in
                         HStack {
@@ -277,10 +299,10 @@ struct AccountsView: View {
                     HStack {
                         Text(profile.name).font(.headline)
                         Text("\(profile.accounts.count) accounts").foregroundStyle(.secondary)
-                        let waiting = model.pending(in: profile.name).count
+                        let waiting = model.waitingCount(in: profile.name)
                         if waiting > 0 {
                             Pill(text: "\(waiting) to decide", color: Theme.warning, systemImage: "exclamationmark.triangle.fill")
-                                .help("Deleted in one account of this profile and still listed in another")
+                                .help("\(model.waitingWords(in: profile.name)) \(waiting == 1 ? "needs" : "need") your decision")
                         }
                         Spacer()
                         if waiting > 0 {
@@ -310,7 +332,7 @@ struct AccountsView: View {
                 ContentUnavailableView {
                     Label("No Sync Profiles", systemImage: "arrow.triangle.2.circlepath")
                 } description: {
-                    Text("A sync profile keeps the chat lists and scheduled tasks of several accounts the same, so every account shows every chat and runs every task.")
+                    Text("A sync profile keeps the chat lists, scheduled tasks and saved environments of several accounts the same, so every account shows every chat, runs every task and can start work the same way.")
                 } actions: {
                     Button("New Sync Profile…") { app.present(.editSyncProfile(name: nil, adding: false)) }
                         .primaryActionStyle()
@@ -348,7 +370,7 @@ struct AccountsView: View {
                 .help("Make one account's chats show up for another account too")
             case .profiles:
                 Button("New Profile", systemImage: "plus") { app.present(.editSyncProfile(name: nil, adding: false)) }
-                    .help("Choose accounts that should share their chats and scheduled tasks")
+                    .help("Choose accounts that should share their chats, scheduled tasks and saved environments")
                 Button("Sync Now", systemImage: "arrow.triangle.2.circlepath") { app.present(.syncNow(profile: nil)) }
                     .disabled(model.profiles.value?.profiles.isEmpty ?? true)
                     .help("Sync every profile now")
@@ -392,9 +414,9 @@ struct AutoSyncToggle: View {
 
     private func help(_ status: AutoSyncStatus?) -> String {
         switch status?.state {
-        case .on: "Syncs the profiles whenever a chat or task list changes, from login on. Switch off to stop it."
+        case .on: "Syncs the profiles whenever a chat list, task list or saved environment changes, from login on. Switch off to stop it."
         case .stopped: "Set up, but not running right now. Switch it on to start it again."
-        case .off, nil: "Switch on to sync the profiles whenever a chat or task list changes, from login on."
+        case .off, nil: "Switch on to sync the profiles whenever a chat list, task list or saved environment changes, from login on."
         case .unknown: "This version of the app does not know this state. Switch on or off to set it."
         }
     }
@@ -419,16 +441,21 @@ struct SyncLogTable: View {
                 Pill(text: Self.action(row.entry.action), color: Self.color(row.entry.action))
             }
             .width(80)
-            TableColumn("Chat or Task") { row in
-                HStack(spacing: 6) {
-                    if row.entry.kind == "task" {
-                        Pill(text: "Task", color: .secondary, systemImage: "clock")
-                            .help("A scheduled task of the Claude desktop app")
+            TableColumn("Kind") { row in
+                if let kind = row.entry.shownKind {
+                    if kind == .chat {
+                        Text("Chat").foregroundStyle(.secondary)
+                    } else {
+                        SyncKindPill(kind: kind, short: true)
                     }
-                    Text(row.entry.title ?? row.entry.chat.map(Format.shortID) ?? "")
-                        .lineLimit(1)
                 }
-                .help(row.entry.changed.isEmpty ? "" : "Changed: \(row.entry.changed.joined(separator: ", "))")
+            }
+            .width(100)
+            // Chats, scheduled tasks and environments share this column, so it holds their name.
+            TableColumn("Name") { row in
+                Text(row.entry.title ?? row.entry.chat.map(Format.shortID) ?? "")
+                    .lineLimit(1)
+                    .help(row.entry.changed.isEmpty ? "" : "Changed: \(row.entry.changed.joined(separator: ", "))")
             }
             .width(min: 180, ideal: 300)
             TableColumn("Account") { row in
@@ -452,7 +479,7 @@ struct SyncLogTable: View {
             if model.log.isLoading, rows.isEmpty {
                 LoadingView(text: "Reading the sync log…")
             } else if model.log.hasLoaded, rows.isEmpty {
-                ContentUnavailableView("Nothing Synced Yet", systemImage: "list.bullet.rectangle", description: Text("Every chat and scheduled task a sync adds, updates or removes is listed here."))
+                ContentUnavailableView("Nothing Synced Yet", systemImage: "list.bullet.rectangle", description: Text("Every chat, scheduled task and environment a sync adds, updates or removes is listed here."))
             }
         }
     }
@@ -487,8 +514,9 @@ struct SyncLogTable: View {
     }
 }
 
-/// Chats that were deleted in one account and are still listed in another: what waits, and
-/// the way to decide. Nothing is removed before that.
+/// What waits for a decision over every profile, and the way to decide: items deleted in one
+/// account and still listed in another, and environments that differ between accounts. Nothing
+/// changes before that.
 struct PendingDecisionsBanner: View {
     var model: AccountsModel
     @Environment(AppModel.self) private var app
@@ -501,9 +529,9 @@ struct PendingDecisionsBanner: View {
                 .foregroundStyle(Theme.warning)
                 .font(.title3)
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(SyncPending.counted(model.allPending)) \(count == 1 ? "needs" : "need") your decision")
+                Text("\(SyncPending.counted(model.allPending, conflicts: model.allConflicts)) \(count == 1 ? "needs" : "need") your decision")
                     .fontWeight(.medium)
-                Text("You deleted \(count == 1 ? "it" : "them") in one account, but another account still lists \(count == 1 ? "it" : "them"). Nothing is removed until you choose.")
+                Text(explanation)
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -514,7 +542,7 @@ struct PendingDecisionsBanner: View {
             } else {
                 Menu("Decide…") {
                     ForEach(profiles, id: \.self) { profile in
-                        Button("\(profile) (\(model.pending(in: profile).count))") {
+                        Button("\(profile) (\(model.waitingCount(in: profile)))") {
                             app.present(.decideSync(profile: profile))
                         }
                     }
@@ -526,5 +554,42 @@ struct PendingDecisionsBanner: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .chatkeepGlass(in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    /// Why they wait: deleted in one account, different in each account, or some of both.
+    private var explanation: String {
+        let deleted = model.allPending.count
+        let differing = model.allConflicts.count
+        if differing == 0 {
+            let them = deleted == 1 ? "it" : "them"
+            return "You deleted \(them) in one account, but another account still lists \(them). Nothing is removed until you choose."
+        }
+        if deleted == 0 {
+            return "Each account has its own version of \(differing == 1 ? "it" : "them"). Nothing changes until you choose."
+        }
+        return "Some you deleted in one account while another account still lists them, and some differ between accounts. Nothing changes until you choose."
+    }
+}
+
+/// What a row is when it is not a chat: a scheduled task or an environment of the desktop app,
+/// or a kind from a newer tool as it wrote it. A chat gets no pill.
+struct SyncKindPill: View {
+    let kind: SyncKind
+    /// `Task` instead of `Scheduled task`, for a narrow column.
+    var short = false
+
+    var body: some View {
+        switch kind {
+        case .chat:
+            EmptyView()
+        case .task:
+            Pill(text: short ? "Task" : "Scheduled task", color: .secondary, systemImage: "clock")
+                .help("A scheduled task of the Claude desktop app")
+        case .environment:
+            Pill(text: "Environment", color: .secondary, systemImage: "slider.horizontal.3")
+                .help("A saved environment of the Claude desktop app: the folders, model and effort to start work with")
+        case .unknown(let raw):
+            Pill(text: raw, color: .secondary)
+        }
     }
 }

@@ -50,8 +50,39 @@ struct CommandTests {
         #expect(CLI.decideSync("work", decisions: ["b2": .remove, "a1": .remove, "c3": .keep, "d4": .restore]).command(.preview).argv
             == ["--json", "claude", "sync", "decide", "-n", "--remove=a1", "--remove=b2", "--keep=c3", "--restore=d4", "--", "work"])
         #expect(CLI.decideSync("work", decisions: ["c3": .keep]).command(.apply).changesData)
+        #expect(CLI.decideSync("work", decisions: ["c3": .keep]).command(.apply).argv
+            == ["--json", "claude", "sync", "decide", "-y", "--keep=c3", "--", "work"])
         #expect(CLI.autoSync(on: true).argv == ["--json", "claude", "sync", "auto", "on"])
         #expect(CLI.autoSync(on: false).argv == ["--json", "claude", "sync", "auto", "off"])
+    }
+
+    /// Deleted environments take the same flags as chats; environments that differ take `--use`
+    /// and `--keep-apart`. Every flag in a fixed order, so the same choices make the same command.
+    @Test func decideWithEnvironments() {
+        let decide = CLI.decideSync(
+            "everything",
+            decisions: ["env:api + frontend": .restore, "c3": .keep, "task:daily": .remove],
+            conflicts: [
+                "env:web": .use(account: "a1/o1"),
+                "env:docs": .keepApart,
+                "env:infra review": .use(account: "b2/o2"),
+                "env:api": .keepApart,
+            ]
+        )
+        let flags = [
+            "--remove=task:daily", "--keep=c3", "--restore=env:api + frontend",
+            "--use=env:infra review=b2/o2", "--use=env:web=a1/o1",
+            "--keep-apart=env:api", "--keep-apart=env:docs",
+            "--", "everything",
+        ]
+        #expect(decide.command(.preview).argv == ["--json", "claude", "sync", "decide", "-n"] + flags)
+        #expect(decide.command(.apply).argv == ["--json", "claude", "sync", "decide", "-y"] + flags)
+        #expect(decide.command(.apply).changesData)
+
+        #expect(CLI.decideSync("side-projects", decisions: [:], conflicts: ["env:sandbox": .use(account: "a1/o1")]).command(.preview).argv
+            == ["--json", "claude", "sync", "decide", "-n", "--use=env:sandbox=a1/o1", "--", "side-projects"])
+        #expect(CLI.decideSync("side-projects", decisions: [:], conflicts: ["env:sandbox": .keepApart]).command(.apply).argv
+            == ["--json", "claude", "sync", "decide", "-y", "--keep-apart=env:sandbox", "--", "side-projects"])
     }
 
     @Test func previewAndApplyDifferOnlyInTheConfirmationFlag() {

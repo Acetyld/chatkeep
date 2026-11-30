@@ -74,11 +74,12 @@ struct SyncNowSheet: View {
     var body: some View {
         WriteSheet(
             title: "Sync Now",
-            summary: "Copies chats and scheduled tasks between the accounts of a sync profile, so each account lists the same ones. A task keeps its schedule and its permission mode. A chat or task you deleted in one account stays in the others until you decide what happens to it.",
+            summary: "Copies chats, scheduled tasks and saved environments between the accounts of a sync profile, so each account has the same. Anything you deleted in one account waits for your decision.",
             applyLabel: "Sync",
             command: CLI.sync(profile: profile.trimmedOrNil),
             flow: flow,
             previewAutomatically: true,
+            note: "Environments change only while the Claude app is quit.",
             fields: {
                 Section {
                     Picker("Profile", selection: $profile) {
@@ -91,11 +92,10 @@ struct SyncNowSheet: View {
             },
             extra: { _ in
                 if flow.isFinished, let waiting = profileToDecide {
-                    let items = app.accounts.pending(in: waiting)
-                    let count = items.count
+                    let count = app.accounts.waitingCount(in: waiting)
                     HStack(spacing: 10) {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
-                        Text("\(SyncPending.counted(items)) in \(waiting) \(count == 1 ? "needs" : "need") your decision.")
+                        Text("\(app.accounts.waitingWords(in: waiting)) in \(waiting) \(count == 1 ? "needs" : "need") your decision.")
                         Spacer(minLength: 0)
                         Button("Decide…") { app.present(.decideSync(profile: waiting)) }
                             .primaryActionStyle()
@@ -106,26 +106,60 @@ struct SyncNowSheet: View {
     }
 }
 
-/// `claude sync decide`: what happens to each chat that one account deleted while another
-/// account of the profile still lists it.
+/// `claude sync decide`: what happens to each chat, scheduled task or environment that one
+/// account deleted while another account of the profile still lists it, and which version an
+/// environment gets when each account has its own.
 struct SyncDecisionsSheet: View {
     enum Choice: Hashable {
         case later
         case decided(SyncDecision)
     }
 
+    enum ConflictChoice: Hashable {
+        case later
+        case decided(ConflictDecision)
+    }
+
     let profile: String
-    /// The chats as they were when the sheet opened or last changed before a run, so the rows
+    /// What waits as it was when the sheet opened or last changed before a run, so the rows
     /// stay in place after the decisions are applied.
     @State private var chats: [SyncPending.Chat] = []
+    @State private var conflicts: [SyncPending.Conflict] = []
     @State private var choices: [String: Choice] = [:]
+    @State private var conflictChoices: [String: ConflictChoice] = [:]
+    /// The environment whose versions show side by side, on top of this sheet.
+    @State private var comparing: SyncPending.Conflict?
     @State private var flow = WriteFlow<Report>()
     @Environment(AppModel.self) private var app
 
-    private var waiting: [SyncPending.Chat] { app.accounts.pending(in: profile) }
+    private var waiting: SyncPending.Profile? { app.accounts.pendingProfile(profile) }
 
+    private func show(_ waiting: SyncPending.Profile?) {
+        chats = waiting?.chats ?? []
+        conflicts = waiting?.conflicts ?? []
+    }
+
+    /// An environment cannot be decided on while the desktop app is open, as the app writes its
+    /// own list back over a change.
+    private static func isBlocked(_ chat: SyncPending.Chat) -> Bool {
+        chat.isEnvironment && chat.removeWaits
+    }
+
+    /// A row that cannot be decided now counts as decided later, whatever was picked before.
     private func choice(for chat: SyncPending.Chat) -> Choice {
-        choices[chat.id] ?? .later
+        Self.isBlocked(chat) ? .later : choices[chat.id] ?? .later
+    }
+
+    /// A version cannot be given to every account while the desktop app is open, and a version
+    /// may be gone since the list was read again: such a pick counts as decided later. Keeping
+    /// the versions apart writes no environment, so it stays possible.
+    private func choice(for conflict: SyncPending.Conflict) -> ConflictChoice {
+        guard let picked = conflictChoices[conflict.id] else { return .later }
+        if case .decided(.use(let account)) = picked,
+           conflict.waits || !conflict.versions.contains(where: { $0.accounts.contains(account) }) {
+            return .later
+        }
+        return picked
     }
 
     private var decisions: [String: SyncDecision] {
@@ -136,12 +170,22 @@ struct SyncDecisionsSheet: View {
         return decisions
     }
 
+    private var conflictDecisions: [String: ConflictDecision] {
+        var decisions: [String: ConflictDecision] = [:]
+        for conflict in conflicts {
+            if case .decided(let decision) = choice(for: conflict) { decisions[conflict.id] = decision }
+        }
+        return decisions
+    }
+
     private var command: WriteCommand<Report>? {
-        decisions.isEmpty ? nil : CLI.decideSync(profile, decisions: decisions)
+        decisions.isEmpty && conflictDecisions.isEmpty
+            ? nil
+            : CLI.decideSync(profile, decisions: decisions, conflicts: conflictDecisions)
     }
 
     private var applyLabel: String {
-        switch decisions.count {
+        switch decisions.count + conflictDecisions.count {
         case 0: "Apply Decisions"
         case 1: "Apply 1 Decision"
         case let count: "Apply \(count) Decisions"
@@ -150,75 +194,181 @@ struct SyncDecisionsSheet: View {
 
     var body: some View {
         WriteSheet(
-            title: "\(SyncPending.deletedTitle(chats)) in \u{201C}\(profile)\u{201D}",
-            summary: "Choose what happens to each chat or scheduled task you deleted in one account while another account still lists it. The chat or the task's instructions stay on this Mac either way: only the lists in the Claude app change.",
+            title: "\(SyncPending.deletedTitle(chats, conflicts: conflicts)) in \u{201C}\(profile)\u{201D}",
+            summary: "Choose what happens to each chat, scheduled task or environment you deleted in one account while another account still lists it.",
             applyLabel: applyLabel,
             command: command,
             flow: flow
         ) {
-            Section {
-                Self.explanation("Remove", "Goes from the other accounts too.")
-                Self.explanation("Keep", "Stays in the other accounts, not in the one you deleted it in. You are not asked again.")
-                Self.explanation("Put back", "Returns to the account you deleted it in.")
+            if !chats.isEmpty {
+                Section {
+                    Self.explanation("Remove", "Goes from the other accounts too.")
+                    Self.explanation("Keep", "Stays in the other accounts, not in the one you deleted it in. You are not asked again.")
+                    Self.explanation("Put back", "Returns to the account you deleted it in.")
+                }
             }
-            Section {
-                if chats.isEmpty {
-                    Text(app.accounts.pending.hasLoaded ? "Nothing waits for a decision in this profile." : "Reading what waits…")
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(chats) { chat in
-                    Picker(selection: binding(for: chat)) {
-                        Text("Decide later").tag(Choice.later)
-                        Text("Remove from \(app.accounts.labels(for: chat.listedIn))")
-                            .tag(Choice.decided(.remove))
-                            .selectionDisabled(chat.removeWaits)
-                        Text("Keep in \(app.accounts.labels(for: chat.listedIn))").tag(Choice.decided(.keep))
-                        Text("Put back in \(app.accounts.labels(for: chat.deletedIn))").tag(Choice.decided(.restore))
-                    } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text(chat.title ?? "Untitled").lineLimit(1)
-                                if chat.isTask {
-                                    Pill(text: "Scheduled task", color: .secondary, systemImage: "clock")
-                                }
-                            }
-                            Text("Deleted in \(app.accounts.labels(for: chat.deletedIn)) · still listed in \(app.accounts.labels(for: chat.listedIn))")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            if chat.removeWaits {
-                                Text("The Claude app is open with an account that lists it. Quit the app to remove it there.")
-                                    .font(.caption)
-                                    .foregroundStyle(Theme.warning)
-                            }
-                        }
-                    }
-                }
-            } header: {
-                HStack {
-                    Text("Where each one goes")
-                    Spacer()
-                    Menu("Set All To") {
-                        Button("Remove") { setAll(.decided(.remove)) }
-                        Button("Keep") { setAll(.decided(.keep)) }
-                        Button("Put Back") { setAll(.decided(.restore)) }
-                        Divider()
-                        Button("Decide Later") { setAll(.later) }
-                    }
-                    .fixedSize()
-                    .disabled(chats.isEmpty)
-                }
-            } footer: {
-                Text("Change any of them, then preview again before you apply.")
+            // With only environments that differ there is nothing deleted to show.
+            if !chats.isEmpty || conflicts.isEmpty {
+                deletedSection
+            }
+            if !conflicts.isEmpty {
+                conflictsSection
             }
         }
-        .onAppear { chats = waiting }
+        .onAppear { show(waiting) }
         .onChange(of: waiting) { _, now in
-            if !flow.isBusy, !flow.isFinished { chats = now }
+            if !flow.isBusy, !flow.isFinished { show(now) }
         }
         .onChange(of: flow.isBusy) { _, busy in
             // What changed while a preview ran shows once it is done.
-            if !busy, !flow.isFinished { chats = waiting }
+            if !busy, !flow.isFinished { show(waiting) }
         }
+        .task {
+            // The menu bar opens this sheet before the Accounts page has read the account
+            // names, and every choice names the accounts it is about.
+            if !app.accounts.list.hasLoaded { app.accounts.loadAll() }
+        }
+        .sheet(item: $comparing) { conflict in
+            EnvironmentCompareSheet(conflict: conflict) { decision in
+                conflictChoices[conflict.id] = .decided(decision)
+            }
+            .environment(app)
+        }
+    }
+
+    private var deletedSection: some View {
+        Section {
+            if chats.isEmpty {
+                Text(app.accounts.pending.hasLoaded ? "Nothing waits for a decision in this profile." : "Reading what waits…")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(chats) { chat in
+                Picker(selection: binding(for: chat)) {
+                    Text("Decide later").tag(Choice.later)
+                    Text("Remove from \(app.accounts.labels(for: chat.listedIn))")
+                        .tag(Choice.decided(.remove))
+                        .selectionDisabled(chat.removeWaits)
+                    Text("Keep in \(app.accounts.labels(for: chat.listedIn))").tag(Choice.decided(.keep))
+                    Text("Put back in \(app.accounts.labels(for: chat.deletedIn))").tag(Choice.decided(.restore))
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(chat.title ?? chat.environment?.name ?? "Untitled").lineLimit(1)
+                            if let kind = chat.kind {
+                                SyncKindPill(kind: kind)
+                            }
+                        }
+                        Text(detail(for: chat))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if Self.isBlocked(chat) {
+                            Text("The Claude app is open. Quit it to decide on this environment.")
+                                .font(.caption)
+                                .foregroundStyle(Theme.warning)
+                        } else if chat.removeWaits {
+                            Text("The Claude app is open with an account that lists it. Quit the app to remove it there.")
+                                .font(.caption)
+                                .foregroundStyle(Theme.warning)
+                        }
+                    }
+                }
+                .disabled(Self.isBlocked(chat))
+            }
+        } header: {
+            HStack {
+                Text("Where each one goes")
+                Spacer()
+                Menu("Set All To") {
+                    Button("Remove") { setAll(.decided(.remove)) }
+                    Button("Keep") { setAll(.decided(.keep)) }
+                    Button("Put Back") { setAll(.decided(.restore)) }
+                    Divider()
+                    Button("Decide Later") { setAll(.later) }
+                }
+                .fixedSize()
+                .disabled(chats.allSatisfy(Self.isBlocked))
+            }
+        } footer: {
+            Text("Chats stay on this Mac either way: only the lists in the Claude app change. A removed scheduled task stops running in every account of this profile.")
+        }
+    }
+
+    private var conflictsSection: some View {
+        Section {
+            ForEach(conflicts) { conflict in
+                LabeledContent {
+                    HStack(spacing: 8) {
+                        Picker("What happens to \(conflict.title)", selection: binding(for: conflict)) {
+                            Text("Decide later").tag(ConflictChoice.later)
+                            ForEach(conflict.versions, id: \.self) { version in
+                                if let account = version.accounts.first {
+                                    Text("Use the one from \(app.accounts.labels(for: version.accounts))")
+                                        .tag(ConflictChoice.decided(.use(account: account)))
+                                        .selectionDisabled(conflict.waits)
+                                }
+                            }
+                            Text(conflict.versions.count == 2 ? "Keep both as they are" : "Keep all as they are")
+                                .tag(ConflictChoice.decided(.keepApart))
+                        }
+                        .labelsHidden()
+                        .fixedSize()
+                        Button("Compare…") { comparing = conflict }
+                            .help("See the versions side by side and pick one")
+                            .accessibilityLabel("Compare the versions of \(conflict.title)")
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(conflict.title).lineLimit(1)
+                            SyncKindPill(kind: conflict.kind)
+                        }
+                        if let summary = summary(of: conflict) {
+                            Text(summary)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        if conflict.waits {
+                            Text("The Claude app is open. Quit it to choose.")
+                                .font(.caption)
+                                .foregroundStyle(Theme.warning)
+                        }
+                    }
+                }
+            }
+        } header: {
+            Text("Differs between accounts")
+        } footer: {
+            Text("Same name, different settings in each account. Pick the one every account should have, or keep both.")
+        }
+    }
+
+    /// Where it was deleted and where it is still listed; for an environment also what it holds.
+    private func detail(for chat: SyncPending.Chat) -> String {
+        let places = "Deleted in \(app.accounts.labels(for: chat.deletedIn)) · still listed in \(app.accounts.labels(for: chat.listedIn))"
+        guard let brief = chat.environment?.brief, !brief.isEmpty else { return places }
+        return "\(places) · \(brief)"
+    }
+
+    /// `Differs in folders and model · Work used it today, Personal 3 weeks ago`.
+    private func summary(of conflict: SyncPending.Conflict) -> String? {
+        var parts: [String] = []
+        if !conflict.differs.isEmpty { parts.append("Differs in \(conflict.differences)") }
+        if let usage = usage(of: conflict) { parts.append(usage) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// Who used which version last, the most recent first: `Work used it today, Personal 3
+    /// weeks ago`. Nothing when no version was ever used.
+    private func usage(of conflict: SyncPending.Conflict) -> String? {
+        guard conflict.versions.contains(where: { $0.environment.lastUsed != nil }) else { return nil }
+        return conflict.versions.enumerated().map { index, version in
+            let who = app.accounts.labels(for: version.accounts)
+            guard let used = version.environment.lastUsed else {
+                return index == 0 ? "\(who) never used it" : "\(who) never"
+            }
+            return index == 0 ? "\(who) used it \(Format.day(used))" : "\(who) \(Format.day(used))"
+        }
+        .joined(separator: ", ")
     }
 
     private static func explanation(_ name: String, _ text: String) -> some View {
@@ -231,9 +381,14 @@ struct SyncDecisionsSheet: View {
         Binding(get: { choice(for: chat) }, set: { choices[chat.id] = $0 })
     }
 
-    /// A chat whose removal has to wait keeps its own choice when everything is set to Remove.
+    private func binding(for conflict: SyncPending.Conflict) -> Binding<ConflictChoice> {
+        Binding(get: { choice(for: conflict) }, set: { conflictChoices[conflict.id] = $0 })
+    }
+
+    /// An environment that cannot be decided now is left alone, and a chat whose removal has to
+    /// wait keeps its own choice when everything is set to Remove.
     private func setAll(_ choice: Choice) {
-        for chat in chats where !(choice == .decided(.remove) && chat.removeWaits) {
+        for chat in chats where !Self.isBlocked(chat) && !(choice == .decided(.remove) && chat.removeWaits) {
             choices[chat.id] = choice
         }
     }
@@ -276,8 +431,8 @@ struct SyncProfileSheet: View {
         WriteSheet(
             title: adding ? "Add Accounts to \u{201C}\(name)\u{201D}" : (existingName == nil ? "New Sync Profile" : "Choose Accounts for \u{201C}\(name)\u{201D}"),
             summary: adding
-                ? "The accounts you pick start sharing their chats and scheduled tasks with the profile."
-                : "The accounts you pick share their chats and scheduled tasks. A profile with this name is replaced.",
+                ? "The accounts you pick start sharing their chats, scheduled tasks and saved environments with the profile."
+                : "The accounts you pick share their chats, scheduled tasks and saved environments. A profile with this name is replaced.",
             applyLabel: adding ? "Add" : "Save Profile",
             command: command,
             flow: flow

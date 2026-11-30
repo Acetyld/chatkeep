@@ -68,7 +68,8 @@ public enum PathChange: Sendable, Hashable {
     case replace(from: String, to: String, regex: Bool)
 }
 
-/// What happens to a chat that one account deleted while another still lists it.
+/// What happens to a chat, scheduled task or environment that one account deleted while another
+/// still lists it.
 public enum SyncDecision: String, Sendable, Hashable, CaseIterable {
     /// Remove it from the accounts that still list it.
     case remove
@@ -76,6 +77,14 @@ public enum SyncDecision: String, Sendable, Hashable, CaseIterable {
     case keep
     /// List it again in the account that deleted it.
     case restore
+}
+
+/// What happens to an environment that differs between the accounts of a profile.
+public enum ConflictDecision: Sendable, Hashable {
+    /// Every account gets the version this `account/organization` has.
+    case use(account: String)
+    /// Each account keeps its own version, and chatkeep stops asking.
+    case keepApart
 }
 
 /// Whether `combine` keeps the chats in the sources.
@@ -306,12 +315,21 @@ public enum CLI {
         WriteCommand(arguments: Arguments(words: ["claude", "sync"], positionals: profile.map { [$0] } ?? []))
     }
 
-    /// Carry out the decisions for chats that wait in `profile`, by chat id. The ids go in
-    /// `--option=id` form and in a fixed order, so the same decisions make the same command.
-    public static func decideSync(_ profile: String, decisions: [String: SyncDecision]) -> WriteCommand<Report> {
-        let options = SyncDecision.allCases.flatMap { decision in
+    /// Carry out the decisions that wait in `profile`: for deleted items by their key (the chat
+    /// id, `task:ID` or `env:NAME`), for environments that differ by their `env:` key. The keys go
+    /// in `--option=key` form and in a fixed order, so the same decisions make the same command.
+    public static func decideSync(
+        _ profile: String,
+        decisions: [String: SyncDecision],
+        conflicts: [String: ConflictDecision] = [:]
+    ) -> WriteCommand<Report> {
+        var options = SyncDecision.allCases.flatMap { decision in
             decisions.filter { $0.value == decision }.keys.sorted().map { "--\(decision.rawValue)=\($0)" }
         }
+        for (key, decision) in conflicts.sorted(by: { $0.key < $1.key }) {
+            if case .use(let account) = decision { options.append("--use=\(key)=\(account)") }
+        }
+        options += conflicts.filter { $0.value == .keepApart }.keys.sorted().map { "--keep-apart=\($0)" }
         return WriteCommand(arguments: Arguments(words: ["claude", "sync", "decide"], options: options, positionals: [profile]))
     }
 

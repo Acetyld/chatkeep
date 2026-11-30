@@ -181,20 +181,24 @@ struct DecodingTests {
         #expect(entry.source == .watch)
         #expect(entry.changed == ["lastActivityAt"])
         #expect(entry.times == 1)
-        #expect(entry.kind == "chat")
+        #expect(entry.kind == .chat)
         let task = try #require(log.entries.last)
         #expect(log.entries.count == 2)
-        #expect(task.kind == "task")
+        #expect(task.kind == .task)
         #expect(task.chat == "task:dagelijkse-mailronde")
         #expect(task.action == .add)
         #expect(task.changed.isEmpty)
 
+        // A tool from before environments: no conflicts, no environment summary.
         let pending = try #require(try Fixture.decode("claude-sync-pending", as: SyncPending.self).data)
         #expect(pending.count == 3)
+        #expect(pending.profiles.allSatisfy { $0.conflicts.isEmpty })
         let waiting = try #require(pending.profiles.first?.chats)
         #expect(waiting.map(\.isTask) == [false, false, true])
+        #expect(waiting.map(\.kind) == [.chat, nil, .task])
+        #expect(waiting.allSatisfy { !$0.isEnvironment && $0.environment == nil })
         #expect(waiting.last?.id == "task:dagelijkse-mailronde")
-        #expect(SyncPending.counted(waiting) == "3 chats and scheduled tasks")
+        #expect(SyncPending.counted(waiting) == "2 chats and 1 scheduled task")
         #expect(SyncPending.counted([waiting[2]]) == "1 scheduled task")
         #expect(SyncPending.counted(Array(waiting.prefix(2))) == "2 chats")
         #expect(SyncPending.deletedTitle(waiting) == "Deleted Chats and Tasks")
@@ -214,6 +218,96 @@ struct DecodingTests {
         #expect(status.installed)
         #expect(status.running == false)
         #expect(status.logPath == "/Users/me/.chatkeep/sync-log.jsonl")
+    }
+
+    @Test func syncPendingWithEnvironments() throws {
+        let pending = try #require(try Fixture.decode("claude-sync-pending-environments", as: SyncPending.self).data)
+        #expect(pending.profiles.map(\.name) == ["everything", "side-projects", "broken"])
+        #expect(pending.profiles.map(\.count) == [5, 1, 0])
+        #expect(pending.count == 6)
+
+        let everything = pending.profiles[0]
+        #expect(everything.chats.map(\.kind) == [.chat, .chat, .task, .environment])
+        #expect(everything.chats.map(\.isEnvironment) == [false, false, false, true])
+        #expect(everything.chats.allSatisfy { $0.isEnvironment == ($0.environment != nil) })
+        #expect(SyncPending.counted(everything.chats, conflicts: everything.conflicts) == "2 chats, 1 scheduled task and 2 environments")
+        #expect(SyncPending.deletedTitle(everything.chats, conflicts: everything.conflicts) == "Deleted Items")
+        #expect(SyncPending.counted(pending.profiles.flatMap(\.chats), conflicts: pending.profiles.flatMap(\.conflicts))
+            == "2 chats, 1 scheduled task and 3 environments")
+
+        let deleted = everything.chats[3]
+        #expect(deleted.id == "env:api + frontend")
+        #expect(deleted.removeWaits)
+        let summary = try #require(deleted.environment)
+        #expect(summary.name == "api + frontend")
+        #expect(summary.target == "local")
+        #expect(summary.cwd == "/Users/me/projects/resolved/api")
+        #expect(summary.folders == ["/Users/me/projects/resolved/frontend"])
+        #expect(summary.folderSettings.isEmpty)
+        #expect(summary.model == "claude-opus-5-5")
+        #expect(summary.effort == "high")
+        #expect(summary.worktree == true)
+        #expect(summary.fastMode == nil)
+        #expect(summary.lastUsed == date("2026-11-23T08:30:00Z"))
+        #expect(summary.brief == "Opus 5.5, high effort, 2 folders")
+
+        let conflict = try #require(everything.conflicts.first)
+        #expect(conflict.id == "env:infra review")
+        #expect(conflict.kind == .environment)
+        #expect(conflict.title == "Infra review")
+        #expect(conflict.agreedBefore == false)
+        #expect(conflict.waits == false)
+        #expect(conflict.differs == [.folders, .model, .folderSettings])
+        #expect(conflict.differences == "folders, model and folder settings")
+        #expect(conflict.versions.map(\.accounts) == [
+            ["9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d"],
+            ["1d2c3b4a-0000-4000-8000-000000000001/d68212da-94ca-4311-9743-1c72b0f9362b"],
+        ])
+        #expect(conflict.versions.map(\.environment.lastUsed) == [date("2026-11-30T09:12:00Z"), date("2026-11-09T16:40:00Z")])
+        #expect(conflict.versions.map(\.environment.model) == ["claude-opus-5-5", "claude-sonnet-5-5"])
+        // Folder paths are keys of the JSON object: the snake_case key conversion must leave
+        // their underscores and capitals alone.
+        let work = conflict.versions[0].environment
+        #expect(work.folderSettings.keys.sorted() == ["/Users/me/projects/My_Infra_Docs", "/Users/me/projects/infra"])
+        #expect(work.folderSettings["/Users/me/projects/My_Infra_Docs"] == EnvironmentSummary.FolderSetting(worktree: true, branch: "main"))
+        #expect(work.folderSettings["/Users/me/projects/infra"] == EnvironmentSummary.FolderSetting(worktree: nil, branch: nil))
+        #expect(work.fastMode == true)
+        #expect(work.folderCount == 2)
+        #expect(conflict.versions[1].environment.folderCount == 1)
+
+        // A profile where only an environment differs, while the app is open.
+        let sideProjects = pending.profiles[1]
+        #expect(sideProjects.chats.isEmpty)
+        let waiting = try #require(sideProjects.conflicts.first)
+        #expect(waiting.waits)
+        #expect(waiting.agreedBefore)
+        #expect(waiting.differs == [.name, .other, .unknown("sandbox_mode")])
+        #expect(waiting.differences == "name, other settings and sandbox mode")
+        #expect(waiting.versions.map(\.environment.name) == ["Sandbox", "sandbox"])
+        let empty = waiting.versions[0].environment
+        #expect(empty.target == nil && empty.cwd == nil && empty.model == nil && empty.effort == nil)
+        #expect(empty.worktree == nil && empty.fastMode == nil && empty.lastUsed == nil)
+        #expect(empty.folderCount == 0)
+        #expect(empty.brief == "")
+        #expect(SyncPending.counted(sideProjects.chats, conflicts: sideProjects.conflicts) == "1 environment")
+
+        #expect(pending.profiles[2].error != nil)
+        #expect(pending.profiles[2].conflicts.isEmpty)
+    }
+
+    @Test func syncLogWithEnvironments() throws {
+        let log = try #require(try Fixture.decode("claude-sync-log-environments", as: SyncLog.self).data)
+        #expect(log.entries.map(\.action) == [.note, .note, .add, .update, .keep, .note, .remove])
+        #expect(log.entries.map(\.kind) == [.environment, nil, .environment, .environment, .environment, .task, .chat])
+        // A note shows a kind only when it names one; every other entry has one.
+        #expect(log.entries.map(\.shownKind) == [.environment, nil, .environment, .environment, .environment, .task, .chat])
+
+        let renamed = log.entries[3]
+        #expect(renamed.chat == "env:api + frontend")
+        #expect(renamed.title == "API + frontend")
+        #expect(renamed.changed == ["name"])
+        #expect(log.entries[2].times == 2)
+        #expect(log.entries[0].title == "\u{201C}api + frontend\u{201D} differs between accounts. Open Sync Now to choose.")
     }
 
     @Test func version() throws {
