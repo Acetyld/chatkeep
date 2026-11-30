@@ -368,8 +368,51 @@ fn profiles(rt: &claude::Runtime) -> Result<Value> {
     }))
 }
 
-/// The chats that wait for a decision, per profile. A profile that cannot be read says why
-/// instead of hiding the others.
+/// An environment as the app shows it: where a session starts, and with what.
+fn environment(summary: &sync::Summary) -> Value {
+    let folder_settings: serde_json::Map<String, Value> = summary
+        .folder_settings
+        .iter()
+        .map(|(folder, setting)| {
+            (
+                folder.clone(),
+                json!({"worktree": setting.worktree, "branch": setting.branch}),
+            )
+        })
+        .collect();
+    json!({
+        "name": summary.name,
+        "target": summary.target,
+        "cwd": summary.cwd,
+        "folders": summary.folders,
+        "folder_settings": folder_settings,
+        "model": summary.model,
+        "effort": summary.effort,
+        "worktree": summary.worktree,
+        "fast_mode": summary.fast_mode,
+        "last_used": summary.last_used.and_then(shape::millis),
+    })
+}
+
+/// An environment whose accounts hold different versions.
+fn conflict(conflict: &sync::Conflict) -> Value {
+    json!({
+        "key": conflict.key,
+        "kind": sync::Kind::Environment.word(),
+        "title": conflict.title,
+        "agreed_before": conflict.agreed_before,
+        "waits": conflict.waits,
+        "differs": conflict.differs,
+        "versions": conflict.versions.iter().map(|version| json!({
+            "accounts": version.accounts,
+            "environment": environment(&version.summary),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// What waits for a decision, per profile: the chats, scheduled tasks and environments one
+/// account deleted, and the environments whose accounts hold different versions. A profile
+/// that cannot be read says why instead of hiding the others.
 fn pending(rt: &claude::Runtime, name: Option<&str>) -> Result<Value> {
     let config = sync::load(&rt.layout.chatkeep_home)?;
     let profiles: Vec<Value> = match sync::selected(&config, name) {
@@ -389,9 +432,16 @@ fn pending(rt: &claude::Runtime, name: Option<&str>) -> Result<Value> {
                 "deleted_in": chat.deleted_in,
                 "listed_in": chat.listed_in,
                 "remove_waits": chat.remove_waits,
+                "environment": chat.environment.as_ref().map(environment),
             })).collect::<Vec<_>>(),
+            "conflicts": plan.conflicts.iter().map(conflict).collect::<Vec<_>>(),
         }),
-        Err(err) => json!({"name": name, "error": format!("{err:#}"), "chats": []}),
+        Err(err) => json!({
+            "name": name,
+            "error": format!("{err:#}"),
+            "chats": [],
+            "conflicts": [],
+        }),
     })
     .collect();
     Ok(json!({"profiles": profiles}))

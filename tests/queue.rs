@@ -93,6 +93,7 @@ fn unguarded_sample(leaf: &[&str]) -> Option<Vec<String>> {
         ["claude", "sync", "log"] => &["claude", "sync", "log"],
         ["claude", "sync", "pending"] => &["claude", "sync", "pending"],
         ["claude", "sync", "decide"] => &["claude", "sync", "decide", "work", "--keep", "a"],
+        ["claude", "sync", "restore-environments"] => &["claude", "sync", "restore-environments"],
         ["claude", "sync", "auto", "on"] => &["claude", "sync", "auto", "on"],
         ["claude", "sync", "auto", "off"] => &["claude", "sync", "auto", "off"],
         ["claude", "sync", "auto", "status"] => &["claude", "sync", "auto", "status"],

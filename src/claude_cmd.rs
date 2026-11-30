@@ -115,6 +115,7 @@ pub fn perform(rt: &claude::Runtime, command: Command) -> Result<Outcome> {
                     Ok(text(sync_pending(rt, args.profile.as_deref())?))
                 }
                 Some(SyncAction::Decide(args)) => decide_sync(rt, args),
+                Some(SyncAction::RestoreEnvironments(_)) => restore_environments(rt),
             },
         },
         Command::Cursor(_) => bail!("chatkeep cursor commands only work on Cursor"),
@@ -669,6 +670,9 @@ fn sync_rows(steps: &[&sync::Step]) -> Vec<Vec<String>> {
                     (_, true) => step.chat.clone(),
                     (sync::Kind::Chat, false) => step.title.clone(),
                     (sync::Kind::Task, false) => format!("{} (scheduled task)", step.title),
+                    (sync::Kind::Environment, false) => {
+                        format!("{} (environment)", step.title)
+                    }
                 },
                 step.account.clone(),
             ]
@@ -676,9 +680,80 @@ fn sync_rows(steps: &[&sync::Step]) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// When an environment was last used, for a table.
+fn last_used(summary: &sync::Summary) -> String {
+    summary
+        .last_used
+        .and_then(ui::datetime)
+        .unwrap_or_else(|| "never".to_string())
+}
+
+/// The versions of the environments that differ, one row each.
+fn conflict_rows(conflicts: &[sync::Conflict]) -> Vec<Vec<String>> {
+    conflicts
+        .iter()
+        .flat_map(|conflict| {
+            conflict.versions.iter().map(|version| {
+                vec![
+                    if version.summary.name.is_empty() {
+                        conflict.title.clone()
+                    } else {
+                        version.summary.name.clone()
+                    },
+                    conflict.key.clone(),
+                    version.accounts.join(", "),
+                    last_used(&version.summary),
+                    conflict.differs.join(", "),
+                ]
+            })
+        })
+        .collect()
+}
+
+const CONFLICT_HEADERS: [&str; 5] = ["environment", "id", "account", "last used", "differs in"];
+
+/// Ask a person at a terminal what to do with each environment whose accounts hold
+/// different versions: use one of them, keep them apart, or decide later.
+fn ask_about_conflicts(
+    name: &str,
+    conflicts: &[sync::Conflict],
+) -> Result<Vec<(String, sync::Resolution)>> {
+    let mut resolutions = Vec::new();
+    for conflict in conflicts {
+        print!(
+            "{}",
+            validation(
+                Theme::stdout(),
+                &format!("Environment {} differs in {name}", conflict.title),
+                &CONFLICT_HEADERS,
+                &conflict_rows(std::slice::from_ref(conflict)),
+                &[]
+            )
+        );
+        let mut items: Vec<String> = (1..=conflict.versions.len())
+            .map(|number| format!("Use version {number} for every account"))
+            .collect();
+        items.push("Keep the versions apart".to_string());
+        items.push("Decide later".to_string());
+        let items: Vec<&str> = items.iter().map(String::as_str).collect();
+        let answer = ui::select("What should happen to it?", &items, true)?;
+        let resolution = match conflict.versions.get(answer) {
+            Some(version) => match version.accounts.first() {
+                Some(account) => sync::Resolution::Use(account.clone()),
+                None => continue,
+            },
+            None if answer == conflict.versions.len() => sync::Resolution::KeepApart,
+            None => continue,
+        };
+        resolutions.push((conflict.key.clone(), resolution));
+    }
+    Ok(resolutions)
+}
+
 /// `claude sync`: bring the accounts of each profile in step. Additions and updates need one
 /// yes (or `-y`); removing a chat another account deleted is always asked on its own, and
-/// only of a person at a terminal.
+/// only of a person at a terminal. So is what to do with an environment whose accounts hold
+/// different versions.
 fn run_sync(rt: &claude::Runtime, name: Option<&str>) -> Result<Outcome> {
     let config = sync::load(&rt.layout.chatkeep_home)?;
     let mut report = Report::default();
@@ -700,7 +775,7 @@ fn run_sync(rt: &claude::Runtime, name: Option<&str>) -> Result<Outcome> {
         if !ready.is_empty()
             && !rt.dry_run
             && !ui::confirm(
-                "Sync these chats and scheduled tasks?",
+                "Sync these chats, scheduled tasks and environments?",
                 rt.yes,
                 rt.interactive,
             )?
@@ -722,21 +797,37 @@ fn run_sync(rt: &claude::Runtime, name: Option<&str>) -> Result<Outcome> {
             );
             remove = ui::confirm("Remove these from these accounts too?", false, true)?;
         }
-        let done = sync::execute(rt, &plan, remove, "manual")?;
+        let mut done = sync::execute(rt, &plan, remove, "manual")?;
+        if !plan.conflicts.is_empty() && rt.interactive && !rt.dry_run {
+            let resolutions = ask_about_conflicts(&name, &plan.conflicts)?;
+            if !resolutions.is_empty() {
+                let decided = sync::decide_with(rt, &name, &[], &resolutions)?;
+                // The sync said how many environments differ; what is left is the ones that
+                // were put off.
+                let said = sync::differ_warning(&name, plan.conflicts.len());
+                let left = sync::differ_warning(&name, plan.conflicts.len() - resolutions.len());
+                done.warnings.retain(|line| Some(line) != said.as_ref());
+                done.warnings.extend(left);
+                done.applied.extend(decided.applied);
+                done.warnings.extend(decided.warnings);
+            }
+        }
         report.applied.extend(done.applied);
         report.warnings.extend(done.warnings);
     }
     Ok(finished(rt, "Sync (Claude Code)", report))
 }
 
-/// `claude sync pending`: the chats one account deleted and another still lists.
+/// `claude sync pending`: the chats, scheduled tasks and environments one account deleted
+/// and another still lists, and the environments whose accounts hold different versions.
 fn sync_pending(rt: &claude::Runtime, name: Option<&str>) -> Result<String> {
     let theme = Theme::stdout();
     let config = sync::load(&rt.layout.chatkeep_home)?;
     let mut out = String::new();
     for (name, profile) in sync::selected(&config, name)? {
-        let pending = sync::plan(rt, &name, &profile)?.pending();
-        if pending.is_empty() {
+        let plan = sync::plan(rt, &name, &profile)?;
+        let pending = plan.pending();
+        if pending.is_empty() && plan.conflicts.is_empty() {
             out.push_str(&ui::info_line(
                 theme,
                 &format!("{name}: nothing waits for a decision."),
@@ -744,40 +835,71 @@ fn sync_pending(rt: &claude::Runtime, name: Option<&str>) -> Result<String> {
             out.push('\n');
             continue;
         }
-        let rows: Vec<Vec<String>> = pending
-            .iter()
-            .map(|chat| {
-                vec![
-                    match (chat.kind, chat.title.is_empty()) {
-                        (_, true) => "Untitled".to_string(),
-                        (sync::Kind::Chat, false) => chat.title.clone(),
-                        (sync::Kind::Task, false) => format!("{} (scheduled task)", chat.title),
-                    },
-                    chat.chat.clone(),
-                    chat.deleted_in.join(", "),
-                    chat.listed_in.join(", "),
-                ]
-            })
-            .collect();
-        out.push_str(&validation(
-            theme,
-            &format!("Waiting for a decision in {name}"),
-            &[ITEM, "id", "deleted in", "still listed in"],
-            &rows,
-            &[],
-        ));
-        out.push_str(&ui::hint_line(
-            theme,
-            &format!(
-                "Decide with: chatkeep claude sync decide {name} --remove ID --keep ID --restore ID"
-            ),
-        ));
-        out.push('\n');
+        if !pending.is_empty() {
+            let rows: Vec<Vec<String>> = pending
+                .iter()
+                .map(|chat| {
+                    vec![
+                        match (chat.kind, chat.title.is_empty()) {
+                            (_, true) => "Untitled".to_string(),
+                            (sync::Kind::Chat, false) => chat.title.clone(),
+                            (sync::Kind::Task, false) => {
+                                format!("{} (scheduled task)", chat.title)
+                            }
+                            (sync::Kind::Environment, false) => {
+                                format!("{} (environment)", chat.title)
+                            }
+                        },
+                        chat.chat.clone(),
+                        chat.deleted_in.join(", "),
+                        chat.listed_in.join(", "),
+                    ]
+                })
+                .collect();
+            out.push_str(&validation(
+                theme,
+                &format!("Waiting for a decision in {name}"),
+                &[ITEM, "id", "deleted in", "still listed in"],
+                &rows,
+                &[],
+            ));
+            out.push_str(&ui::hint_line(
+                theme,
+                &format!(
+                    "Decide with: chatkeep claude sync decide {name} --remove ID --keep ID --restore ID"
+                ),
+            ));
+            out.push('\n');
+        }
+        if !plan.conflicts.is_empty() {
+            out.push_str(&validation(
+                theme,
+                &format!("Environments that differ between the accounts of {name}"),
+                &CONFLICT_HEADERS,
+                &conflict_rows(&plan.conflicts),
+                &[],
+            ));
+            out.push_str(&ui::hint_line(
+                theme,
+                &format!(
+                    "Choose with: chatkeep claude sync decide {name} --use ID=ACCOUNT (that version for every account) or --keep-apart ID"
+                ),
+            ));
+            out.push('\n');
+            if plan.conflicts.iter().any(|conflict| conflict.waits) {
+                out.push_str(&ui::hint_line(
+                    theme,
+                    "A chosen version is written once the Claude app is quit.",
+                ));
+                out.push('\n');
+            }
+        }
     }
     Ok(out)
 }
 
-/// `claude sync decide NAME`: remove, keep or put back chats that wait for a decision.
+/// `claude sync decide NAME`: remove, keep or put back what waits for a decision, and pick a
+/// version of an environment or keep its versions apart.
 fn decide_sync(rt: &claude::Runtime, args: cli::SyncDecideArgs) -> Result<Outcome> {
     let mut choices: Vec<(String, sync::Choice)> = Vec::new();
     for (chats, choice) in [
@@ -787,11 +909,30 @@ fn decide_sync(rt: &claude::Runtime, args: cli::SyncDecideArgs) -> Result<Outcom
     ] {
         choices.extend(chats.iter().map(|chat| (chat.clone(), choice)));
     }
-    if choices.is_empty() {
+    let mut resolutions: Vec<(String, sync::Resolution)> = Vec::new();
+    for pick in &args.use_version {
+        // The account never holds a `=`; the name of an environment may.
+        let Some((key, account)) = pick.rsplit_once('=') else {
+            return Err(ui::hinted(
+                format!("--use {pick} names no account"),
+                format!(
+                    "Write it as --use KEY=ACCOUNT, e.g. --use env:api=ACCOUNT. chatkeep claude sync pending {} shows both.",
+                    args.name
+                ),
+            ));
+        };
+        resolutions.push((key.to_string(), sync::Resolution::Use(account.to_string())));
+    }
+    resolutions.extend(
+        args.keep_apart
+            .iter()
+            .map(|key| (key.clone(), sync::Resolution::KeepApart)),
+    );
+    if choices.is_empty() && resolutions.is_empty() {
         return Err(ui::hinted(
             "no decision given",
             format!(
-                "Name the chats and scheduled tasks: chatkeep claude sync decide {name} --remove ID --keep ID --restore ID. chatkeep claude sync pending {name} shows them.",
+                "Name the chats, scheduled tasks and environments: chatkeep claude sync decide {name} --remove ID --keep ID --restore ID, or for an environment that differs --use ID=ACCOUNT or --keep-apart ID. chatkeep claude sync pending {name} shows them.",
                 name = args.name
             ),
         ));
@@ -799,7 +940,7 @@ fn decide_sync(rt: &claude::Runtime, args: cli::SyncDecideArgs) -> Result<Outcom
     if !rt.dry_run && !rt.yes {
         let mut preview = rt.clone();
         preview.dry_run = true;
-        let planned = sync::decide(&preview, &args.name, &choices)?;
+        let planned = sync::decide_with(&preview, &args.name, &choices, &resolutions)?;
         if !rt.quiet {
             for line in planned.applied.iter().chain(&planned.warnings) {
                 println!("{}", ui::info_line(Theme::stdout(), line));
@@ -809,8 +950,32 @@ fn decide_sync(rt: &claude::Runtime, args: cli::SyncDecideArgs) -> Result<Outcom
             bail!("aborted");
         }
     }
-    let report = sync::decide(rt, &args.name, &choices)?;
+    let report = sync::decide_with(rt, &args.name, &choices, &resolutions)?;
     Ok(finished(rt, "Sync decisions (Claude Code)", report))
+}
+
+/// `claude sync restore-environments`: put the newest backup of the desktop app's
+/// environments back.
+fn restore_environments(rt: &claude::Runtime) -> Result<Outcome> {
+    if !rt.dry_run && !rt.yes {
+        let mut preview = rt.clone();
+        preview.dry_run = true;
+        let planned = sync::restore_environments(&preview)?;
+        if !rt.quiet {
+            for line in &planned.applied {
+                println!("{}", ui::info_line(Theme::stdout(), line));
+            }
+        }
+        if !ui::confirm(
+            "Put this backup back? What the Claude app holds now is replaced.",
+            rt.yes,
+            rt.interactive,
+        )? {
+            bail!("aborted");
+        }
+    }
+    let report = sync::restore_environments(rt)?;
+    Ok(finished(rt, "Restore environments (Claude Code)", report))
 }
 
 fn sync_profiles(rt: &claude::Runtime) -> Result<String> {
@@ -1177,10 +1342,14 @@ fn sync_log(rt: &claude::Runtime, last: usize) -> Result<String> {
             "remove" => Some(comfy_table::Color::Red),
             _ => None,
         };
-        let chat = match (entry.title.is_empty(), entry.kind == "task") {
+        let chat = match (entry.title.is_empty(), entry.kind.as_str()) {
             (true, _) => entry.chat.clone(),
-            (false, false) => entry.title.clone(),
-            (false, true) => format!("{} (scheduled task)", entry.title),
+            (false, "task") => format!("{} (scheduled task)", entry.title),
+            // A note about environments is a sentence that says so itself.
+            (false, "environment") if entry.action != "note" => {
+                format!("{} (environment)", entry.title)
+            }
+            (false, _) => entry.title.clone(),
         };
         sheet.row(vec![
             theme.cell(when, None, &[comfy_table::Attribute::Dim]),
@@ -1203,17 +1372,19 @@ fn sync_log(rt: &claude::Runtime, last: usize) -> Result<String> {
 }
 
 /// What `claude sync auto on` says about what the background sync does.
-pub const AUTO_ON_HINT: &str = "It adds and updates on its own. Chats and scheduled tasks deleted in one account wait for your decision: chatkeep claude sync pending shows them.";
+pub const AUTO_ON_HINT: &str = "It adds and updates on its own. Chats, scheduled tasks and environments deleted in one account, and environments that differ between accounts, wait for your decision: chatkeep claude sync pending shows them.";
 
-/// The header of the column that names a chat or a scheduled task.
-const ITEM: &str = "chat or task";
+/// The header of the column that names a chat, a scheduled task or an environment.
+const ITEM: &str = "chat, task or environment";
 
 /// What the watcher notes when it starts.
-pub const WATCH_START: &str = "watching the chat and task lists of every sync profile";
+pub const WATCH_START: &str =
+    "watching the chat and task lists and the environments of every sync profile";
 
-/// `claude sync watch`: look at the chat and task lists every few seconds, and sync when one
-/// changed or the desktop app switched accounts.
-/// It never asks and never removes; it runs until it is stopped.
+/// `claude sync watch`: look at the chat and task lists and the environments every few
+/// seconds, and sync when one changed or the desktop app switched accounts.
+/// It never asks, never removes, and never picks a version of an environment; it runs until
+/// it is stopped.
 fn watch_sync(rt: &claude::Runtime, name: Option<&str>, interval: u64) -> Result<Outcome> {
     let config = sync::load(&rt.layout.chatkeep_home)?;
     if let Some(name) = name {

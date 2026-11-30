@@ -375,6 +375,9 @@ pub fn label(command: &Command) -> String {
                 Some(SyncAction::Log(_)) => &["claude", "sync", "log"],
                 Some(SyncAction::Pending(_)) => &["claude", "sync", "pending"],
                 Some(SyncAction::Decide(_)) => &["claude", "sync", "decide"],
+                Some(SyncAction::RestoreEnvironments(_)) => {
+                    &["claude", "sync", "restore-environments"]
+                }
                 Some(SyncAction::Auto(args)) => match args.action {
                     SyncAutoAction::On => &["claude", "sync", "auto", "on"],
                     SyncAutoAction::Off => &["claude", "sync", "auto", "off"],
@@ -432,6 +435,7 @@ fn confirmed_write(command: &Command) -> bool {
                         | SyncAction::Add(_)
                         | SyncAction::Rm(_)
                         | SyncAction::Decide(_)
+                        | SyncAction::RestoreEnvironments(_)
                 )
             ),
         },
@@ -547,8 +551,15 @@ fn missing(command: &Command) -> Option<&'static str> {
             ClaudeCommand::Sync(cli::SyncArgs {
                 action: Some(SyncAction::Decide(args)),
                 ..
-            }) if args.remove.is_empty() && args.keep.is_empty() && args.restore.is_empty() => {
-                Some("a decision: --remove, --keep or --restore with a chat id or task:ID")
+            }) if args.remove.is_empty()
+                && args.keep.is_empty()
+                && args.restore.is_empty()
+                && args.use_version.is_empty()
+                && args.keep_apart.is_empty() =>
+            {
+                Some(
+                    "a decision: --remove, --keep or --restore with a chat id, task:ID or env:NAME, or --use KEY=ACCOUNT or --keep-apart KEY for an environment",
+                )
             }
             _ => None,
         },

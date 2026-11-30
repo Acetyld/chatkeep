@@ -672,6 +672,12 @@ fn claude_sync_pending_and_decide_answer_in_json() {
     assert_eq!(chat["listed_in"][0], format!("{ACCOUNT_B}/org-b"));
     assert_eq!(chat["remove_waits"], false);
     assert!(chat["title"].is_string());
+    // What only an environment has is there for every row, empty.
+    assert!(chat["environment"].is_null());
+    assert_eq!(
+        body["results"][0]["data"]["profiles"][0]["conflicts"],
+        json!([])
+    );
 
     // A decision needs a chat, and -y or -n like every other write.
     failed(
@@ -733,6 +739,197 @@ fn claude_sync_pending_and_decide_answer_in_json() {
             .unwrap()
             .len(),
         0
+    );
+}
+
+/// The desktop app's page storage is only written on Unix.
+#[cfg(unix)]
+#[test]
+fn claude_sync_pending_decide_and_log_cover_environments() {
+    use common::page_store as page;
+
+    let home = claude_home::Home::new();
+    two_accounts(&home);
+    let (member_a, member_b) = (format!("{ACCOUNT_A}/org-a"), format!("{ACCOUNT_B}/org-b"));
+    let rich = json!({"id": "a1", "name": "Api", "createdAt": 1000,
+        "lastUsedAt": 1_700_000_000_000u64,
+        "target": {"kind": "local", "cwd": "/work/a", "additionalFolders": ["/work/lib"],
+            "folderSettings": {"/work/lib": {"worktree": true, "branch": "main"}}},
+        "settings": {"modelId": "opus", "effort": "high", "worktree": true, "fastMode": false}});
+    page::create(
+        &home,
+        &[
+            (
+                ACCOUNT_A,
+                vec![rich, page::local("a2", "Site", "/work/site", 5000)],
+            ),
+            (
+                ACCOUNT_B,
+                vec![
+                    page::local("b1", "Api", "/work/b", 2000),
+                    page::local("b2", "Site", "/work/site", 7000),
+                ],
+            ),
+        ],
+    );
+    let tools = Tools::new(None, Some(home.rt.clone()));
+    ok(&tools, &["claude", "sync", "--json", "-y"]);
+    page::delete(&home, ACCOUNT_A, "Site");
+
+    let body = ok(&tools, &["claude", "sync", "pending", "work", "--json"]);
+    let profile = &body["results"][0]["data"]["profiles"][0];
+    assert_eq!(
+        profile["conflicts"],
+        json!([{
+            "key": "env:api",
+            "kind": "environment",
+            "title": "Api",
+            "agreed_before": false,
+            "waits": false,
+            "differs": ["cwd", "folders", "folder_settings", "model", "effort", "worktree", "fast_mode"],
+            "versions": [
+                {
+                    "accounts": [member_a],
+                    "environment": {
+                        "name": "Api",
+                        "target": "local",
+                        "cwd": "/work/a",
+                        "folders": ["/work/lib"],
+                        "folder_settings": {"/work/lib": {"worktree": true, "branch": "main"}},
+                        "model": "opus",
+                        "effort": "high",
+                        "worktree": true,
+                        "fast_mode": false,
+                        "last_used": "2023-11-14T22:13:20Z"
+                    }
+                },
+                {
+                    "accounts": [member_b],
+                    "environment": {
+                        "name": "Api",
+                        "target": "local",
+                        "cwd": "/work/b",
+                        "folders": [],
+                        "folder_settings": {},
+                        "model": null,
+                        "effort": null,
+                        "worktree": null,
+                        "fast_mode": null,
+                        "last_used": "1970-01-01T00:00:02Z"
+                    }
+                }
+            ]
+        }])
+    );
+    assert_eq!(
+        profile["chats"],
+        json!([{
+            "kind": "environment",
+            "chat": "env:site",
+            "title": "Site",
+            "deleted_in": [member_a],
+            "listed_in": [member_b],
+            "remove_waits": false,
+            "environment": {
+                "name": "Site",
+                "target": "local",
+                "cwd": "/work/site",
+                "folders": [],
+                "folder_settings": {},
+                "model": null,
+                "effort": null,
+                "worktree": null,
+                "fast_mode": null,
+                "last_used": "1970-01-01T00:00:07Z"
+            }
+        }])
+    );
+
+    // The watcher only notes what waits; its note names the environment.
+    let mut last = String::new();
+    chatkeep::claude::sync::watch_round(&home.rt, None, &mut last).unwrap();
+
+    // A choice is a write like any other: it needs -y or -n.
+    let choice = format!("env:api={member_b}");
+    let decide = ["claude", "sync", "decide", "work", "--use", choice.as_str()];
+    failed(&tools, &[&decide[..], &["--json"]].concat());
+    let body = ok(&tools, &[&decide[..], &["--json", "-n"]].concat());
+    assert_eq!(body["dry_run"], true);
+    assert_eq!(page::names(&home, ACCOUNT_A), ["Api"]);
+    let body = ok(
+        &tools,
+        &[&decide[..], &["--keep", "env:site", "--json", "-y"]].concat(),
+    );
+    assert_eq!(body["command"], "claude sync decide");
+    assert_eq!(
+        body["results"][0]["data"]["applied"],
+        json!([
+            format!("update 1 environment (work) -> {ACCOUNT_A}"),
+            format!("keep 1 environment (work) in {ACCOUNT_B}")
+        ])
+    );
+    let body = ok(&tools, &["claude", "sync", "pending", "--json"]);
+    let profile = &body["results"][0]["data"]["profiles"][0];
+    assert_eq!(profile["conflicts"], json!([]));
+    assert_eq!(profile["chats"], json!([]));
+
+    let body = ok(&tools, &["claude", "sync", "log", "--last", "20", "--json"]);
+    let entries: Vec<&Value> = body["results"][0]["data"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["kind"] == "environment")
+        .collect();
+    let said: Vec<(&str, &str, &Value)> = entries
+        .iter()
+        .map(|entry| {
+            (
+                entry["action"].as_str().unwrap(),
+                entry["chat"].as_str().unwrap_or_default(),
+                &entry["account"],
+            )
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("note", "env:api", &Value::Null),
+            ("note", "env:site", &Value::Null),
+            ("update", "env:api", &json!(member_a)),
+            ("keep", "env:site", &json!(member_b)),
+        ]
+    );
+    assert_eq!(entries[0]["source"], "watch");
+    assert!(
+        entries[0]["title"]
+            .as_str()
+            .unwrap()
+            .starts_with("environment Api differs between the accounts"),
+        "{}",
+        entries[0]
+    );
+    assert_eq!(entries[2]["changed"], json!(["target", "settings"]));
+    assert_eq!(entries[2]["title"], "Api");
+
+    // The backup of that write can be put back, as a write that needs -y or -n too.
+    let restore = ["claude", "sync", "restore-environments", "--json"];
+    failed(&tools, &restore);
+    let body = ok(&tools, &[&restore[..], &["-n"]].concat());
+    assert_eq!(body["command"], "claude sync restore-environments");
+    assert_eq!(body["dry_run"], true);
+    assert_eq!(
+        page::preset(&home, ACCOUNT_A, "Api").unwrap()["target"]["cwd"],
+        "/work/b"
+    );
+    let body = ok(&tools, &[&restore[..], &["-y"]].concat());
+    let applied = body["results"][0]["data"]["applied"][0].as_str().unwrap();
+    assert!(
+        applied.starts_with("put the Claude app's environments back from the backup in"),
+        "{applied}"
+    );
+    assert_eq!(
+        page::preset(&home, ACCOUNT_A, "Api").unwrap()["target"]["cwd"],
+        "/work/a"
     );
 }
 

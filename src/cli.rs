@@ -128,7 +128,8 @@ pub enum ClaudeCommand {
     Accounts(AccountsArgs),
     /// Inspect or clear the index of what every transcript says.
     Cache(ClaudeCacheArgs),
-    /// Keep the chats and scheduled tasks of several desktop app accounts the same.
+    /// Keep the chats, scheduled tasks and environments of several desktop app accounts the
+    /// same.
     Sync(SyncArgs),
 }
 
@@ -149,27 +150,33 @@ pub enum SyncAction {
     /// Show the sync profiles and their accounts. Alias: ls.
     #[command(alias = "ls")]
     Profiles,
-    /// Create or replace a sync profile: the accounts that share their chats and scheduled
-    /// tasks. Without accounts, pick them from a list.
+    /// Create or replace a sync profile: the accounts that share their chats, scheduled
+    /// tasks and environments. Without accounts, pick them from a list.
     Set(SyncSetArgs),
     /// Add accounts to a sync profile. Without accounts, pick them from a list.
     Add(SyncSetArgs),
-    /// Remove accounts from a sync profile, or the whole profile when none are named. The chat
-    /// and task lists stay as they are.
+    /// Remove accounts from a sync profile, or the whole profile when none are named. The
+    /// chats, scheduled tasks and environments of the accounts stay as they are.
     Rm(SyncRmArgs),
-    /// Keep syncing: act whenever a chat or task list changes, or the desktop app switches
-    /// accounts, until stopped.
+    /// Keep syncing: act whenever a chat or task list or the environments change, or the
+    /// desktop app switches accounts, until stopped.
     Watch(SyncWatchArgs),
     /// Run the watcher in the background from login on.
     Auto(SyncAutoArgs),
     /// Show what the syncs changed, newest last.
     Log(SyncLogArgs),
-    /// Show the chats and scheduled tasks that were deleted in one account and are still
-    /// listed in another.
+    /// Show the chats, scheduled tasks and environments that were deleted in one account and
+    /// are still listed in another, and the environments whose accounts hold different
+    /// versions.
     Pending(SyncPendingArgs),
-    /// Decide what happens to those chats and scheduled tasks: remove them from the other
-    /// accounts, keep them there, or put them back.
+    /// Decide what happens to those chats, scheduled tasks and environments: remove them from
+    /// the other accounts, keep them there, or put them back. For an environment whose
+    /// accounts hold different versions: pick the version every account gets, or keep the
+    /// versions apart.
     Decide(SyncDecideArgs),
+    /// Put the newest backup of the desktop app's environments back, as they were before the
+    /// last sync that changed them. The desktop app must be quit.
+    RestoreEnvironments(WriteFlags),
 }
 
 #[derive(Args, Debug, Clone)]
@@ -186,17 +193,26 @@ pub struct SyncDecideArgs {
     /// The profile they wait in.
     #[arg(value_hint = ValueHint::Other)]
     pub name: String,
-    /// Remove this chat or scheduled task from the accounts that still list it. A chat id,
-    /// task:ID for a scheduled task, or the start of one; chatkeep claude sync pending shows
-    /// them.
+    /// Remove this chat, scheduled task or environment from the accounts that still list it.
+    /// A chat id, task:ID for a scheduled task, env:NAME for an environment, or the start of
+    /// one; chatkeep claude sync pending shows them.
     #[arg(long, value_name = "ID", value_hint = ValueHint::Other)]
     pub remove: Vec<String>,
-    /// Keep this chat or scheduled task where it is still listed, and stop asking about it.
+    /// Keep this chat, scheduled task or environment where it is still listed, and stop
+    /// asking about it.
     #[arg(long, value_name = "ID", value_hint = ValueHint::Other)]
     pub keep: Vec<String>,
-    /// List this chat or scheduled task again in the account that deleted it.
+    /// List this chat, scheduled task or environment again in the account that deleted it.
     #[arg(long, value_name = "ID", value_hint = ValueHint::Other)]
     pub restore: Vec<String>,
+    /// Give every account the version of environment KEY (env:NAME or the start of it) that
+    /// ACCOUNT holds: an account/organization, an account id, or the start of one.
+    #[arg(long = "use", value_name = "KEY=ACCOUNT", value_hint = ValueHint::Other)]
+    pub use_version: Vec<String>,
+    /// Let every account keep its own version of environment KEY, and stop asking until one
+    /// of them changes.
+    #[arg(long, value_name = "KEY", value_hint = ValueHint::Other)]
+    pub keep_apart: Vec<String>,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -236,7 +252,7 @@ pub struct SyncWatchArgs {
     /// The sync profile to watch. Without it, every profile.
     #[arg(value_hint = ValueHint::Other)]
     pub profile: Option<String>,
-    /// Seconds between two looks at the chat and task lists.
+    /// Seconds between two looks at the chat and task lists and the environments.
     #[arg(long, default_value_t = 5, value_name = "SECONDS", value_hint = ValueHint::Other)]
     pub interval: u64,
 }
@@ -2313,6 +2329,9 @@ pub fn common_of(command: &Command) -> CommonArgs {
                 }
                 Some(SyncAction::Rm(args)) => flags_only(args.flags.dry_run, args.flags.yes),
                 Some(SyncAction::Decide(args)) => flags_only(args.flags.dry_run, args.flags.yes),
+                Some(SyncAction::RestoreEnvironments(flags)) => {
+                    flags_only(flags.dry_run, flags.yes)
+                }
                 Some(_) => flags_only(false, false),
             },
         },
@@ -2639,7 +2658,18 @@ pub fn command_args(command: &Command) -> Vec<String> {
                             .iter()
                             .flat_map(|chat| ["--restore".to_string(), chat.clone()]),
                     )
+                    .chain(
+                        args.use_version
+                            .iter()
+                            .flat_map(|pick| ["--use".to_string(), pick.clone()]),
+                    )
+                    .chain(
+                        args.keep_apart
+                            .iter()
+                            .flat_map(|key| ["--keep-apart".to_string(), key.clone()]),
+                    )
                     .collect(),
+                Some(SyncAction::RestoreEnvironments(_)) => vec!["restore-environments".into()],
                 Some(SyncAction::Auto(args)) => vec![
                     "auto".into(),
                     match args.action {

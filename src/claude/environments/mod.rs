@@ -10,6 +10,8 @@
 //!   unless the app is closed and the store is in the form chatkeep knows, backs everything
 //!   up first, reads back what it wrote, and puts the backup back when that fails.
 //! - [`restore_latest`] puts the newest backup back.
+//! - [`busy`] says what keeps a write from starting right now, and [`stamp`] names the state
+//!   of the store's files, so a caller can tell cheaply whether a new [`read`] is due.
 //!
 //! Which presets an account should hold is decided by the caller.
 
@@ -29,7 +31,7 @@ use super::{Layout, Runtime, live};
 use crate::engine::fsops;
 use codec::{Meta, Rows};
 
-pub use rules::{place_key, preset_problem};
+pub use rules::{name_key, place_key, preset_problem};
 
 /// The script key of an account's presets is this plus the account's uuid. Keys with a
 /// second part after the uuid belong to one organisation and are never written.
@@ -83,6 +85,10 @@ pub struct Store {
     pub known_form: bool,
     /// By account uuid. An account that is not here has no key in the store.
     pub accounts: BTreeMap<String, Account>,
+    /// By account uuid, the names (as [`name_key`] gives them) of the environments the page
+    /// keeps per organisation. A name is unique within the account, so [`write`] refuses a
+    /// preset that takes one of them.
+    pub taken_names: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Store {
@@ -142,6 +148,25 @@ pub struct State {
     pub raw: Map<String, Value>,
 }
 
+impl State {
+    /// The presets and the place defaults as [`write`] would store them when nothing
+    /// changes: most recently used first, and each preset carrying the model, effort, chip
+    /// level and fast mode of its place. Two accounts hold the same environment when these
+    /// forms agree, whatever the page last wrote into the preset itself.
+    pub fn as_stored(&self) -> (Vec<Value>, Map<String, Value>) {
+        let mut merged = rules::merged_state(&self.raw, &self.presets, &BTreeMap::new());
+        let presets = match merged.shift_remove("presets") {
+            Some(Value::Array(presets)) => presets,
+            _ => Vec::new(),
+        };
+        let defaults = match merged.shift_remove("placeDefaults") {
+            Some(Value::Object(defaults)) => defaults,
+            _ => Map::new(),
+        };
+        (presets, defaults)
+    }
+}
+
 /// Read every account's saved environments. Safe at any time: the database folder is copied
 /// to a temp folder and the copy is read, so a running app is not disturbed.
 pub fn read(rt: &Runtime) -> Result<StoreRead> {
@@ -156,7 +181,40 @@ pub fn read(rt: &Runtime) -> Result<StoreRead> {
             .into_iter()
             .map(|(uuid, row)| (uuid, row.account))
             .collect(),
+        taken_names: contents.organisation_names,
     }))
+}
+
+/// The state of the files [`read`] depends on: every file of the database folder with its
+/// size and the time it changed. Empty without a store. Two equal stamps mean a new
+/// [`read`] finds what the last one found, so a caller that polls can skip the copy.
+pub fn stamp(layout: &Layout) -> String {
+    let Some(paths) = Paths::of(layout) else {
+        return String::new();
+    };
+    let mut files: Vec<String> = fs::read_dir(&paths.store)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter_map(|entry| {
+                    let meta = entry.metadata().ok()?;
+                    let changed = meta
+                        .modified()
+                        .ok()?
+                        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+                        .ok()?
+                        .as_nanos();
+                    Some(format!(
+                        "{}:{}:{changed}",
+                        entry.file_name().to_string_lossy(),
+                        meta.len()
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort();
+    files.join(",")
 }
 
 /// One account's row.
@@ -397,6 +455,18 @@ pub enum Refusal {
     NoBackup,
 }
 
+impl Refusal {
+    /// Whether the reason goes away without any change to the store: the app is quit, or
+    /// whoever holds the store lets go. A write refused for such a reason can wait and be
+    /// tried again; any other refusal stays until something is repaired.
+    pub fn passes(&self) -> bool {
+        matches!(
+            self,
+            Refusal::AppRunning(_) | Refusal::StoreLocked(_) | Refusal::ProcessesUnknown(_)
+        )
+    }
+}
+
 fn pids(pids: &[u32]) -> String {
     pids.iter()
         .map(u32::to_string)
@@ -635,6 +705,16 @@ pub fn restore_latest(rt: &Runtime) -> Result<PathBuf, Error> {
         reason: format!("{err:#}"),
     })?;
     Ok(backup)
+}
+
+/// What keeps [`write`] from starting right now, before it looks at any account: no store,
+/// a platform chatkeep cannot write on, a running app, or a store someone holds. Nothing
+/// when a write may start. The store itself is not opened.
+pub fn busy(rt: &Runtime) -> Option<Refusal> {
+    let Some(paths) = Paths::of(&rt.layout) else {
+        return Some(Refusal::NoStore);
+    };
+    refuse_while_in_use(rt, &paths).err()
 }
 
 /// The store may only be opened when nobody else has it: the app keeps its values in memory

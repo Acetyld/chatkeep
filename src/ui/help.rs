@@ -209,7 +209,7 @@ pub const GROUPS: &[Group] = &[
                 "claude",
                 &[],
                 "sync [PROFILE]",
-                "Keep chats and scheduled tasks of accounts the same",
+                "Keep chats, tasks and environments of accounts the same",
             ),
             entry(
                 ("◫", "%"),
@@ -382,7 +382,7 @@ pub const EXAMPLES: &[(&str, &str)] = &[
     ),
     (
         "chatkeep claude sync set work",
-        "Pick the accounts that share chats and scheduled tasks",
+        "Pick the accounts that share chats, tasks and environments",
     ),
     (
         "chatkeep claude sync auto on",

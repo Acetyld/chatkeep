@@ -579,6 +579,7 @@ pub fn plan(
                         own: Some(file.tasks[id].clone()),
                         source: None,
                     }),
+                    environment: None,
                     waits: in_use(&file.account),
                     changed: Vec::new(),
                 });
@@ -749,6 +750,7 @@ pub fn plan(
                     own: own.cloned(),
                     source: Some((winner.path.clone(), won.clone())),
                 }),
+                environment: None,
                 // The app reads a list once, when it opens it, and writes its own copy back
                 // over any change, so every change to a list it holds waits.
                 waits: in_use(&file.account),

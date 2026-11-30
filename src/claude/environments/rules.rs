@@ -179,7 +179,7 @@ fn kept_settings(settings: Option<&Value>) -> Map<String, Value> {
 }
 
 /// A name as the page compares names: without outer spaces, ignoring case.
-pub(super) fn name_key(name: &str) -> String {
+pub fn name_key(name: &str) -> String {
     name.trim().to_lowercase()
 }
 

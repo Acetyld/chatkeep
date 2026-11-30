@@ -1245,4 +1245,100 @@ mod store {
             json!("New")
         );
     }
+
+    // -----------------------------------------------------------------------------------
+    // What a caller that keeps accounts the same needs to know
+    // -----------------------------------------------------------------------------------
+
+    #[test]
+    fn the_stored_form_is_what_a_write_without_changes_stores() {
+        let fixture = Fixture::new();
+        let store = fixture.store();
+        let Lookup::Known(state) = store.account(A) else {
+            panic!("account A should be understood");
+        };
+        let (presets, defaults) = state.as_stored();
+        // Most recently used first, each with the model and effort of its place.
+        let names: Vec<&str> = presets
+            .iter()
+            .map(|preset| preset["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["Beta", "Alpha"]);
+        assert_eq!(
+            presets[1]["settings"],
+            json!({"modelId": "old-model", "effort": "high", "worktree": true})
+        );
+        assert!(presets[0].get("settings").is_none());
+        assert_eq!(
+            defaults["local::/work/alpha"],
+            json!({"modelId": "old-model", "effort": "high"})
+        );
+        // The store itself still holds what the page wrote.
+        assert_eq!(
+            state.presets[0]["settings"],
+            json!({"modelId": "old-model", "worktree": true})
+        );
+
+        fixture.write(&[change(A, state.presets.clone())]).unwrap();
+        let stored = fixture.stored(A);
+        assert_eq!(stored["state"]["presets"], Value::Array(presets));
+        assert_eq!(stored["state"]["placeDefaults"], Value::Object(defaults));
+    }
+
+    #[test]
+    fn names_of_environments_kept_per_organisation_are_reported_as_taken() {
+        let fixture = Fixture::new();
+        let store = fixture.store();
+        let taken: Vec<&String> = store.taken_names[A].iter().collect();
+        assert_eq!(taken, [&environments::name_key(" Cloud ONE ")]);
+        assert!(!store.taken_names.contains_key(B));
+    }
+
+    #[test]
+    fn busy_names_what_keeps_a_write_from_starting() {
+        let mut fixture = Fixture::new();
+        assert_eq!(environments::busy(&fixture.home.rt), None);
+        {
+            let app = LockHolder::hold(HOLD_LOCK, &fixture.store.join("LOCK"));
+            let held = environments::busy(&fixture.home.rt).unwrap();
+            assert_eq!(held, Refusal::StoreLocked(Some(app.0.id())));
+            assert!(held.passes());
+        }
+        fixture.home.rt.processes = Arc::new(Processes(vec![process(41, DESKTOP_APP)]));
+        let running = environments::busy(&fixture.home.rt).unwrap();
+        assert_eq!(running, Refusal::AppRunning(vec![41]));
+        assert!(running.passes());
+        assert!(Refusal::ProcessesUnknown("no table".to_string()).passes());
+
+        // What does not go away by waiting.
+        for lasting in [
+            Refusal::NoStore,
+            Refusal::UnsupportedPlatform,
+            Refusal::UnknownForm("another schema".to_string()),
+            Refusal::AccountAbsent(C.to_string()),
+            Refusal::TooManyPresets {
+                account: A.to_string(),
+                count: MAX_PRESETS + 1,
+            },
+        ] {
+            assert!(!lasting.passes(), "{lasting}");
+        }
+        assert_eq!(environments::busy(&Home::new().rt), Some(Refusal::NoStore));
+    }
+
+    #[test]
+    fn the_stamp_changes_when_the_store_does_and_only_then() {
+        let fixture = Fixture::new();
+        let layout = &fixture.home.rt.layout;
+        let before = environments::stamp(layout);
+        assert!(!before.is_empty());
+        // Reading copies the store and leaves its files as they are.
+        fixture.store();
+        assert_eq!(environments::stamp(layout), before);
+        fixture
+            .write(&[change(A, vec![local("n", "New", 1, "/n")])])
+            .unwrap();
+        assert_ne!(environments::stamp(layout), before);
+        assert_eq!(environments::stamp(&Home::new().rt.layout), "");
+    }
 }

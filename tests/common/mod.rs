@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 pub mod claude_home;
+pub mod page_store;
 
 use std::collections::BTreeMap;
 use std::fs;

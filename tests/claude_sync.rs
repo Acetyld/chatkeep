@@ -465,6 +465,7 @@ fn a_deleted_chat_waits_with_where_it_went_and_where_it_still_is() {
             deleted_in: vec![format!("{A}/org-a")],
             listed_in: vec![format!("{B}/org-b")],
             remove_waits: false,
+            environment: None,
         }]
     );
 }
@@ -1933,11 +1934,11 @@ fn the_tables_of_the_sync_say_which_rows_are_scheduled_tasks() {
     run(&home, false);
     let log = log_text(&home);
     assert!(log.contains("Task mail (scheduled task)"), "{log}");
-    assert!(log.contains("chat or task"), "{log}");
+    assert!(log.contains("chat, task or environment"), "{log}");
     write_tasks(&a_dir, &[], 300);
     run(&home, false);
     let waiting = pending_text(&home);
-    assert!(waiting.contains("chat or task"), "{waiting}");
+    assert!(waiting.contains("chat, task or environment"), "{waiting}");
     assert!(
         chatkeep::claude_cmd::AUTO_ON_HINT.contains("scheduled tasks"),
         "{}",
@@ -2283,4 +2284,1199 @@ fn a_task_the_app_imported_from_another_account_is_left_where_it_is() {
     assert!(pending(&home).is_empty(), "{:?}", pending(&home));
     assert_eq!(task_ids(&a_dir), ["mail"]);
     assert_eq!(task_ids(&b_dir), ["mail-imported"]);
+}
+
+/// Saved environments of the desktop app. They live in the app's page storage, which
+/// chatkeep only writes on Unix.
+#[cfg(unix)]
+mod environments {
+    use super::common::page_store as page;
+    use super::*;
+    use chatkeep::engine::Report;
+    use std::os::unix::fs::PermissionsExt;
+
+    const A_ORG: &str = "aaaaaaaa-1111-4111-8111-111111111111/org-a";
+    const B_ORG: &str = "bbbbbbbb-2222-4222-8222-222222222222/org-b";
+
+    /// Accounts A and B in profile `work`, in step on chats, with these environments.
+    fn setup(home: &Home, a: Vec<Value>, b: Vec<Value>) {
+        two_accounts(home);
+        page::create(home, &[(A, a), (B, b)]);
+    }
+
+    fn api(id: &str, cwd: &str, last_used: u64) -> Value {
+        page::local(id, "Api", cwd, last_used)
+    }
+
+    /// Both accounts hold the same environment, and a sync has seen that.
+    fn in_step(home: &Home) {
+        setup(
+            home,
+            vec![api("a1", "/work/api", 2000)],
+            vec![api("b1", "/work/api", 3000)],
+        );
+        run(home, false);
+    }
+
+    /// The accounts hold an environment of one name that starts in different folders, and
+    /// never agreed on it.
+    fn differing(home: &Home) {
+        setup(
+            home,
+            vec![api("a1", "/work/a", 3000)],
+            vec![api("b1", "/work/b", 2000)],
+        );
+    }
+
+    fn planned(home: &Home) -> sync::Plan {
+        let config = sync::load(&home.rt.layout.chatkeep_home).unwrap();
+        sync::plan(&home.rt, "work", &config.profiles["work"]).unwrap()
+    }
+
+    fn about(lines: &[String]) -> Vec<&str> {
+        lines
+            .iter()
+            .map(String::as_str)
+            .filter(|line| line.contains("environment"))
+            .collect()
+    }
+
+    fn records(home: &Home) -> Value {
+        let path = sync::environments_path(&home.rt.layout.chatkeep_home);
+        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    fn decide(
+        home: &Home,
+        choices: &[(&str, sync::Choice)],
+        resolutions: &[(&str, sync::Resolution)],
+    ) -> Report {
+        let choices: Vec<(String, sync::Choice)> = choices
+            .iter()
+            .map(|(key, choice)| (key.to_string(), *choice))
+            .collect();
+        let resolutions: Vec<(String, sync::Resolution)> = resolutions
+            .iter()
+            .map(|(key, resolution)| (key.to_string(), resolution.clone()))
+            .collect();
+        sync::decide_with(&home.rt, "work", &choices, &resolutions).unwrap()
+    }
+
+    fn cwd(home: &Home, account: &str, name: &str) -> Value {
+        page::preset(home, account, name).unwrap()["target"]["cwd"].clone()
+    }
+
+    fn environment_log(home: &Home) -> Vec<sync::LogEntry> {
+        sync::read_log(&home.rt.layout.chatkeep_home)
+            .unwrap()
+            .into_iter()
+            .filter(|entry| entry.kind == "environment")
+            .collect()
+    }
+
+    #[test]
+    fn environments_in_step_are_left_as_they_are_and_put_on_record() {
+        let home = Home::new();
+        in_step(&home);
+        let before = (page::state(&home, A), page::state(&home, B));
+        let report = run(&home, false);
+        assert!(about(&report.applied).is_empty(), "{:?}", report.applied);
+        assert!(about(&report.warnings).is_empty(), "{:?}", report.warnings);
+        assert_eq!((page::state(&home, A), page::state(&home, B)), before);
+        assert!(!page::mirror(&home).exists());
+        // What the accounts agree on is on record in its own file, by account.
+        let records = records(&home);
+        let work = &records["work"];
+        assert_eq!(work["known"][A]["env:api"], json!("a1"));
+        assert_eq!(work["known"][B]["env:api"], json!("b1"));
+        assert_eq!(work["agreed"]["env:api"], json!([A, B]));
+        assert_eq!(work["base"]["env:api"]["name"], json!("Api"));
+        assert!(work["base"]["env:api"].get("id").is_none());
+        let profiles = fs::read_to_string(sync::config_path(&home.rt.layout.chatkeep_home));
+        assert!(!profiles.unwrap().contains("env:"));
+    }
+
+    #[test]
+    fn an_environment_goes_to_the_account_that_misses_it_with_its_model() {
+        let home = Home::new();
+        setup(&home, vec![api("a1", "/work/api", 2000)], Vec::new());
+        page::set_model(&home, A, "/work/api", "opus");
+        let started = chrono::Utc::now().timestamp_millis();
+        let report = run(&home, false);
+        assert_eq!(
+            about(&report.applied),
+            [format!("add 1 environment (work) -> {B}")]
+        );
+        assert!(about(&report.warnings).is_empty(), "{:?}", report.warnings);
+
+        // A new id and new times, the same place, and the model set for that place too.
+        let added = page::preset(&home, B, "Api").unwrap();
+        let id = added["id"].as_str().unwrap();
+        assert_ne!(id, "a1");
+        assert!(uuid::Uuid::parse_str(id).is_ok(), "{id}");
+        assert_eq!(added["createdAt"], added["lastUsedAt"]);
+        assert!(added["createdAt"].as_i64().unwrap() >= started);
+        assert_eq!(
+            added["target"],
+            json!({"kind": "local", "cwd": "/work/api"})
+        );
+        assert_eq!(added["settings"]["modelId"], json!("opus"));
+        assert_eq!(
+            page::state(&home, B)["placeDefaults"]["local::/work/api"]["modelId"],
+            json!("opus")
+        );
+        assert_eq!(page::preset(&home, A, "Api").unwrap()["id"], json!("a1"));
+        // The file the app mirrors them into follows, and the store was backed up first.
+        let mirror: Value =
+            serde_json::from_str(&fs::read_to_string(page::mirror(&home)).unwrap()).unwrap();
+        assert_eq!(mirror["byAccount"][B]["presets"][0]["name"], json!("Api"));
+        let backups = home.rt.layout.backup_root().join("environments");
+        assert_eq!(fs::read_dir(backups).unwrap().count(), 1);
+
+        let log = environment_log(&home);
+        assert_eq!(log.len(), 1, "{log:?}");
+        assert_eq!(
+            (
+                log[0].action.as_str(),
+                log[0].chat.as_str(),
+                log[0].account.as_str()
+            ),
+            ("add", "env:api", B_ORG)
+        );
+        assert_eq!(log[0].title, "Api");
+
+        // In step now: nothing more to do, and no second backup.
+        let again = run(&home, false);
+        assert!(about(&again.applied).is_empty(), "{:?}", again.applied);
+        assert_eq!(page::preset(&home, B, "Api").unwrap()["id"], json!(id));
+    }
+
+    #[test]
+    fn the_copy_that_changed_since_the_last_sync_goes_to_the_other_account() {
+        let home = Home::new();
+        in_step(&home);
+        page::move_to(&home, A, "Api", "/work/api-two");
+        let report = run(&home, false);
+        assert_eq!(
+            about(&report.applied),
+            [format!("update 1 environment (work) -> {B}")]
+        );
+        // B's preset keeps its own id and times.
+        let updated = page::preset(&home, B, "Api").unwrap();
+        assert_eq!(updated["target"]["cwd"], json!("/work/api-two"));
+        assert_eq!(
+            (
+                &updated["id"],
+                &updated["createdAt"],
+                &updated["lastUsedAt"]
+            ),
+            (&json!("b1"), &json!(1000), &json!(3000))
+        );
+        let log = environment_log(&home);
+        assert_eq!(log.last().unwrap().action, "update");
+        assert_eq!(log.last().unwrap().changed, ["target"]);
+
+        // A model belongs to the folder: picked in B, it reaches the folder in A.
+        page::set_model(&home, B, "/work/api-two", "sonnet");
+        let report = run(&home, false);
+        assert_eq!(
+            about(&report.applied),
+            [format!("update 1 environment (work) -> {A}")]
+        );
+        assert_eq!(
+            page::state(&home, A)["placeDefaults"]["local::/work/api-two"]["modelId"],
+            json!("sonnet")
+        );
+        assert_eq!(
+            page::preset(&home, A, "Api").unwrap()["settings"]["modelId"],
+            json!("sonnet")
+        );
+        assert!(about(&run(&home, false).applied).is_empty());
+    }
+
+    #[test]
+    fn copies_that_never_agreed_wait_for_a_choice_and_no_sync_makes_it() {
+        let home = Home::new();
+        differing(&home);
+        let report = run(&home, true);
+        assert!(about(&report.applied).is_empty(), "{:?}", report.applied);
+        assert!(
+            report.warnings.iter().any(|line| line
+                == "1 environment differs between the accounts; choose a version with chatkeep claude sync decide work, or in the Chatkeep app"),
+            "{:?}",
+            report.warnings
+        );
+        let plan = planned(&home);
+        assert!(plan.pending().is_empty());
+        let [conflict] = plan.conflicts.as_slice() else {
+            panic!("one conflict, got {:?}", plan.conflicts);
+        };
+        assert_eq!(conflict.key, "env:api");
+        assert_eq!(conflict.title, "Api");
+        assert!(!conflict.agreed_before);
+        assert!(!conflict.waits);
+        assert_eq!(conflict.differs, ["cwd"]);
+        // The version used last comes first.
+        let accounts: Vec<&Vec<String>> = conflict
+            .versions
+            .iter()
+            .map(|version| &version.accounts)
+            .collect();
+        assert_eq!(
+            accounts,
+            [&vec![A_ORG.to_string()], &vec![B_ORG.to_string()]]
+        );
+        assert_eq!(conflict.versions[0].summary.cwd.as_deref(), Some("/work/a"));
+        assert_eq!(conflict.versions[0].summary.last_used, Some(3000));
+
+        // Not the watcher either.
+        let mut last = String::new();
+        sync::watch_round(&home.rt, None, &mut last).unwrap();
+        assert_eq!(cwd(&home, A, "Api"), json!("/work/a"));
+        assert_eq!(cwd(&home, B, "Api"), json!("/work/b"));
+        assert_eq!(planned(&home).conflicts.len(), 1);
+    }
+
+    #[test]
+    fn copies_both_changed_since_they_agreed_wait_for_a_choice() {
+        let home = Home::new();
+        in_step(&home);
+        page::move_to(&home, A, "Api", "/work/a");
+        page::move_to(&home, B, "Api", "/work/b");
+        let report = run(&home, false);
+        assert!(about(&report.applied).is_empty(), "{:?}", report.applied);
+        let plan = planned(&home);
+        assert_eq!(plan.conflicts.len(), 1);
+        assert!(plan.conflicts[0].agreed_before);
+        assert_eq!(cwd(&home, A, "Api"), json!("/work/a"));
+        assert_eq!(cwd(&home, B, "Api"), json!("/work/b"));
+
+        // When both made the same change, there is nothing to choose.
+        page::move_to(&home, B, "Api", "/work/a");
+        assert!(planned(&home).conflicts.is_empty());
+        assert!(about(&run(&home, false).applied).is_empty());
+    }
+
+    #[test]
+    fn the_version_of_the_chosen_account_goes_to_the_others_and_later_syncs_follow() {
+        let home = Home::new();
+        differing(&home);
+        run(&home, false);
+        let report = decide(
+            &home,
+            &[],
+            &[("env:a", sync::Resolution::Use("bbbb".to_string()))],
+        );
+        assert_eq!(
+            about(&report.applied),
+            [format!("update 1 environment (work) -> {A}")]
+        );
+        assert_eq!(cwd(&home, A, "Api"), json!("/work/b"));
+        assert_eq!(page::preset(&home, A, "Api").unwrap()["id"], json!("a1"));
+        assert!(planned(&home).conflicts.is_empty());
+        let log = environment_log(&home);
+        assert_eq!(
+            (
+                log[0].action.as_str(),
+                log[0].account.as_str(),
+                log[0].source.as_str()
+            ),
+            ("update", A_ORG, "manual")
+        );
+
+        // The accounts agree now, so a change in one of them is followed again.
+        page::move_to(&home, A, "Api", "/work/c");
+        let report = run(&home, false);
+        assert_eq!(
+            about(&report.applied),
+            [format!("update 1 environment (work) -> {B}")]
+        );
+        assert_eq!(cwd(&home, B, "Api"), json!("/work/c"));
+
+        // An account is named as the versions name it, and has to hold a version.
+        page::move_to(&home, A, "Api", "/work/d");
+        page::move_to(&home, B, "Api", "/work/e");
+        let none = sync::decide_with(
+            &home.rt,
+            "work",
+            &[],
+            &[(
+                "env:api".to_string(),
+                sync::Resolution::Use("cccc".to_string()),
+            )],
+        )
+        .unwrap_err();
+        assert!(
+            format!("{none:#}").contains("no account cccc holds a version"),
+            "{none:#}"
+        );
+        decide(
+            &home,
+            &[],
+            &[("env:api", sync::Resolution::Use(A_ORG.to_string()))],
+        );
+        assert_eq!(cwd(&home, B, "Api"), json!("/work/d"));
+    }
+
+    #[test]
+    fn versions_kept_apart_stay_quiet_until_one_of_them_changes() {
+        let home = Home::new();
+        differing(&home);
+        run(&home, false);
+        let report = decide(&home, &[], &[("env:api", sync::Resolution::KeepApart)]);
+        assert_eq!(
+            report.applied,
+            ["keep 1 environment apart (work): every account keeps its own version"]
+        );
+        let keeps: Vec<(String, String)> = environment_log(&home)
+            .into_iter()
+            .map(|entry| (entry.action, entry.account))
+            .collect();
+        assert_eq!(
+            keeps,
+            [
+                ("keep".to_string(), A_ORG.to_string()),
+                ("keep".to_string(), B_ORG.to_string())
+            ]
+        );
+
+        // Nothing is asked and nothing changes, sync after sync.
+        for _ in 0..2 {
+            let report = run(&home, false);
+            assert!(about(&report.applied).is_empty(), "{:?}", report.applied);
+            assert!(about(&report.warnings).is_empty(), "{:?}", report.warnings);
+            assert!(planned(&home).conflicts.is_empty());
+        }
+        assert_eq!(cwd(&home, A, "Api"), json!("/work/a"));
+        assert_eq!(cwd(&home, B, "Api"), json!("/work/b"));
+
+        // One of the versions changes: it is asked again.
+        page::move_to(&home, B, "Api", "/work/b-two");
+        let report = run(&home, false);
+        assert!(about(&report.applied).is_empty(), "{:?}", report.applied);
+        assert_eq!(planned(&home).conflicts.len(), 1);
+        assert_eq!(cwd(&home, A, "Api"), json!("/work/a"));
+    }
+
+    /// In step, and then A deletes the environment.
+    fn deleted_in_a(home: &Home) {
+        in_step(home);
+        page::delete(home, A, "Api");
+    }
+
+    #[test]
+    fn an_environment_deleted_in_one_account_waits_for_a_decision() {
+        let home = Home::new();
+        deleted_in_a(&home);
+        let report = run(&home, false);
+        assert!(about(&report.applied).is_empty(), "{:?}", report.applied);
+        assert!(
+            report.warnings.iter().any(|line| line.starts_with(
+                "1 environment was deleted in one account and still listed in another; decide with chatkeep claude sync decide work"
+            )),
+            "{:?}",
+            report.warnings
+        );
+        let pending = planned(&home).pending();
+        let [waits] = pending.as_slice() else {
+            panic!("one waits, got {pending:?}");
+        };
+        assert_eq!(waits.kind, sync::Kind::Environment);
+        assert_eq!(
+            (waits.chat.as_str(), waits.title.as_str()),
+            ("env:api", "Api")
+        );
+        assert_eq!(waits.deleted_in, [A_ORG]);
+        assert_eq!(waits.listed_in, [B_ORG]);
+        assert!(!waits.remove_waits);
+        let still = waits.environment.as_ref().unwrap();
+        assert_eq!(still.cwd.as_deref(), Some("/work/api"));
+        assert_eq!(still.last_used, Some(3000));
+        // Never added back, never removed without a yes.
+        run(&home, false);
+        assert!(page::names(&home, A).is_empty());
+        assert_eq!(page::names(&home, B), ["Api"]);
+    }
+
+    #[test]
+    fn a_deleted_environment_is_removed_from_the_others_after_a_yes() {
+        let home = Home::new();
+        deleted_in_a(&home);
+        run(&home, false);
+        let report = decide(&home, &[("env:api", sync::Choice::Remove)], &[]);
+        assert_eq!(
+            report.applied,
+            [format!("remove 1 environment (work) -> {B}")]
+        );
+        assert!(page::names(&home, B).is_empty());
+        assert!(planned(&home).pending().is_empty());
+        assert!(about(&run(&home, false).applied).is_empty());
+        assert_eq!(environment_log(&home).last().unwrap().action, "remove");
+    }
+
+    #[test]
+    fn a_deleted_environment_that_is_kept_stays_where_it_is_and_is_not_asked_again() {
+        let home = Home::new();
+        deleted_in_a(&home);
+        run(&home, false);
+        let report = decide(&home, &[("env:api", sync::Choice::Keep)], &[]);
+        assert_eq!(
+            report.applied,
+            [format!("keep 1 environment (work) in {B}")]
+        );
+        let report = run(&home, false);
+        assert!(about(&report.applied).is_empty(), "{:?}", report.applied);
+        assert!(about(&report.warnings).is_empty(), "{:?}", report.warnings);
+        assert!(planned(&home).pending().is_empty());
+        assert!(page::names(&home, A).is_empty());
+        assert_eq!(page::names(&home, B), ["Api"]);
+    }
+
+    #[test]
+    fn a_deleted_environment_is_put_back_where_it_was_deleted() {
+        let home = Home::new();
+        deleted_in_a(&home);
+        run(&home, false);
+        let report = decide(&home, &[("env:api", sync::Choice::Restore)], &[]);
+        assert_eq!(report.applied, [format!("add 1 environment (work) -> {A}")]);
+        assert_eq!(cwd(&home, A, "Api"), json!("/work/api"));
+        assert!(planned(&home).pending().is_empty());
+        assert!(about(&run(&home, false).applied).is_empty());
+    }
+
+    #[test]
+    fn a_rename_in_one_account_renames_the_unchanged_copy_in_the_other() {
+        let home = Home::new();
+        in_step(&home);
+        page::rename(&home, A, "Api", "Backend");
+        let report = run(&home, false);
+        assert_eq!(
+            about(&report.applied),
+            [format!("update 1 environment (work) -> {B}")]
+        );
+        assert!(about(&report.warnings).is_empty(), "{:?}", report.warnings);
+        assert_eq!(page::names(&home, B), ["Backend"]);
+        assert_eq!(
+            page::preset(&home, B, "Backend").unwrap()["id"],
+            json!("b1")
+        );
+        let log = environment_log(&home);
+        let renamed = log.last().unwrap();
+        assert_eq!(
+            (
+                renamed.action.as_str(),
+                renamed.chat.as_str(),
+                renamed.title.as_str()
+            ),
+            ("update", "env:backend", "Backend")
+        );
+        assert_eq!(renamed.changed, ["name"]);
+        assert!(planned(&home).pending().is_empty());
+        assert!(about(&run(&home, false).applied).is_empty());
+    }
+
+    #[test]
+    fn a_rename_of_a_copy_the_other_account_changed_is_a_new_and_a_deleted_one() {
+        let home = Home::new();
+        in_step(&home);
+        page::move_to(&home, B, "Api", "/work/elsewhere");
+        page::rename(&home, A, "Api", "Backend");
+        let report = run(&home, false);
+        assert_eq!(
+            about(&report.applied),
+            [format!("add 1 environment (work) -> {B}")]
+        );
+        assert_eq!(page::names(&home, B), ["Api", "Backend"]);
+        assert_eq!(page::names(&home, A), ["Backend"]);
+        let pending = planned(&home).pending();
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        assert_eq!(pending[0].chat, "env:api");
+        assert_eq!(pending[0].deleted_in, [A_ORG]);
+    }
+
+    #[test]
+    fn a_name_in_another_case_is_the_same_environment_and_its_spelling_has_to_agree() {
+        let home = Home::new();
+        setup(
+            &home,
+            vec![page::local("a1", "Api", "/work/api", 3000)],
+            vec![page::local("b1", " api", "/work/api", 2000)],
+        );
+        run(&home, false);
+        let plan = planned(&home);
+        let [conflict] = plan.conflicts.as_slice() else {
+            panic!("one conflict, got {:?}", plan.conflicts);
+        };
+        assert_eq!(conflict.key, "env:api");
+        assert_eq!(conflict.differs, ["name"]);
+        decide(
+            &home,
+            &[],
+            &[("env:api", sync::Resolution::Use(A.to_string()))],
+        );
+        assert_eq!(page::names(&home, B), ["Api"]);
+        assert_eq!(page::preset(&home, B, "Api").unwrap()["id"], json!("b1"));
+        assert!(planned(&home).conflicts.is_empty());
+    }
+
+    #[test]
+    fn every_environment_write_waits_while_the_app_runs() {
+        let mut home = Home::new();
+        setup(
+            &home,
+            vec![
+                api("a1", "/work/a", 3000),
+                page::local("a2", "Site", "/work/site", 1000),
+            ],
+            vec![api("b1", "/work/b", 2000)],
+        );
+        home.running(vec![process(7, DESKTOP_APP)]);
+        // Whichever account the app is open with: here it is B, and A's list waits too.
+        let report = run(&home, false);
+        assert!(about(&report.applied).is_empty(), "{:?}", report.applied);
+        assert!(
+            report.warnings.iter().any(|line| line
+                == "1 environment change waits until the Claude app is quit; sync again then"),
+            "{:?}",
+            report.warnings
+        );
+        assert_eq!(page::names(&home, B), ["Api"]);
+        let plan = planned(&home);
+        assert!(plan.conflicts[0].waits);
+        assert!(plan.steps.iter().all(|step| step.waits));
+
+        // Choosing a version has to wait as well.
+        let report = decide(
+            &home,
+            &[],
+            &[("env:api", sync::Resolution::Use(A.to_string()))],
+        );
+        assert!(about(&report.applied).is_empty(), "{:?}", report.applied);
+        assert!(
+            report.warnings.iter().any(|line| line
+                == "1 chosen environment version waits until the Claude app is quit; quit the app and decide again"),
+            "{:?}",
+            report.warnings
+        );
+        assert_eq!(cwd(&home, B, "Api"), json!("/work/b"));
+        assert_eq!(planned(&home).conflicts.len(), 1);
+
+        // Keeping the versions apart only touches chatkeep's own records: it works at once.
+        let report = decide(&home, &[], &[("env:api", sync::Resolution::KeepApart)]);
+        assert_eq!(report.applied.len(), 1, "{:?}", report.applied);
+        assert!(planned(&home).conflicts.is_empty());
+
+        // Once the app is quit, what waited is written.
+        home.running(Vec::new());
+        let report = run(&home, false);
+        assert_eq!(
+            about(&report.applied),
+            [format!("add 1 environment (work) -> {B}")]
+        );
+        assert_eq!(page::names(&home, B), ["Api", "Site"]);
+    }
+
+    #[test]
+    fn decisions_about_a_deleted_environment_wait_for_the_app_except_keeping_it() {
+        let mut home = Home::new();
+        deleted_in_a(&home);
+        run(&home, false);
+        home.running(vec![process(7, DESKTOP_APP)]);
+        assert!(planned(&home).pending()[0].remove_waits);
+
+        let report = decide(&home, &[("env:api", sync::Choice::Remove)], &[]);
+        assert!(report.applied.is_empty(), "{:?}", report.applied);
+        assert!(
+            report.warnings.iter().any(|line| line
+                == "1 environment removal waits until the Claude app is quit; quit the app and decide again"),
+            "{:?}",
+            report.warnings
+        );
+        let report = decide(&home, &[("env:api", sync::Choice::Restore)], &[]);
+        assert!(report.applied.is_empty(), "{:?}", report.applied);
+        assert!(
+            report.warnings.iter().any(|line| line
+                == "1 environment cannot be put back while the Claude app is open; quit the app and decide again"),
+            "{:?}",
+            report.warnings
+        );
+        assert_eq!(page::names(&home, B), ["Api"]);
+        assert!(page::names(&home, A).is_empty());
+        assert_eq!(planned(&home).pending().len(), 1);
+
+        let report = decide(&home, &[("env:api", sync::Choice::Keep)], &[]);
+        assert_eq!(
+            report.applied,
+            [format!("keep 1 environment (work) in {B}")]
+        );
+        assert!(planned(&home).pending().is_empty());
+    }
+
+    #[test]
+    fn an_account_the_app_never_showed_environments_is_left_alone() {
+        let home = Home::new();
+        let app = home.folder("app");
+        two_accounts(&home);
+        home.desktop_entry(C, "org-c", "one", SESSION, &app);
+        sync::set_profile(
+            &home.rt,
+            "work",
+            &["aaaa".to_string(), "bbbb".to_string(), "cccc".to_string()],
+        )
+        .unwrap();
+        // The store has a key for A and B only.
+        page::create(
+            &home,
+            &[(A, vec![api("a1", "/work/api", 2000)]), (B, Vec::new())],
+        );
+        let report = run(&home, false);
+        assert_eq!(
+            about(&report.applied),
+            [format!("add 1 environment (work) -> {B}")]
+        );
+        assert_eq!(
+            about(&report.warnings),
+            [format!(
+                "environments of {C}/org-c left alone: the account has no environments in the Claude app yet; open the app with that account once"
+            )]
+        );
+        assert_eq!(page::names(&home, B), ["Api"]);
+        // Once the app made its key, it gets them like any other account.
+        page::put_state(&home, C, json!({"presets": []}));
+        let report = run(&home, false);
+        assert_eq!(
+            about(&report.applied),
+            [format!("add 1 environment (work) -> {C}")]
+        );
+    }
+
+    #[test]
+    fn an_account_whose_environments_cannot_be_understood_never_counts_as_deleting_them() {
+        let home = Home::new();
+        in_step(&home);
+        page::put_text(&home, B, r#"{"state": {"presets": []}, "version": 5}"#);
+        let report = run(&home, false);
+        assert!(about(&report.applied).is_empty(), "{:?}", report.applied);
+        assert_eq!(
+            about(&report.warnings),
+            [format!(
+                "environments of {B_ORG} left alone: the account has environments in a form chatkeep does not know (its value is not version 4 of the format)"
+            )]
+        );
+        let plan = planned(&home);
+        assert!(plan.pending().is_empty());
+        assert!(plan.steps.is_empty());
+        // A change in A is handed to no one while B cannot be read, and B's record stays.
+        page::move_to(&home, A, "Api", "/work/other");
+        run(&home, false);
+        assert_eq!(records(&home)["work"]["known"][B]["env:api"], json!("b1"));
+        assert_eq!(cwd(&home, A, "Api"), json!("/work/other"));
+    }
+
+    #[test]
+    fn a_store_in_a_form_chatkeep_does_not_know_is_left_alone_with_a_note() {
+        let home = Home::new();
+        setup(&home, vec![api("a1", "/work/api", 2000)], Vec::new());
+        page::make_unknown(&home);
+        let report = run(&home, false);
+        assert!(about(&report.applied).is_empty(), "{:?}", report.applied);
+        let notes = about(&report.warnings);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].starts_with(
+                "environments left alone: the Claude app keeps them in a form this chatkeep does not know"
+            ),
+            "{notes:?}"
+        );
+        assert!(page::names(&home, B).is_empty());
+        assert!(planned(&home).conflicts.is_empty());
+    }
+
+    #[test]
+    fn a_profile_without_environments_says_nothing_about_them() {
+        let home = Home::new();
+        // No store at all.
+        two_accounts(&home);
+        let report = run(&home, false);
+        assert!(about(&report.warnings).is_empty(), "{:?}", report.warnings);
+        assert!(!sync::environments_path(&home.rt.layout.chatkeep_home).exists());
+        // A store in which only A has a key, and no environment anywhere.
+        page::create(&home, &[(A, Vec::new())]);
+        let report = run(&home, false);
+        assert!(about(&report.warnings).is_empty(), "{:?}", report.warnings);
+    }
+
+    #[test]
+    fn chats_and_tasks_stay_written_when_the_environments_cannot_be() {
+        let home = Home::new();
+        let (a_dir, b_dir) = two_task_lists(&home, &[task("mail", "0 12 * * *", None)], &[]);
+        page::create(
+            &home,
+            &[(A, vec![api("a1", "/work/api", 2000)]), (B, Vec::new())],
+        );
+        // The file beside the store cannot be replaced, so the write fails after the store
+        // changed and puts its backup back.
+        let desktop = home.rt.layout.desktop_dir.clone().unwrap();
+        let before = fs::metadata(&desktop).unwrap().permissions();
+        fs::set_permissions(&desktop, fs::Permissions::from_mode(0o555)).unwrap();
+        let report = run(&home, false);
+        fs::set_permissions(&desktop, before).unwrap();
+
+        assert!(about(&report.applied).is_empty(), "{:?}", report.applied);
+        let failed = about(&report.warnings);
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert!(
+            failed[0].starts_with(
+                "environments were not changed: writing the saved environments failed"
+            ),
+            "{failed:?}"
+        );
+        assert!(
+            failed[0].contains("the saved environments were put back from the backup in"),
+            "{failed:?}"
+        );
+        assert!(page::names(&home, B).is_empty());
+        assert!(environment_log(&home).is_empty());
+        // The chats and the task of this round are written all the same.
+        assert_eq!(chat_count(&a_dir), 3);
+        assert_eq!(chat_count(&b_dir), 3);
+        assert_eq!(task_ids(&b_dir), ["mail"]);
+        // The next sync, with the folder writable again, makes the change.
+        let report = run(&home, false);
+        assert_eq!(
+            about(&report.applied),
+            [format!("add 1 environment (work) -> {B}")]
+        );
+    }
+
+    #[test]
+    fn a_dry_run_leaves_the_environments_alone() {
+        let mut home = Home::new();
+        setup(&home, vec![api("a1", "/work/api", 2000)], Vec::new());
+        home.rt.dry_run = true;
+        let before = home.snapshot();
+        let report = run(&home, false);
+        assert_eq!(
+            about(&report.applied),
+            [format!("add 1 environment (work) -> {B}")]
+        );
+        assert!(home.snapshot() == before, "the dry run changed files");
+        assert!(!sync::environments_path(&home.rt.layout.chatkeep_home).exists());
+        assert!(!home.rt.layout.backup_root().join("environments").exists());
+        assert!(environment_log(&home).is_empty());
+    }
+
+    fn notes(home: &Home) -> Vec<sync::LogEntry> {
+        environment_log(home)
+            .into_iter()
+            .filter(|entry| entry.action == "note")
+            .collect()
+    }
+
+    #[test]
+    fn the_watcher_notes_a_conflict_once_for_as_long_as_it_stays_the_same() {
+        let home = Home::new();
+        let (a_one, ..) = two_accounts(&home);
+        page::create(
+            &home,
+            &[
+                (A, vec![api("a1", "/work/a", 3000)]),
+                (B, vec![api("b1", "/work/b", 2000)]),
+            ],
+        );
+        let mut last = String::new();
+        sync::watch_round(&home.rt, None, &mut last)
+            .unwrap()
+            .unwrap();
+        let noted = notes(&home);
+        assert_eq!(noted.len(), 1, "{noted:?}");
+        assert_eq!(
+            noted[0].title,
+            "environment Api differs between the accounts; choose a version with chatkeep claude sync decide work, or in the Chatkeep app"
+        );
+        assert_eq!(
+            (
+                noted[0].chat.as_str(),
+                noted[0].profile.as_str(),
+                noted[0].source.as_str()
+            ),
+            ("env:api", "work", "watch")
+        );
+        assert_eq!(noted[0].times, 1);
+        // Nothing changed: no round. A chat changed: a round, and no second note.
+        assert!(
+            sync::watch_round(&home.rt, None, &mut last)
+                .unwrap()
+                .is_none()
+        );
+        retitle(&a_one, "Another title", 900);
+        sync::watch_round(&home.rt, None, &mut last)
+            .unwrap()
+            .unwrap();
+        assert_eq!(notes(&home).len(), 1);
+        // The conflict itself changes: the store's files changed, so a round runs, and says so.
+        page::move_to(&home, B, "Api", "/work/b-two");
+        sync::watch_round(&home.rt, None, &mut last)
+            .unwrap()
+            .unwrap();
+        assert_eq!(notes(&home).len(), 2);
+        assert_eq!(cwd(&home, A, "Api"), json!("/work/a"));
+        assert_eq!(cwd(&home, B, "Api"), json!("/work/b-two"));
+    }
+
+    #[test]
+    fn the_watcher_adds_and_updates_environments_but_never_removes_one() {
+        let home = Home::new();
+        setup(&home, vec![api("a1", "/work/api", 2000)], Vec::new());
+        let mut last = String::new();
+        let report = sync::watch_round(&home.rt, None, &mut last)
+            .unwrap()
+            .unwrap();
+        assert_eq!(about(&report.applied).len(), 1, "{:?}", report.applied);
+        assert_eq!(page::names(&home, B), ["Api"]);
+        assert_eq!(environment_log(&home)[0].source, "watch");
+
+        page::delete(&home, A, "Api");
+        sync::watch_round(&home.rt, None, &mut last)
+            .unwrap()
+            .unwrap();
+        assert_eq!(page::names(&home, B), ["Api"]);
+        let noted = notes(&home);
+        assert_eq!(noted.len(), 1, "{noted:?}");
+        assert!(
+            noted[0]
+                .title
+                .starts_with("environment Api was deleted in one account")
+        );
+    }
+
+    #[test]
+    fn a_copy_that_would_change_another_environment_in_the_same_folder_waits_for_a_choice() {
+        let home = Home::new();
+        setup(
+            &home,
+            vec![api("a1", "/work", 3000)],
+            vec![page::local("b1", "Other", "/work", 2000)],
+        );
+        page::set_model(&home, A, "/work", "opus");
+        page::set_model(&home, B, "/work", "sonnet");
+        // Each would bring its model to the folder in the other account, and change the
+        // environment that is there already.
+        let report = run(&home, false);
+        assert!(about(&report.applied).is_empty(), "{:?}", report.applied);
+        assert!(
+            report.warnings.iter().any(|line| line
+                == &format!(
+                    "environment Api cannot be added to {B_ORG}: environment Other there starts in the same folder with another model, and the Claude app keeps one of those per folder; choose a version with chatkeep claude sync decide work, or in the Chatkeep app"
+                )),
+            "{:?}",
+            report.warnings
+        );
+        let plan = planned(&home);
+        let keys: Vec<&str> = plan
+            .conflicts
+            .iter()
+            .map(|conflict| conflict.key.as_str())
+            .collect();
+        assert_eq!(keys, ["env:api", "env:other"]);
+        assert_eq!(plan.conflicts[0].differs, ["model"]);
+        assert_eq!(plan.conflicts[0].versions.len(), 1);
+        assert_eq!(page::names(&home, B), ["Other"]);
+
+        // Choosing the version says: make it so. The folder in B takes the model with it.
+        let report = decide(
+            &home,
+            &[],
+            &[("env:api", sync::Resolution::Use(A.to_string()))],
+        );
+        assert_eq!(
+            about(&report.applied),
+            [format!("add 1 environment (work) -> {B}")]
+        );
+        assert_eq!(page::names(&home, B), ["Api", "Other"]);
+        let state = page::state(&home, B);
+        assert_eq!(
+            state["placeDefaults"]["local::/work"]["modelId"],
+            json!("opus")
+        );
+        for preset in state["presets"].as_array().unwrap() {
+            assert_eq!(preset["settings"]["modelId"], json!("opus"), "{preset}");
+        }
+        // Now nothing stands in the way of the other one.
+        let report = run(&home, false);
+        assert_eq!(
+            about(&report.applied),
+            [format!("add 1 environment (work) -> {A}")]
+        );
+        assert!(planned(&home).conflicts.is_empty());
+    }
+
+    #[test]
+    fn a_name_a_cloud_environment_has_in_the_other_account_is_not_copied_there() {
+        let home = Home::new();
+        setup(
+            &home,
+            vec![
+                api("a1", "/work/api", 2000),
+                page::local("a2", "Site", "/work/site", 1000),
+            ],
+            Vec::new(),
+        );
+        let cloud = json!({"id": "c1", "name": "API", "createdAt": 1, "lastUsedAt": 2,
+            "target": {"kind": "cloud", "worker": {"type": "pool", "id": "w"}, "repos": []}});
+        page::put_organisation(
+            &home,
+            B,
+            "dddddddd-4444-4444-8444-444444444444",
+            vec![cloud],
+        );
+        let report = run(&home, false);
+        // The other environment still goes: one name that is taken holds nothing else back.
+        assert_eq!(
+            about(&report.applied),
+            [format!("add 1 environment (work) -> {B}")]
+        );
+        assert_eq!(
+            about(&report.warnings),
+            [format!(
+                "environment Api is not copied to {B_ORG}: a cloud environment there has that name"
+            )]
+        );
+        assert_eq!(page::names(&home, B), ["Site"]);
+    }
+
+    #[test]
+    fn an_account_with_an_environment_the_app_would_drop_is_left_alone() {
+        let home = Home::new();
+        setup(
+            &home,
+            vec![api("a1", "/work/api", 2000)],
+            vec![
+                json!({"id": "b9", "name": "Broken", "createdAt": 1, "lastUsedAt": 2,
+                "target": {"kind": "local"}}),
+            ],
+        );
+        let report = run(&home, false);
+        assert!(about(&report.applied).is_empty(), "{:?}", report.applied);
+        assert_eq!(
+            about(&report.warnings),
+            [format!(
+                "environments of {B_ORG} left alone: the account has an environment the Claude app would drop (its local target has no folder)"
+            )]
+        );
+        assert_eq!(page::names(&home, B), ["Broken"]);
+    }
+
+    #[test]
+    fn members_of_one_account_share_its_environments_and_are_all_named() {
+        let home = Home::new();
+        let app = home.folder("app");
+        two_accounts(&home);
+        home.desktop_entry(A, "org-x", "one", SESSION, &app);
+        sync::set_profile(
+            &home.rt,
+            "work",
+            &[
+                format!("{A}/org-a"),
+                format!("{A}/org-x"),
+                format!("{B}/org-b"),
+            ],
+        )
+        .unwrap();
+        page::create(
+            &home,
+            &[
+                (A, vec![api("a1", "/work/a", 3000)]),
+                (B, vec![api("b1", "/work/b", 2000)]),
+            ],
+        );
+        run(&home, false);
+        let plan = planned(&home);
+        assert_eq!(
+            plan.conflicts[0].versions[0].accounts,
+            [format!("{A}/org-a"), format!("{A}/org-x")]
+        );
+        // One change for the account, whichever member names it.
+        let report = decide(
+            &home,
+            &[],
+            &[("env:api", sync::Resolution::Use(B_ORG.to_string()))],
+        );
+        assert_eq!(
+            about(&report.applied),
+            [format!("update 1 environment (work) -> {A}")]
+        );
+        page::delete(&home, A, "Api");
+        let pending = planned(&home).pending();
+        assert_eq!(
+            pending[0].deleted_in,
+            [format!("{A}/org-a"), format!("{A}/org-x")]
+        );
+    }
+
+    #[test]
+    fn environment_records_that_cannot_be_read_stop_nothing_else_and_are_left_as_they_are() {
+        let home = Home::new();
+        let (a_one, _, b_two, _) = two_accounts(&home);
+        page::create(
+            &home,
+            &[(A, vec![api("a1", "/work/api", 2000)]), (B, Vec::new())],
+        );
+        let records = sync::environments_path(&home.rt.layout.chatkeep_home);
+        fs::write(&records, "{ broken").unwrap();
+        let report = run(&home, false);
+        assert_eq!(chat_count(a_one.parent().unwrap()), 3);
+        assert_eq!(chat_count(b_two.parent().unwrap()), 3);
+        assert!(about(&report.applied).is_empty(), "{:?}", report.applied);
+        let notes = about(&report.warnings);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].starts_with("environments left alone:")
+                && notes[0].contains("sync-environments.json is not valid JSON"),
+            "{notes:?}"
+        );
+        assert!(page::names(&home, B).is_empty());
+        assert_eq!(fs::read_to_string(&records).unwrap(), "{ broken");
+        let mut last = String::new();
+        sync::watch_round(&home.rt, None, &mut last).unwrap();
+        sync::remove_profile(&home.rt, "work").unwrap();
+        assert_eq!(fs::read_to_string(&records).unwrap(), "{ broken");
+    }
+
+    #[test]
+    fn the_newest_backup_is_put_back_and_nothing_is_settled_on_its_own_after_that() {
+        let home = Home::new();
+        setup(&home, vec![api("a1", "/work/api", 2000)], Vec::new());
+        run(&home, false);
+        assert_eq!(page::names(&home, B), ["Api"]);
+
+        cli(&home, &["claude", "sync", "restore-environments", "-y"]).unwrap();
+        assert!(page::names(&home, B).is_empty());
+        assert_eq!(page::names(&home, A), ["Api"]);
+        assert!(records(&home)["work"].get("base").is_none());
+        let note = notes(&home);
+        assert!(
+            note.last()
+                .unwrap()
+                .title
+                .starts_with("put the Claude app's environments back from the backup in"),
+            "{note:?}"
+        );
+        // B held it at the last sync and no longer does: that waits for a decision.
+        let report = run(&home, false);
+        assert!(about(&report.applied).is_empty(), "{:?}", report.applied);
+        assert_eq!(planned(&home).pending().len(), 1);
+        assert!(page::names(&home, B).is_empty());
+    }
+
+    #[test]
+    fn the_command_line_shows_and_takes_decisions_about_environments() {
+        let home = Home::new();
+        setup(
+            &home,
+            vec![
+                api("a1", "/work/a", 3000),
+                page::local("a2", "Site", "/work/site", 1000),
+            ],
+            vec![
+                api("b1", "/work/b", 2000),
+                page::local("b2", "Site", "/work/site", 1000),
+            ],
+        );
+        run(&home, false);
+        page::delete(&home, A, "Site");
+        let waiting = pending_text(&home);
+        assert!(waiting.contains("Site (environment)"), "{waiting}");
+        assert!(waiting.contains("env:site"), "{waiting}");
+        assert!(
+            waiting.contains("Environments that differ between the accounts of work"),
+            "{waiting}"
+        );
+        assert!(waiting.contains("env:api"), "{waiting}");
+        assert!(waiting.contains("cwd"), "{waiting}");
+        assert!(waiting.contains("--use ID=ACCOUNT"), "{waiting}");
+
+        cli(
+            &home,
+            &[
+                "claude",
+                "sync",
+                "decide",
+                "work",
+                "--use",
+                "env:api=aaaa",
+                "--keep",
+                "env:site",
+                "-y",
+            ],
+        )
+        .unwrap();
+        assert_eq!(cwd(&home, B, "Api"), json!("/work/a"));
+        assert_eq!(page::names(&home, B), ["Api", "Site"]);
+        let none = pending_text(&home);
+        assert!(
+            none.contains("work: nothing waits for a decision"),
+            "{none}"
+        );
+        let log = log_text(&home);
+        assert!(log.contains("Api (environment)"), "{log}");
+
+        // A decision that names no account, or no environment that waits, says so.
+        let err = cli(
+            &home,
+            &["claude", "sync", "decide", "work", "--use", "env:api", "-y"],
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("names no account"), "{err:#}");
+        let err = cli(
+            &home,
+            &[
+                "claude",
+                "sync",
+                "decide",
+                "work",
+                "--keep-apart",
+                "env:api",
+                "-y",
+            ],
+        )
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("no environment \"env:api\" differs"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn the_words_of_the_sync_commands_cover_environments() {
+        use clap::CommandFactory;
+        let root = Cli::command();
+        let claude = root.find_subcommand("claude").unwrap();
+        let mut texts = Vec::new();
+        help_texts(claude.find_subcommand("sync").unwrap(), &mut texts);
+        let about_tasks: Vec<&String> = texts
+            .iter()
+            .filter(|text| text.contains("scheduled task"))
+            .collect();
+        assert!(!about_tasks.is_empty());
+        for text in about_tasks {
+            assert!(text.contains("environment"), "{text}");
+        }
+        for words in [
+            chatkeep::claude_cmd::WATCH_START,
+            chatkeep::claude_cmd::AUTO_ON_HINT,
+        ] {
+            assert!(words.contains("environments"), "{words}");
+        }
+        let overview = chatkeep::ui::help_text(chatkeep::ui::Theme::plain(), 200);
+        assert!(overview.contains("environments"), "{overview}");
+        // No profile can carry the name of the command that puts a backup back.
+        let named = sync::set_profile(
+            &Home::new().rt,
+            "restore-environments",
+            &["a".to_string(), "b".to_string()],
+        )
+        .unwrap_err();
+        assert!(format!("{named:#}").contains("is an action"), "{named:#}");
+    }
 }

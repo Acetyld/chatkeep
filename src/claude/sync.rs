@@ -8,6 +8,9 @@
 //!
 //! A chat that an account listed at the last sync and no longer lists was deleted there. It
 //! is never added back, and it is only removed from the other accounts after the user says so.
+//!
+//! Scheduled tasks and saved environments of the desktop app sync the same way, each in its
+//! own module.
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -25,11 +28,25 @@ use crate::engine::Report;
 use crate::engine::fsops::{exists, write_atomic};
 use crate::ui;
 
+mod environments;
 mod tasks;
 
+pub use environments::{Conflict, Environments, FolderSetting, Summary, Version};
+
 /// Words `chatkeep claude sync` takes as actions, so no profile may carry them.
-const RESERVED: [&str; 11] = [
-    "profiles", "ls", "list", "set", "add", "rm", "watch", "auto", "log", "pending", "decide",
+const RESERVED: [&str; 12] = [
+    "profiles",
+    "ls",
+    "list",
+    "set",
+    "add",
+    "rm",
+    "watch",
+    "auto",
+    "log",
+    "pending",
+    "decide",
+    "restore-environments",
 ];
 
 pub fn config_path(home: &Path) -> PathBuf {
@@ -61,7 +78,8 @@ pub struct LogEntry {
     pub title: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub account: String,
-    /// `task` for a scheduled task; empty for a chat.
+    /// `task` for a scheduled task, `environment` for an environment or a note about
+    /// environments; empty for a chat.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub kind: String,
     /// `manual` for a sync someone ran, `watch` for the watcher.
@@ -215,6 +233,14 @@ pub struct Profile {
     /// alone, and that file stays as it is.
     #[serde(skip)]
     pub task_records_error: Option<String>,
+    /// What the profile records about environments, per account id rather than per member,
+    /// as members of one account share its environments.
+    #[serde(skip)]
+    pub environments: Environments,
+    /// Why what chatkeep records about environments cannot be read. Environments are then
+    /// left alone, and that file stays as it is.
+    #[serde(skip)]
+    pub environment_records_error: Option<String>,
 }
 
 /// What a profile records about scheduled tasks. It lives in its own file, so a chatkeep from
@@ -239,6 +265,12 @@ pub fn tasks_path(home: &Path) -> PathBuf {
     home.join("sync-tasks.json")
 }
 
+/// Where the environment records live, apart from the profiles for the same reason as the
+/// task records.
+pub fn environments_path(home: &Path) -> PathBuf {
+    home.join("sync-environments.json")
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
@@ -247,10 +279,16 @@ pub struct Config {
     /// tasks are left alone, and that file is not written over.
     #[serde(skip)]
     pub task_records_error: Option<String>,
+    /// The same for what chatkeep records about environments.
+    #[serde(skip)]
+    pub environment_records_error: Option<String>,
 }
 
-/// What chatkeep records about scheduled tasks, or why that cannot be read.
-fn task_records(path: &Path) -> std::result::Result<BTreeMap<String, TaskRecord>, String> {
+/// What chatkeep records about scheduled tasks or about environments, or why that cannot be
+/// read.
+fn records<T: serde::de::DeserializeOwned>(
+    path: &Path,
+) -> std::result::Result<BTreeMap<String, T>, String> {
     if !path.is_file() {
         return Ok(BTreeMap::new());
     }
@@ -270,7 +308,7 @@ pub fn load(home: &Path) -> Result<Config> {
         fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))?;
     let mut config: Config = serde_json::from_str(&raw)
         .with_context(|| format!("{} is not valid JSON", path.display()))?;
-    match task_records(&tasks_path(home)) {
+    match records::<TaskRecord>(&tasks_path(home)) {
         Err(why) => {
             for profile in config.profiles.values_mut() {
                 profile.task_records_error = Some(why.clone());
@@ -278,6 +316,22 @@ pub fn load(home: &Path) -> Result<Config> {
             config.task_records_error = Some(why);
         }
         Ok(records) => merge_task_records(&mut config, records),
+    }
+    match records::<Environments>(&environments_path(home)) {
+        Err(why) => {
+            for profile in config.profiles.values_mut() {
+                profile.environment_records_error = Some(why.clone());
+            }
+            config.environment_records_error = Some(why);
+        }
+        Ok(records) => {
+            for (name, record) in records {
+                // A profile that is gone, or an account that left it, takes its records along.
+                if let Some(profile) = config.profiles.get_mut(&name) {
+                    profile.environments = record.within(&profile.accounts);
+                }
+            }
+        }
     }
     Ok(config)
 }
@@ -309,7 +363,12 @@ pub fn save(home: &Path, config: &Config) -> Result<()> {
     // Task records go to their own file; `sync.json` holds what it always held.
     let mut chats = config.clone();
     let mut records: BTreeMap<String, TaskRecord> = BTreeMap::new();
+    let mut saved: BTreeMap<String, Environments> = BTreeMap::new();
     for (name, profile) in &mut chats.profiles {
+        let environments = std::mem::take(&mut profile.environments);
+        if !environments.is_empty() {
+            saved.insert(name.clone(), environments);
+        }
         let mut record = TaskRecord {
             base: std::mem::take(&mut profile.task_base),
             agreed: std::mem::take(&mut profile.task_agreed),
@@ -346,10 +405,18 @@ pub fn save(home: &Path, config: &Config) -> Result<()> {
     )?;
     // A records file that could not be read is not written over: what it holds is not known.
     let path = tasks_path(home);
-    if config.task_records_error.is_none() && (!records.is_empty() || path.is_file()) {
-        write_atomic(&path, serde_json::to_string_pretty(&records)?.as_bytes())?;
+    let tasks = if config.task_records_error.is_none() && (!records.is_empty() || path.is_file()) {
+        write_atomic(&path, serde_json::to_string_pretty(&records)?.as_bytes())
+    } else {
+        Ok(())
+    };
+    // The environment records are a third file, for the same reasons: they are written even
+    // when the task records could not be, and never over a file that could not be read.
+    let path = environments_path(home);
+    if config.environment_records_error.is_none() && (!saved.is_empty() || path.is_file()) {
+        write_atomic(&path, serde_json::to_string_pretty(&saved)?.as_bytes())?;
     }
-    Ok(())
+    tasks
 }
 
 fn valid_name(name: &str) -> Result<()> {
@@ -511,6 +578,9 @@ fn store_profile(rt: &Runtime, name: &str, labels: Vec<String>) -> Result<Profil
                 .collect()
         })
         .unwrap_or_default();
+    let environments = old
+        .map(|old| old.environments.clone().within(&labels))
+        .unwrap_or_default();
     let profile = Profile {
         accounts: labels,
         known,
@@ -519,6 +589,8 @@ fn store_profile(rt: &Runtime, name: &str, labels: Vec<String>) -> Result<Profil
         task_agreed: old.map(|old| old.task_agreed.clone()).unwrap_or_default(),
         task_unreadable,
         task_records_error: config.task_records_error.clone(),
+        environments,
+        environment_records_error: config.environment_records_error.clone(),
     };
     if !rt.dry_run {
         config.profiles.insert(name.to_string(), profile.clone());
@@ -672,6 +744,8 @@ pub enum Kind {
     Chat,
     /// A scheduled task of the desktop app.
     Task,
+    /// A saved environment of the desktop app.
+    Environment,
 }
 
 impl Kind {
@@ -679,6 +753,7 @@ impl Kind {
         match self {
             Self::Chat => "chat",
             Self::Task => "task",
+            Self::Environment => "environment",
         }
     }
 
@@ -686,6 +761,7 @@ impl Kind {
         match self {
             Self::Chat => ui::plural(count, "chat", "chats"),
             Self::Task => ui::plural(count, "scheduled task", "scheduled tasks"),
+            Self::Environment => ui::plural(count, "environment", "environments"),
         }
     }
 }
@@ -708,7 +784,12 @@ pub struct Step {
     /// For a scheduled task: the copies the plan was made from, so a list that changed before
     /// the plan is carried out is not written over.
     seen: Option<Seen>,
+    /// For an environment: the preset as the account lists it afterwards, or for a removal the
+    /// preset that goes. `account` is then the first profile member of the account, and
+    /// `dest` is not used: the app keeps every account's environments in one store.
+    environment: Option<Value>,
     /// The app is open with this account and would write its own copy back; this step waits.
+    /// An environment waits while the app is open at all.
     pub waits: bool,
     /// For an update: the fields that differ from the entry that wins.
     pub changed: Vec<String>,
@@ -734,20 +815,36 @@ pub enum Choice {
     Restore,
 }
 
+/// What the user wants for an environment whose accounts hold different versions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Resolution {
+    /// Give every account the version this account holds: an `account/organization`, an
+    /// account id, or the start of one. An account that deleted the environment stays
+    /// without it.
+    Use(String),
+    /// Leave every version where it is, and stop asking while none of them changes.
+    KeepApart,
+}
+
 /// A chat that waits for a decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pending {
     pub kind: Kind,
-    /// The chat id, or `task:ID` for a scheduled task.
+    /// The chat id, `task:ID` for a scheduled task, or `env:NAME` for an environment.
     pub chat: String,
     pub title: String,
-    /// `account/organization` of every account that deleted it.
+    /// `account/organization` of every account that deleted it. For an environment, every
+    /// member of such an account.
     pub deleted_in: Vec<String>,
-    /// `account/organization` of every account that still lists it.
+    /// `account/organization` of every account that still lists it. For an environment, every
+    /// member of such an account.
     pub listed_in: Vec<String>,
     /// The desktop app is open with an account that still lists it, so removing it has to
-    /// wait. Keeping it or putting it back does not.
+    /// wait. Keeping it does not. An environment waits while the app is open at all.
     pub remove_waits: bool,
+    /// For an environment: the version still listed. When the accounts that list it hold
+    /// different versions, the one used last.
+    pub environment: Option<Summary>,
 }
 
 #[derive(Debug, Clone)]
@@ -766,6 +863,17 @@ pub struct Plan {
     pub task_notes: Vec<String>,
     /// Per scheduled task the desktop app would not take, why it is not copied.
     task_refused: BTreeMap<String, String>,
+    /// Environments whose accounts hold different versions. They wait for a choice.
+    pub conflicts: Vec<Conflict>,
+    /// Why the environments of some accounts, or some environments, were left alone.
+    pub environment_notes: Vec<String>,
+    /// Per environment in `removals`, the version still listed.
+    environment_summaries: BTreeMap<String, Summary>,
+    /// The environment lists the plan was made from, so lists that changed before the plan
+    /// is carried out are not written over.
+    environments_seen: Option<environments::Seen>,
+    /// Two environment versions picked in one decision that cannot both hold.
+    environment_clash: Option<String>,
     listings: Vec<(String, PathBuf)>,
 }
 
@@ -790,15 +898,40 @@ impl Plan {
                 deleted_in: self.deleted.get(&step.chat).cloned().unwrap_or_default(),
                 listed_in: Vec::new(),
                 remove_waits: false,
+                environment: self.environment_summaries.get(&step.chat).cloned(),
             });
             if entry.title.is_empty() {
                 entry.title = step.title.clone();
             }
-            entry.listed_in.push(step.account.clone());
+            if step.kind == Kind::Environment {
+                // Every member of the account lists it: they share one list.
+                entry.listed_in.extend(self.members(&step.account));
+            } else {
+                entry.listed_in.push(step.account.clone());
+            }
             entry.remove_waits |= step.waits;
         }
         found.into_values().collect()
     }
+
+    /// The members of the profile that belong to the account of member `account`.
+    fn members(&self, account: &str) -> Vec<String> {
+        self.listings
+            .iter()
+            .filter(|(label, _)| short(label) == short(account))
+            .map(|(label, _)| label.clone())
+            .collect()
+    }
+}
+
+/// The warning for `count` environments whose accounts hold different versions.
+pub fn differ_warning(name: &str, count: usize) -> Option<String> {
+    (count > 0).then(|| {
+        format!(
+            "{} between the accounts; choose a version with chatkeep claude sync decide {name}, or in the Chatkeep app",
+            ui::plural(count, "environment differs", "environments differ")
+        )
+    })
 }
 
 fn short(account: &str) -> &str {
@@ -924,6 +1057,7 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
                     kind: Kind::Chat,
                     task: None,
                     seen: None,
+                    environment: None,
                     action: Action::Remove,
                     chat: chat.clone(),
                     title: entry.title(),
@@ -968,6 +1102,7 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
                         kind: Kind::Chat,
                         task: None,
                         seen: None,
+                        environment: None,
                         action: Action::Update,
                         chat: chat.clone(),
                         title: winner.title(),
@@ -998,6 +1133,7 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
                         kind: Kind::Chat,
                         task: None,
                         seen: None,
+                        environment: None,
                         action: Action::Add,
                         chat: chat.clone(),
                         title: winner.title(),
@@ -1016,6 +1152,16 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
     steps.extend(scheduled.steps);
     removals.extend(scheduled.removals);
     deleted.extend(scheduled.deleted);
+    let saved = environments::plan(
+        rt,
+        name,
+        &listings,
+        &profile.environments,
+        profile.environment_records_error.as_deref(),
+    );
+    steps.extend(saved.steps);
+    removals.extend(saved.removals);
+    deleted.extend(saved.deleted);
     Ok(Plan {
         name: name.to_string(),
         profile: profile.clone(),
@@ -1025,6 +1171,11 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
         without_transcript,
         task_notes: scheduled.notes,
         task_refused: scheduled.refused,
+        conflicts: saved.conflicts,
+        environment_notes: saved.notes,
+        environment_summaries: saved.summaries,
+        environments_seen: saved.seen,
+        environment_clash: saved.clash,
         listings,
     })
 }
@@ -1051,9 +1202,21 @@ fn describe(plan: &Plan, steps: &[&Step], report: &mut Report) {
 /// `remove` says the user agreed. Remembers what each account lists now, and logs every
 /// change under `source`: `manual` or `watch`.
 pub fn execute(rt: &Runtime, plan: &Plan, remove: bool, source: &str) -> Result<Report> {
+    Ok(carry_out(rt, plan, remove, source)?.0)
+}
+
+/// [`execute`], and next to the report what it says about the write of the environments, for
+/// the watcher's log.
+fn carry_out(
+    rt: &Runtime,
+    plan: &Plan,
+    remove: bool,
+    source: &str,
+) -> Result<(Report, Vec<String>)> {
     let mut report = Report::default();
     // The plan can be older than this moment (someone answered a question in between), and the
     // desktop app may hold a task list now that it did not hold then: that change waits too.
+    // An environment change is refused by the write itself when the app has started since.
     let (app_open, signed_in) = app_state(rt)?;
     let waits = |step: &Step| {
         step.waits
@@ -1069,7 +1232,7 @@ pub fn execute(rt: &Runtime, plan: &Plan, remove: bool, source: &str) -> Result<
         .steps
         .iter()
         .chain(&plan.removals)
-        .filter(|step| waits(step))
+        .filter(|step| step.kind != Kind::Environment && waits(step))
         .count();
     if waiting > 0 {
         report.warnings.push(format!(
@@ -1077,9 +1240,20 @@ pub fn execute(rt: &Runtime, plan: &Plan, remove: bool, source: &str) -> Result<
             ui::plural(waiting, "change waits", "changes wait")
         ));
     }
+    // Environments wait for the app as a whole, whichever account it is open with.
+    let saved_waiting = plan
+        .steps
+        .iter()
+        .chain(plan.removals.iter().filter(|_| remove))
+        .filter(|step| step.kind == Kind::Environment && step.waits)
+        .count();
+    report
+        .warnings
+        .extend(environments::wait_warning(saved_waiting));
     for (kind, was, were) in [
         (Kind::Chat, "chat was", "chats were"),
         (Kind::Task, "scheduled task was", "scheduled tasks were"),
+        (Kind::Environment, "environment was", "environments were"),
     ] {
         let pending: BTreeSet<&str> = plan
             .removals
@@ -1095,8 +1269,14 @@ pub fn execute(rt: &Runtime, plan: &Plan, remove: bool, source: &str) -> Result<
             ));
         }
     }
+    report
+        .warnings
+        .extend(differ_warning(&plan.name, plan.conflicts.len()));
     report.warnings.extend(plan.task_notes.iter().cloned());
     report.warnings.extend(plan.task_refused.values().cloned());
+    report
+        .warnings
+        .extend(plan.environment_notes.iter().cloned());
     if plan.without_transcript > 0 {
         report.warnings.push(format!(
             "skipped {}: no transcript on this machine, so there is nothing to open",
@@ -1104,34 +1284,84 @@ pub fn execute(rt: &Runtime, plan: &Plan, remove: bool, source: &str) -> Result<
         ));
     }
     if rt.dry_run {
-        return Ok(report);
+        let (would, failed) = rehearse_environments(rt, plan.environments_seen.as_ref(), &run);
+        if would.len() < run.len() {
+            report.applied.clear();
+            describe(plan, &would, &mut report);
+        }
+        report.warnings.extend(failed.iter().cloned());
+        return Ok((report, failed));
     }
-    let (written, failed) = write_steps(rt, &plan.name, &run, source)?;
-    if written.len() < run.len() {
+    let wrote = write_steps(
+        rt,
+        &plan.name,
+        plan.environments_seen.as_ref(),
+        &run,
+        source,
+    )?;
+    if wrote.done.len() < run.len() {
         report.applied.clear();
-        describe(plan, &written, &mut report);
+        describe(plan, &wrote.done, &mut report);
     }
-    report.warnings.extend(failed);
+    report.warnings.extend(wrote.warnings);
     remember(rt, plan)?;
-    Ok(report)
+    Ok((report, wrote.environments))
 }
 
 /// How the log names what a line is about: nothing for a chat, as before tasks were synced.
 fn log_kind(kind: Kind) -> String {
     match kind {
         Kind::Chat => String::new(),
-        Kind::Task => kind.word().to_string(),
+        Kind::Task | Kind::Environment => kind.word().to_string(),
     }
 }
 
+/// What a dry run does with the environment changes of `run`: the write of the app's storage
+/// runs every check and changes nothing. Returns the steps of `run` that would be made, and
+/// why the environments among them would not.
+fn rehearse_environments<'a>(
+    rt: &Runtime,
+    seen: Option<&environments::Seen>,
+    run: &[&'a Step],
+) -> (Vec<&'a Step>, Vec<String>) {
+    let saved: Vec<&Step> = run
+        .iter()
+        .copied()
+        .filter(|step| step.kind == Kind::Environment)
+        .collect();
+    let wrote = environments::write(rt, seen, &saved);
+    if wrote.done.len() == saved.len() {
+        return (run.to_vec(), wrote.warnings);
+    }
+    let rest = run
+        .iter()
+        .copied()
+        .filter(|step| step.kind != Kind::Environment)
+        .collect();
+    (rest, wrote.warnings)
+}
+
+/// What became of the changes of one run.
+struct Written<'a> {
+    /// The changes that were made.
+    done: Vec<&'a Step>,
+    /// Why a task list or the environments were not changed.
+    warnings: Vec<String>,
+    /// The part of `warnings` that is about the environments.
+    environments: Vec<String>,
+}
+
 /// Make the list changes of `run`, and log each one made under `source`. The chats go in one
-/// journal entry. Returns the changes that were made, and why a task list was not changed.
+/// journal entry, each task list in its own, and the environments of every account in one
+/// write of the app's storage, which keeps its own backup. `seen` is what the plan of the
+/// environment changes was made from.
 fn write_steps<'a>(
     rt: &Runtime,
     name: &str,
+    seen: Option<&environments::Seen>,
     run: &[&'a Step],
     source: &str,
-) -> Result<(Vec<&'a Step>, Vec<String>)> {
+) -> Result<Written<'a>> {
     let mut warnings = Vec::new();
     let chats: Vec<&Step> = run
         .iter()
@@ -1167,8 +1397,21 @@ fn write_steps<'a>(
             )),
         }
     }
+    // The environments last: when their write fails, the chats and tasks above stay written.
+    let saved: Vec<&Step> = run
+        .iter()
+        .copied()
+        .filter(|step| step.kind == Kind::Environment)
+        .collect();
+    let wrote = environments::write(rt, seen, &saved);
+    written.extend(wrote.done);
+    warnings.extend(wrote.warnings.iter().cloned());
     log_steps(rt, name, &written, source);
-    Ok((written, warnings))
+    Ok(Written {
+        done: written,
+        warnings,
+        environments: wrote.warnings,
+    })
 }
 
 /// Make the chat list changes of `run` in one journal entry.
@@ -1236,36 +1479,85 @@ fn log_steps(rt: &Runtime, name: &str, run: &[&Step], source: &str) {
 /// lists. Each of `choices` names a waiting chat by its id or the start of it. A removal for
 /// the account the desktop app is open with waits, as in a sync.
 pub fn decide(rt: &Runtime, name: &str, choices: &[(String, Choice)]) -> Result<Report> {
+    decide_with(rt, name, choices, &[])
+}
+
+/// What the user picked for one environment whose accounts hold different versions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Picked {
+    /// The version at this place among the versions of the environment.
+    Use(usize),
+    Apart,
+}
+
+/// The accounts that still list `chat`, one line each: an environment account under its
+/// first member, as its members share one list.
+fn per_account(chat: &Pending) -> Vec<&String> {
+    if chat.kind != Kind::Environment {
+        return chat.listed_in.iter().collect();
+    }
+    let mut found: Vec<&String> = Vec::new();
+    for member in &chat.listed_in {
+        if !found.iter().any(|known| short(known) == short(member)) {
+            found.push(member);
+        }
+    }
+    found
+}
+
+/// The one of `items` that `spec` names: its key, or the start of it.
+fn named<'a, T>(
+    items: &'a [T],
+    key: impl Fn(&T) -> &str,
+    spec: &str,
+) -> std::result::Result<&'a T, usize> {
+    let exact: Vec<&T> = items.iter().filter(|item| key(item) == spec).collect();
+    let matches = if exact.is_empty() && !spec.is_empty() {
+        items
+            .iter()
+            .filter(|item| key(item).starts_with(spec))
+            .collect()
+    } else {
+        exact
+    };
+    match matches.as_slice() {
+        [found] => Ok(*found),
+        _ => Err(matches.len()),
+    }
+}
+
+/// [`decide`], plus what the user decided for environments whose accounts hold different
+/// versions. Each of `resolutions` names such an environment by its key (`env:NAME`) or the
+/// start of it. Keeping the versions apart works at once; a version picked while the desktop
+/// app is open waits, as every change to the environments does.
+pub fn decide_with(
+    rt: &Runtime,
+    name: &str,
+    choices: &[(String, Choice)],
+    resolutions: &[(String, Resolution)],
+) -> Result<Report> {
     let home = &rt.layout.chatkeep_home;
     let config = load(home)?;
     let profile = selected(&config, Some(name))?.remove(0).1;
     let before = plan(rt, name, &profile)?;
     let pending = before.pending();
+    let see_pending = || format!("Run chatkeep claude sync pending {name} to see what waits.");
     let mut chosen: BTreeMap<String, Choice> = BTreeMap::new();
     for (spec, choice) in choices {
-        let exact: Vec<&Pending> = pending.iter().filter(|chat| chat.chat == *spec).collect();
-        let matches = if exact.is_empty() && !spec.is_empty() {
-            pending
-                .iter()
-                .filter(|chat| chat.chat.starts_with(spec.as_str()))
-                .collect()
-        } else {
-            exact
-        };
-        let [found] = matches.as_slice() else {
-            return Err(ui::hinted(
-                if matches.is_empty() {
+        let found = named(&pending, |chat| chat.chat.as_str(), spec).map_err(|matches| {
+            ui::hinted(
+                if matches == 0 {
                     format!(
-                        "no chat or scheduled task {spec:?} waits for a decision in profile {name}"
+                        "no chat, scheduled task or environment {spec:?} waits for a decision in profile {name}"
                     )
                 } else {
                     format!(
-                        "{spec:?} is the start of more than one chat or scheduled task that waits in profile {name}"
+                        "{spec:?} is the start of more than one chat, scheduled task or environment that waits in profile {name}"
                     )
                 },
-                format!("Run chatkeep claude sync pending {name} to see what waits."),
-            ));
-        };
+                see_pending(),
+            )
+        })?;
         match chosen.insert(found.chat.clone(), *choice) {
             Some(earlier) if earlier != *choice => {
                 bail!("{} got two different decisions", found.chat)
@@ -1273,10 +1565,70 @@ pub fn decide(rt: &Runtime, name: &str, choices: &[(String, Choice)]) -> Result<
             _ => {}
         }
     }
+    let mut picked: BTreeMap<String, Picked> = BTreeMap::new();
+    for (spec, resolution) in resolutions {
+        let found =
+            named(&before.conflicts, |conflict| conflict.key.as_str(), spec).map_err(|matches| {
+                ui::hinted(
+                    if matches == 0 {
+                        format!(
+                            "no environment {spec:?} differs between the accounts of profile {name}"
+                        )
+                    } else {
+                        format!(
+                            "{spec:?} is the start of more than one environment that differs in profile {name}"
+                        )
+                    },
+                    see_pending(),
+                )
+            })?;
+        let choice = match resolution {
+            Resolution::Use(account) => Picked::Use(found.version_of(account)?),
+            Resolution::KeepApart => Picked::Apart,
+        };
+        // Removing it everywhere leaves no version to pick or keep apart.
+        if chosen.get(&found.key) == Some(&Choice::Remove) {
+            bail!("environment {} got two different decisions", found.key);
+        }
+        match picked.insert(found.key.clone(), choice) {
+            Some(earlier) if earlier != choice => {
+                bail!("environment {} got two different decisions", found.key)
+            }
+            _ => {}
+        }
+    }
 
     let wants = |chat: &str, choice: Choice| chosen.get(chat) == Some(&choice);
+    let uses = |chat: &str| matches!(picked.get(chat), Some(Picked::Use(_)));
     let mut updated = profile.clone();
+    // What a put back takes off the record of an account that deleted an environment: the
+    // account, the environment, and the id its preset had there.
+    let mut unrecorded: Vec<(String, String, String)> = Vec::new();
     for chat in &pending {
+        if chat.kind == Kind::Environment {
+            let ids = environments::ids(&chat.deleted_in);
+            if wants(&chat.chat, Choice::Keep) {
+                updated
+                    .environments
+                    .kept
+                    .entry(chat.chat.clone())
+                    .or_default()
+                    .extend(ids.iter().cloned());
+            }
+            if wants(&chat.chat, Choice::Restore) {
+                for id in ids {
+                    let old = updated
+                        .environments
+                        .known
+                        .get_mut(&id)
+                        .and_then(|keys| keys.remove(&chat.chat));
+                    if let Some(old) = old {
+                        unrecorded.push((id, chat.chat.clone(), old));
+                    }
+                }
+            }
+            continue;
+        }
         if wants(&chat.chat, Choice::Keep) {
             updated
                 .kept
@@ -1292,12 +1644,46 @@ pub fn decide(rt: &Runtime, name: &str, choices: &[(String, Choice)]) -> Result<
             }
         }
     }
+    for conflict in &before.conflicts {
+        match picked.get(&conflict.key) {
+            Some(Picked::Apart) => {
+                let versions = conflict
+                    .versions
+                    .iter()
+                    .flat_map(|version| {
+                        version
+                            .ids
+                            .iter()
+                            .map(|id| (id.clone(), version.shared.clone()))
+                    })
+                    .collect();
+                updated
+                    .environments
+                    .apart
+                    .insert(conflict.key.clone(), versions);
+            }
+            Some(Picked::Use(at)) => {
+                updated
+                    .environments
+                    .chosen
+                    .insert(conflict.key.clone(), conflict.versions[*at].preset.clone());
+            }
+            None => {}
+        }
+    }
     let mut after = plan(rt, name, &updated)?;
+    if let Some(clash) = &after.environment_clash {
+        bail!("{clash}");
+    }
     // A chat without a transcript here cannot be listed again. A scheduled task cannot be
     // listed for the account the desktop app is open with, nor as a copy the app would not
-    // take. Each of them keeps waiting.
+    // take. An environment cannot be put back while its accounts hold different versions, or
+    // while the app is open. Each of them keeps waiting.
     let mut stuck: BTreeMap<&str, usize> = BTreeMap::new();
     let mut refused: Vec<String> = Vec::new();
+    let mut versions_differ = 0usize;
+    let mut app_open = 0usize;
+    let mut held_back = 0usize;
     for chat in &pending {
         let adds: Vec<&Step> = after
             .steps
@@ -1305,18 +1691,40 @@ pub fn decide(rt: &Runtime, name: &str, choices: &[(String, Choice)]) -> Result<
             .filter(|step| step.action == Action::Add && step.chat == chat.chat)
             .collect();
         let restorable = adds.iter().any(|step| !step.waits);
-        if wants(&chat.chat, Choice::Restore) && !restorable {
-            match after.task_refused.get(&chat.chat) {
-                Some(why) if adds.is_empty() => refused.push(why.clone()),
-                _ => *stuck.entry(chat.kind.word()).or_default() += 1,
+        if !wants(&chat.chat, Choice::Restore) || restorable {
+            continue;
+        }
+        if chat.kind == Kind::Environment {
+            let differ = after
+                .conflicts
+                .iter()
+                .any(|conflict| conflict.key == chat.chat)
+                || updated.environments.apart.contains_key(&chat.chat);
+            match (differ, adds.is_empty()) {
+                (true, _) => versions_differ += 1,
+                (false, false) => app_open += 1,
+                (false, true) => held_back += 1,
             }
-            for account in &chat.deleted_in {
+            for (id, key, old) in unrecorded.iter().filter(|(_, key, _)| *key == chat.chat) {
                 updated
+                    .environments
                     .known
-                    .entry(account.clone())
+                    .entry(id.clone())
                     .or_default()
-                    .insert(chat.chat.clone());
+                    .insert(key.clone(), old.clone());
             }
+            continue;
+        }
+        match after.task_refused.get(&chat.chat) {
+            Some(why) if adds.is_empty() => refused.push(why.clone()),
+            _ => *stuck.entry(chat.kind.word()).or_default() += 1,
+        }
+        for account in &chat.deleted_in {
+            updated
+                .known
+                .entry(account.clone())
+                .or_default()
+                .insert(chat.chat.clone());
         }
     }
     after.profile = updated.clone();
@@ -1326,8 +1734,12 @@ pub fn decide(rt: &Runtime, name: &str, choices: &[(String, Choice)]) -> Result<
         .iter()
         .filter(|step| !step.waits && wants(&step.chat, Choice::Remove))
         .collect();
+    // A picked version goes to every account that lists the environment, and to the ones
+    // that never had it.
     run.extend(after.steps.iter().filter(|step| {
-        step.action == Action::Add && !step.waits && wants(&step.chat, Choice::Restore)
+        !step.waits
+            && ((step.action == Action::Add && wants(&step.chat, Choice::Restore))
+                || (step.kind == Kind::Environment && uses(&step.chat)))
     }));
     let mut report = Report::default();
     describe(&before, &run, &mut report);
@@ -1337,7 +1749,7 @@ pub fn decide(rt: &Runtime, name: &str, choices: &[(String, Choice)]) -> Result<
         .iter()
         .filter(|chat| wants(&chat.chat, Choice::Keep))
     {
-        for account in &chat.listed_in {
+        for account in per_account(chat) {
             keeps
                 .entry((chat.kind.word(), account.as_str()))
                 .or_insert((chat.kind, 0))
@@ -1351,11 +1763,23 @@ pub fn decide(rt: &Runtime, name: &str, choices: &[(String, Choice)]) -> Result<
             short(account)
         ));
     }
+    let apart: Vec<&Conflict> = before
+        .conflicts
+        .iter()
+        .filter(|conflict| picked.get(&conflict.key) == Some(&Picked::Apart))
+        .collect();
+    if !apart.is_empty() {
+        report.applied.push(format!(
+            "keep {} apart ({name}): every account keeps its own version",
+            Kind::Environment.counted(apart.len())
+        ));
+    }
     // A task that is put back, but not yet for the account the desktop app is open with.
     let later = pending
         .iter()
         .filter(|chat| {
-            wants(&chat.chat, Choice::Restore)
+            chat.kind != Kind::Environment
+                && wants(&chat.chat, Choice::Restore)
                 && after
                     .steps
                     .iter()
@@ -1369,14 +1793,50 @@ pub fn decide(rt: &Runtime, name: &str, choices: &[(String, Choice)]) -> Result<
             ui::plural(later, "scheduled task is", "scheduled tasks are")
         ));
     }
-    let waiting = pending
-        .iter()
-        .filter(|chat| chat.remove_waits && wants(&chat.chat, Choice::Remove))
-        .count();
-    if waiting > 0 {
+    let waiting = |saved: bool| {
+        pending
+            .iter()
+            .filter(|chat| {
+                (chat.kind == Kind::Environment) == saved
+                    && chat.remove_waits
+                    && wants(&chat.chat, Choice::Remove)
+            })
+            .count()
+    };
+    if waiting(false) > 0 {
         report.warnings.push(format!(
             "{} for the account the desktop app is open with; quit the app and decide again",
-            ui::plural(waiting, "removal waits", "removals wait")
+            ui::plural(waiting(false), "removal waits", "removals wait")
+        ));
+    }
+    if waiting(true) > 0 {
+        report.warnings.push(format!(
+            "{} until the Claude app is quit; quit the app and decide again",
+            ui::plural(
+                waiting(true),
+                "environment removal waits",
+                "environment removals wait"
+            )
+        ));
+    }
+    let versions_waiting = picked
+        .iter()
+        .filter(|(key, choice)| {
+            matches!(choice, Picked::Use(_))
+                && after
+                    .steps
+                    .iter()
+                    .any(|step| step.kind == Kind::Environment && step.chat == **key && step.waits)
+        })
+        .count();
+    if versions_waiting > 0 {
+        report.warnings.push(format!(
+            "{} until the Claude app is quit; quit the app and decide again",
+            ui::plural(
+                versions_waiting,
+                "chosen environment version waits",
+                "chosen environment versions wait"
+            )
         ));
     }
     if let Some(count) = stuck.get(Kind::Chat.word()) {
@@ -1398,38 +1858,83 @@ pub fn decide(rt: &Runtime, name: &str, choices: &[(String, Choice)]) -> Result<
         ));
         report.warnings.extend(refused);
     }
+    if versions_differ > 0 {
+        report.warnings.push(format!(
+            "{} cannot be put back until a version is chosen: the accounts that still list {} hold different versions; choose one with chatkeep claude sync decide {name} --use KEY=ACCOUNT, or in the Chatkeep app",
+            ui::plural(versions_differ, "environment", "environments"),
+            if versions_differ == 1 { "it" } else { "them" }
+        ));
+    }
+    if app_open > 0 {
+        report.warnings.push(format!(
+            "{} cannot be put back while the Claude app is open; quit the app and decide again",
+            ui::plural(app_open, "environment", "environments")
+        ));
+    }
+    if held_back > 0 {
+        report.warnings.push(format!(
+            "{} cannot be put back right now; see why with chatkeep claude sync -n {name}",
+            ui::plural(held_back, "environment", "environments")
+        ));
+    }
+    let seen = after.environments_seen.as_ref();
     if rt.dry_run {
+        let (would, failed) = rehearse_environments(rt, seen, &run);
+        if would.len() < run.len() {
+            let keeps = report.applied.split_off(described);
+            report.applied.clear();
+            describe(&before, &would, &mut report);
+            report.applied.extend(keeps);
+        }
+        report.warnings.extend(failed);
         return Ok(report);
     }
 
-    let (written, failed) = write_steps(rt, name, &run, "manual")?;
-    if written.len() < run.len() {
+    let wrote = write_steps(rt, name, seen, &run, "manual")?;
+    if wrote.done.len() < run.len() {
         let keeps = report.applied.split_off(described);
         report.applied.clear();
-        describe(&before, &written, &mut report);
+        describe(&before, &wrote.done, &mut report);
         report.applied.extend(keeps);
     }
-    report.warnings.extend(failed);
+    report.warnings.extend(wrote.warnings);
     let at = chrono::Utc::now().to_rfc3339();
-    let entries: Vec<LogEntry> = pending
+    let keep = |chat: &str, title: &str, account: &str, kind: Kind| LogEntry {
+        at: at.clone(),
+        profile: name.to_string(),
+        action: "keep".to_string(),
+        chat: chat.to_string(),
+        title: title.to_string(),
+        account: account.to_string(),
+        kind: log_kind(kind),
+        source: "manual".to_string(),
+        changed: Vec::new(),
+        times: 1,
+    };
+    let mut entries: Vec<LogEntry> = pending
         .iter()
         .filter(|chat| wants(&chat.chat, Choice::Keep))
         .flat_map(|chat| {
-            let at = at.clone();
-            chat.listed_in.iter().map(move |account| LogEntry {
-                at: at.clone(),
-                profile: name.to_string(),
-                action: "keep".to_string(),
-                chat: chat.chat.clone(),
-                title: chat.title.clone(),
-                account: account.clone(),
-                kind: log_kind(chat.kind),
-                source: "manual".to_string(),
-                changed: Vec::new(),
-                times: 1,
-            })
+            per_account(chat)
+                .into_iter()
+                .map(|account| keep(&chat.chat, &chat.title, account, chat.kind))
         })
         .collect();
+    // Keeping versions apart: one line per account, under its first member.
+    for conflict in &apart {
+        for version in &conflict.versions {
+            for id in &version.ids {
+                if let Some(member) = version.accounts.iter().find(|member| short(member) == id) {
+                    entries.push(keep(
+                        &conflict.key,
+                        &conflict.title,
+                        member,
+                        Kind::Environment,
+                    ));
+                }
+            }
+        }
+    }
     if !entries.is_empty()
         && let Err(err) = append_log(home, &entries)
     {
@@ -1439,6 +1944,15 @@ pub fn decide(rt: &Runtime, name: &str, choices: &[(String, Choice)]) -> Result<
     if let Some(stored) = config.profiles.get_mut(name) {
         stored.known = updated.known.clone();
         stored.kept = updated.kept.clone();
+        // A picked version is not stored: once written, the accounts agree on it. What the
+        // watcher noted stays as it recorded it.
+        if stored.environment_records_error.is_none() {
+            stored.environments = Environments {
+                chosen: BTreeMap::new(),
+                noted: std::mem::take(&mut stored.environments.noted),
+                ..updated.environments.clone()
+            };
+        }
         save(home, &config)?;
     }
     remember(rt, &after)?;
@@ -1563,25 +2077,36 @@ fn remember(rt: &Runtime, plan: &Plan) -> Result<()> {
             task_agreed.insert(key, copies.keys().cloned().collect());
         }
     }
+    // Environments are on record in their own form. Without a readable record of them they
+    // were left alone, and so is the record.
+    let saved = if profile.environment_records_error.is_none() {
+        environments::remember(rt, &plan.listings, &profile.environments)
+    } else {
+        profile.environments.clone()
+    };
     if profile.known != known
         || profile.kept != kept
         || profile.task_base != task_base
         || profile.task_agreed != task_agreed
         || profile.task_unreadable != task_unreadable
+        || profile.environments != saved
     {
         profile.known = known;
         profile.kept = kept;
         profile.task_base = task_base;
         profile.task_agreed = task_agreed;
         profile.task_unreadable = task_unreadable;
+        profile.environments = saved;
         save(home, &config)?;
     }
     Ok(())
 }
 
 /// Everything a change to which means a sync may have work: the list entries of every
-/// account in a profile, the profiles themselves, whether the desktop app is open, and the
-/// account it is open with (a change that waited for that account can go once it switches).
+/// account in a profile, the profiles themselves, the files of the store the desktop app
+/// keeps its environments in, whether the desktop app is open, and the account it is open
+/// with (a change that waited for that account can go once it switches). The store itself is
+/// not read here: its files' names, sizes and times tell whether it changed.
 pub fn fingerprint(rt: &Runtime) -> Result<String> {
     let home = &rt.layout.chatkeep_home;
     let config = load(home)?;
@@ -1623,6 +2148,10 @@ pub fn fingerprint(rt: &Runtime) -> Result<String> {
             parts.push(format!("{label}={}", files.join(",")));
         }
     }
+    parts.push(format!(
+        "environments={}",
+        super::environments::stamp(&rt.layout)
+    ));
     let (app_open, signed_in) = app_state(rt)?;
     parts.push(format!("app={app_open}"));
     parts.push(format!("account={}", signed_in.unwrap_or_default()));
@@ -1630,8 +2159,9 @@ pub fn fingerprint(rt: &Runtime) -> Result<String> {
 }
 
 /// One round of the watcher: sync every profile when something changed since `last`.
-/// Additions and updates only; removals always wait for a person. Returns what it did, or
-/// `None` when nothing changed.
+/// Additions and updates only; removals always wait for a person, and so does an environment
+/// whose accounts hold different versions. Returns what it did, or `None` when nothing
+/// changed.
 pub fn watch_round(rt: &Runtime, only: Option<&str>, last: &mut String) -> Result<Option<Report>> {
     let seen = fingerprint(rt)?;
     if seen == *last {
@@ -1641,7 +2171,8 @@ pub fn watch_round(rt: &Runtime, only: Option<&str>, last: &mut String) -> Resul
     let mut report = Report::default();
     for (name, profile) in selected(&config, only)? {
         let found = plan(rt, &name, &profile)?;
-        let done = execute(rt, &found, false, "watch")?;
+        let (done, failed) = carry_out(rt, &found, false, "watch")?;
+        note_environments(rt, &found, &failed)?;
         report.applied.extend(done.applied);
         report.warnings.extend(done.warnings);
     }
@@ -1659,4 +2190,145 @@ pub fn watch_round(rt: &Runtime, only: Option<&str>, last: &mut String) -> Resul
     // The sync itself changed files; what counts as "last seen" is the state after it.
     *last = fingerprint(rt)?;
     Ok(Some(report))
+}
+
+/// What the watcher has to say about the environments of `plan`: per note, the state it
+/// stands for, the environment it is about (or nothing), and its text. `failed` is what the
+/// write of the environments said.
+fn environment_notes(plan: &Plan, failed: &[String]) -> Vec<(String, String, String)> {
+    let name = &plan.name;
+    let mut notes: Vec<(String, String, String)> = plan
+        .environment_notes
+        .iter()
+        .chain(failed)
+        .map(|text| (format!("note:{text}"), String::new(), text.clone()))
+        .collect();
+    let waiting = plan
+        .steps
+        .iter()
+        .filter(|step| step.kind == Kind::Environment && step.waits)
+        .count();
+    if let Some(text) = environments::wait_warning(waiting) {
+        notes.push((format!("wait:{text}"), String::new(), text));
+    }
+    for conflict in &plan.conflicts {
+        notes.push((
+            format!("differs:{}", conflict.state()),
+            conflict.key.clone(),
+            format!(
+                "environment {} differs between the accounts; choose a version with chatkeep claude sync decide {name}, or in the Chatkeep app",
+                conflict.title
+            ),
+        ));
+    }
+    for chat in plan
+        .pending()
+        .iter()
+        .filter(|chat| chat.kind == Kind::Environment)
+    {
+        notes.push((
+            format!("deleted:{}:{}", chat.chat, chat.deleted_in.join(",")),
+            chat.chat.clone(),
+            format!(
+                "environment {} was deleted in one account and is still listed in another; decide with chatkeep claude sync decide {name}, or in the Chatkeep app",
+                chat.title
+            ),
+        ));
+    }
+    notes
+}
+
+/// Log what the watcher has to say about environments, each note once while its state lasts:
+/// a conflict that stays the same is not logged again every round. Which states were logged
+/// is on record with the environments; without a readable record nothing is noted.
+fn note_environments(rt: &Runtime, plan: &Plan, failed: &[String]) -> Result<()> {
+    if rt.dry_run {
+        return Ok(());
+    }
+    let notes = environment_notes(plan, failed);
+    let home = &rt.layout.chatkeep_home;
+    let mut config = load(home)?;
+    let Some(profile) = config.profiles.get_mut(&plan.name) else {
+        return Ok(());
+    };
+    if profile.environment_records_error.is_some() {
+        return Ok(());
+    }
+    let at = chrono::Utc::now().to_rfc3339();
+    let fresh: Vec<LogEntry> = notes
+        .iter()
+        .filter(|(state, _, _)| !profile.environments.noted.contains(state))
+        .map(|(_, chat, text)| LogEntry {
+            at: at.clone(),
+            profile: plan.name.clone(),
+            action: "note".to_string(),
+            chat: chat.clone(),
+            title: text.clone(),
+            account: String::new(),
+            kind: Kind::Environment.word().to_string(),
+            source: "watch".to_string(),
+            changed: Vec::new(),
+            times: 1,
+        })
+        .collect();
+    if let Err(err) = append_log(home, &fresh) {
+        ui::warn(&format!("the sync log was not written: {err:#}"));
+    }
+    let states: BTreeSet<String> = notes.into_iter().map(|(state, _, _)| state).collect();
+    if profile.environments.noted != states {
+        profile.environments.noted = states;
+        save(home, &config)?;
+    }
+    Ok(())
+}
+
+/// Put the newest backup of the desktop app's environments back: its page storage and the
+/// file that mirrors it, as they were before the last sync that changed them. The app must
+/// be quit. After that the profiles no longer hold what their accounts agreed on, so
+/// environments that differ wait for a choice instead of being brought in step again.
+pub fn restore_environments(rt: &Runtime) -> Result<Report> {
+    let backup = match environments::restore(rt) {
+        Ok(backup) => backup,
+        Err(err) => bail!("{err}"),
+    };
+    let shown = ui::home_relative(&backup.display().to_string());
+    let mut report = Report::default();
+    report.applied.push(format!(
+        "put the Claude app's environments back from the backup in {shown}"
+    ));
+    if rt.dry_run {
+        return Ok(report);
+    }
+    let home = &rt.layout.chatkeep_home;
+    let mut config = load(home)?;
+    if config.environment_records_error.is_none() {
+        let mut held = false;
+        for profile in config.profiles.values_mut() {
+            held |= !profile.environments.base.is_empty();
+            profile.environments.forget_agreements();
+        }
+        if held {
+            save(home, &config)?;
+            report.warnings.push(
+                "environments that now differ between the accounts of a sync profile wait for your choice; chatkeep claude sync pending shows them"
+                    .to_string(),
+            );
+        }
+    }
+    let note = LogEntry {
+        at: chrono::Utc::now().to_rfc3339(),
+        profile: String::new(),
+        action: "note".to_string(),
+        chat: String::new(),
+        title: format!("put the Claude app's environments back from the backup in {shown}"),
+        account: String::new(),
+        kind: Kind::Environment.word().to_string(),
+        source: "manual".to_string(),
+        changed: Vec::new(),
+        times: 1,
+    };
+    if let Err(err) = append_log(home, &[note]) {
+        ui::warn(&format!("the sync log was not written: {err:#}"));
+    }
+    Ok(report)
 }
