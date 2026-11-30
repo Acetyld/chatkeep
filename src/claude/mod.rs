@@ -7,6 +7,7 @@ pub mod autosync;
 pub mod config;
 pub mod desktop;
 pub mod doctor;
+pub mod environments;
 pub mod identity;
 pub mod index;
 pub mod live;

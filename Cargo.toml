@@ -38,9 +38,11 @@ base64 = "0.23.1"
 console = "0.16"
 unicode-width = "0.2"
 sysinfo = { version = "0.38.4", default-features = false, features = ["system"] }
+rusty-leveldb = "3.0.3"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.5", features = ["fs"] }
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging"] }
