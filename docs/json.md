@@ -963,24 +963,24 @@ while another account of the profile still lists them, and the environments whos
 different versions. One result, `tool: "claude"`. `data` is `{"profiles": [...]}`, one row per
 sync profile:
 
-| Field       | Type           | Meaning                                                              |
-| ----------- | -------------- | -------------------------------------------------------------------- |
-| `name`      | string         | The sync profile.                                                    |
-| `error`     | string or null | Why this profile could not be read. The two lists are then empty.    |
-| `chats`     | array          | The chats, scheduled tasks and environments that wait, see below.    |
-| `conflicts` | array          | The environments whose accounts hold different versions, see below.  |
+| Field       | Type           | Meaning                                                             |
+| ----------- | -------------- | ------------------------------------------------------------------- |
+| `name`      | string         | The sync profile.                                                   |
+| `error`     | string or null | Why this profile could not be read. The two lists are then empty.   |
+| `chats`     | array          | The chats, scheduled tasks and environments that wait, see below.   |
+| `conflicts` | array          | The environments whose accounts hold different versions, see below. |
 
 Each chat, scheduled task or environment in `chats`:
 
-| Field          | Type            | Meaning                                                                                              |
-| -------------- | --------------- | ---------------------------------------------------------------------------------------------------- |
-| `kind`         | string          | `chat`, `task` for a scheduled task of the desktop app, or `environment` for a saved environment.    |
-| `chat`         | string          | The chat id, `task:ID` for a task, or `env:NAME` for an environment; pass it to `claude sync decide`. |
-| `title`        | string or null  | The chat title, or the name of the scheduled task or the environment.                                |
-| `deleted_in`   | array of string | The `account/organization` of every account that deleted it.                                         |
-| `listed_in`    | array of string | The `account/organization` of every account that still lists it.                                     |
+| Field          | Type            | Meaning                                                                                                                                                   |
+| -------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind`         | string          | `chat`, `task` for a scheduled task of the desktop app, or `environment` for a saved environment.                                                         |
+| `chat`         | string          | The chat id, `task:ID` for a task, or `env:NAME` for an environment; pass it to `claude sync decide`.                                                     |
+| `title`        | string or null  | The chat title, or the name of the scheduled task or the environment.                                                                                     |
+| `deleted_in`   | array of string | The `account/organization` of every account that deleted it.                                                                                              |
+| `listed_in`    | array of string | The `account/organization` of every account that still lists it.                                                                                          |
 | `remove_waits` | bool            | Removing it has to wait: the desktop app is open with such an account. For an environment: the desktop app is open at all, and putting it back waits too. |
-| `environment`  | object or null  | For an environment: the version still listed, as an [environment](#environment). Null for a chat or a task. |
+| `environment`  | object or null  | For an environment: the version still listed, as an [environment](#environment). Null for a chat or a task.                                               |
 
 An environment is one saved environment of the Code tab of the desktop app. Its key is `env:`
 plus its name, trimmed and in lower case: accounts hold the same environment when they hold one
@@ -990,16 +990,16 @@ account.
 
 Each entry of `conflicts`:
 
-| Field           | Type            | Meaning                                                                                              |
-| --------------- | --------------- | ---------------------------------------------------------------------------------------------------- |
-| `key`           | string          | `env:NAME`; pass it to `claude sync decide --use` or `--keep-apart`.                                 |
-| `kind`          | string          | Always `environment`.                                                                                |
-| `title`         | string          | The name of the environment, as the version used last spells it.                                     |
-| `agreed_before` | bool            | The accounts held one version at an earlier sync and changed it differently since.                   |
-| `waits`         | bool            | Choosing a version cannot be carried out now: the desktop app is open. Keeping them apart can.       |
-| `differs`       | array of string | The fields of the [environment](#environment) that are not the same in every version: `name`, `target`, `cwd`, `folders`, `folder_settings`, `model`, `effort`, `worktree`, `fast_mode`, and `other` for a difference those fields do not show. |
+| Field           | Type            | Meaning                                                                                                                                                                                                                                                                                 |
+| --------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `key`           | string          | `env:NAME`; pass it to `claude sync decide --use` or `--keep-apart`.                                                                                                                                                                                                                    |
+| `kind`          | string          | Always `environment`.                                                                                                                                                                                                                                                                   |
+| `title`         | string          | The name of the environment, as the version used last spells it.                                                                                                                                                                                                                        |
+| `agreed_before` | bool            | The accounts held one version at an earlier sync and changed it differently since.                                                                                                                                                                                                      |
+| `waits`         | bool            | Choosing a version cannot be carried out now: the desktop app is open. Keeping them apart can.                                                                                                                                                                                          |
+| `differs`       | array of string | The fields of the [environment](#environment) that are not the same in every version: `name`, `target`, `cwd`, `folders`, `folder_settings`, `model`, `effort`, `worktree`, `fast_mode`, and `other` for a difference those fields do not show.                                         |
 | `also_changes`  | array of string | Always present. The names of other environments, in any account of the profile, whose model, effort, chip level or fast mode would change when one of the versions is picked: they start in the same folder as that version in an account that would get it. Empty when there are none. |
-| `versions`      | array           | The versions, the one used last first. Each is `{"accounts": [...], "environment": {...}}`: the `account/organization` of every account that holds it, and the [environment](#environment) itself. |
+| `versions`      | array           | The versions, the one used last first. Each is `{"accounts": [...], "environment": {...}}`: the `account/organization` of every account that holds it, and the [environment](#environment) itself.                                                                                      |
 
 `versions` holds one version when every account that lists the environment agrees, and it cannot
 be copied to another account: an environment there starts in the same folder with another model
@@ -1010,18 +1010,18 @@ itself until it is picked too, kept apart, or every account holds one version of
 
 #### Environment
 
-| Field             | Type            | Meaning                                                                                  |
-| ----------------- | --------------- | ---------------------------------------------------------------------------------------- |
-| `name`            | string          | The name.                                                                                |
-| `target`          | string or null  | Where a session runs: `local` for a folder on this computer, `ssh` for one on another.   |
-| `cwd`             | string or null  | The folder a session starts in.                                                          |
-| `folders`         | array of string | More folders a session may use.                                                          |
-| `folder_settings` | object          | Per folder path: `{"worktree": bool or null, "branch": string or null}`.                 |
-| `model`           | string or null  | The model id.                                                                            |
-| `effort`          | string or null  | The effort level.                                                                        |
-| `worktree`        | bool or null    | Whether a session works in a worktree.                                                   |
-| `fast_mode`       | bool or null    | Whether fast mode is on.                                                                 |
-| `last_used`       | time or null    | When a session last started with it; the newest time of the accounts that hold it.       |
+| Field             | Type            | Meaning                                                                                |
+| ----------------- | --------------- | -------------------------------------------------------------------------------------- |
+| `name`            | string          | The name.                                                                              |
+| `target`          | string or null  | Where a session runs: `local` for a folder on this computer, `ssh` for one on another. |
+| `cwd`             | string or null  | The folder a session starts in.                                                        |
+| `folders`         | array of string | More folders a session may use.                                                        |
+| `folder_settings` | object          | Per folder path: `{"worktree": bool or null, "branch": string or null}`.               |
+| `model`           | string or null  | The model id.                                                                          |
+| `effort`          | string or null  | The effort level.                                                                      |
+| `worktree`        | bool or null    | Whether a session works in a worktree.                                                 |
+| `fast_mode`       | bool or null    | Whether fast mode is on.                                                               |
+| `last_used`       | time or null    | When a session last started with it; the newest time of the accounts that hold it.     |
 
 ```json
 {
@@ -1039,7 +1039,9 @@ itself until it is picked too, kept apart, or every account holds one version of
       "also_changes": ["Api tests"],
       "versions": [
         {
-          "accounts": ["9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d"],
+          "accounts": [
+            "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d"
+          ],
           "environment": {
             "name": "Api",
             "target": "local",
@@ -1054,7 +1056,9 @@ itself until it is picked too, kept apart, or every account holds one version of
           }
         },
         {
-          "accounts": ["5d2c8e11-0b7a-4c3e-9a51-6a1f1f0c2b77/77c1d9a2-51f0-4a3b-8e0d-2f1b6d3c9a10"],
+          "accounts": [
+            "5d2c8e11-0b7a-4c3e-9a51-6a1f1f0c2b77/77c1d9a2-51f0-4a3b-8e0d-2f1b6d3c9a10"
+          ],
           "environment": {
             "name": "Api",
             "target": "local",
@@ -1122,11 +1126,11 @@ was. It also fails with `failed` while the desktop app is open, and when there i
 
 It answers with a report, title `Restore environments (Claude Code)`, plus `backup`:
 
-| Field       | Type           | Meaning                                                                                  |
-| ----------- | -------------- | ---------------------------------------------------------------------------------------- |
-| `path`      | string         | The folder of the backup that is put back.                                               |
-| `taken_at`  | time or null   | When that backup was taken: the moment the page storage goes back to.                    |
-| `kept_path` | string or null | The backup made of what was there until now. Null in a dry run (`-n`).                   |
+| Field       | Type           | Meaning                                                                |
+| ----------- | -------------- | ---------------------------------------------------------------------- |
+| `path`      | string         | The folder of the backup that is put back.                             |
+| `taken_at`  | time or null   | When that backup was taken: the moment the page storage goes back to.  |
+| `kept_path` | string or null | The backup made of what was there until now. Null in a dry run (`-n`). |
 
 With `-n` nothing changes: `applied` and `backup` say which backup it would take. After a real
 run the sync profiles no longer hold which version their accounts agreed on: environments that
@@ -1155,18 +1159,18 @@ differ are in `conflicts` of `claude sync pending`, and no sync picks one of the
 
 One result, `tool: "claude"`. `data` is `{"entries": [...]}`, the newest N, oldest first:
 
-| Field     | Type            | Meaning                                                                                  |
-| --------- | --------------- | ---------------------------------------------------------------------------------------- |
-| `at`      | time or null    | When (the last time, for a repeated change).                                             |
-| `profile` | string or null  | The sync profile.                                                                        |
-| `action`  | string          | `add`, `update`, `remove`, `keep`, or `note` (from the watcher, or about a backup).      |
-| `chat`    | string or null  | The chat id, `task:ID` for a scheduled task, or `env:NAME` for an environment.           |
-| `title`   | string or null  | The chat title, the name of the task or the environment, or the text of a note.          |
+| Field     | Type            | Meaning                                                                                                                         |
+| --------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `at`      | time or null    | When (the last time, for a repeated change).                                                                                    |
+| `profile` | string or null  | The sync profile.                                                                                                               |
+| `action`  | string          | `add`, `update`, `remove`, `keep`, or `note` (from the watcher, or about a backup).                                             |
+| `chat`    | string or null  | The chat id, `task:ID` for a scheduled task, or `env:NAME` for an environment.                                                  |
+| `title`   | string or null  | The chat title, the name of the task or the environment, or the text of a note.                                                 |
 | `account` | string or null  | The `account/organization` whose list changed. For an environment, the first member of the profile that belongs to the account. |
-| `kind`    | string          | `chat`, `task` for a scheduled task, or `environment`. A note about environments has `environment` too. |
-| `source`  | string          | `manual` for a sync someone ran, `watch` for the watcher.                                |
-| `changed` | array of string | For an update: what differed, e.g. `title`.                                              |
-| `times`   | int             | How often this happened in a row.                                                        |
+| `kind`    | string          | `chat`, `task` for a scheduled task, or `environment`. A note about environments has `environment` too.                         |
+| `source`  | string          | `manual` for a sync someone ran, `watch` for the watcher.                                                                       |
+| `changed` | array of string | For an update: what differed, e.g. `title`.                                                                                     |
+| `times`   | int             | How often this happened in a row.                                                                                               |
 
 For an environment, `changed` holds the parts of it that differed: `name`, `target` (where it
 runs: the folder and what goes with it) and `settings` (model, effort, worktree and the like). A
@@ -1344,17 +1348,17 @@ Example (`chatkeep mv -n --json --profile default ~/projects/auth /tmp/new`):
 
 ### Per command
 
-| Command                                                                                                                                                            | Result `tool`        | `data`                                                          |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------- | --------------------------------------------------------------- |
-| `mv`, `cp`, `rm`, `combine`, `export`, `import`                                                                                                                    | each tool it ran for | Report                                                          |
-| `split`                                                                                                                                                            | each tool it ran for | Report plus `chats`, see [split](#split)                        |
-| `cursor save`, `cursor rx`, `cursor cache clear`                                                                                                                   | `cursor`             | Report                                                          |
-| `claude accounts cp`, `claude accounts name`, `claude accounts prune`, `claude cache clear`, `claude sync`, `claude sync set`, `claude sync add`, `claude sync rm` | `claude`             | Report                                                          |
-| `claude sync decide`                                                                                                                                               | `claude`             | Report                                                          |
+| Command                                                                                                                                                            | Result `tool`        | `data`                                                               |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------- | -------------------------------------------------------------------- |
+| `mv`, `cp`, `rm`, `combine`, `export`, `import`                                                                                                                    | each tool it ran for | Report                                                               |
+| `split`                                                                                                                                                            | each tool it ran for | Report plus `chats`, see [split](#split)                             |
+| `cursor save`, `cursor rx`, `cursor cache clear`                                                                                                                   | `cursor`             | Report                                                               |
+| `claude accounts cp`, `claude accounts name`, `claude accounts prune`, `claude cache clear`, `claude sync`, `claude sync set`, `claude sync add`, `claude sync rm` | `claude`             | Report                                                               |
+| `claude sync decide`                                                                                                                                               | `claude`             | Report                                                               |
 | `claude sync restore-environments`                                                                                                                                 | `claude`             | Report plus `backup`, see [there](#claude-sync-restore-environments) |
-| `claude sync auto on`, `claude sync auto off`                                                                                                                      | `claude`             | Report plus `auto` (the status afterwards)                      |
-| `queue rm`, `queue clear`, `queue retry`                                                                                                                           | `null`               | Report: one `applied` line per entry, `"<verb> <id> <command>"` |
-| `queue execute`                                                                                                                                                    | `null`               | Report plus `entries`, see [queue execute](#queue-execute)      |
+| `claude sync auto on`, `claude sync auto off`                                                                                                                      | `claude`             | Report plus `auto` (the status afterwards)                           |
+| `queue rm`, `queue clear`, `queue retry`                                                                                                                           | `null`               | Report: one `applied` line per entry, `"<verb> <id> <command>"`      |
+| `queue execute`                                                                                                                                                    | `null`               | Report plus `entries`, see [queue execute](#queue-execute)           |
 
 Notes:
 
