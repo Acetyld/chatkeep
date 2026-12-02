@@ -3741,3 +3741,416 @@ mod environments {
         assert!(saved.contains(THIRD), "{saved}");
     }
 }
+
+/// The desktop app holds one organization of an account at a time. Its log says which, and
+/// only that organization's lists wait.
+mod organizations {
+    use super::*;
+
+    /// What the fake home holds: account C with its organizations `org-c` and `org-other`,
+    /// and account A, all three in profile `orgs` and in step on one chat.
+    struct Orgs {
+        open: PathBuf,
+        other: PathBuf,
+        elsewhere: PathBuf,
+    }
+
+    impl Orgs {
+        fn chat(dir: &Path) -> PathBuf {
+            dir.join("local_one.json")
+        }
+
+        fn title(dir: &Path) -> String {
+            let json: Value =
+                serde_json::from_str(&fs::read_to_string(Self::chat(dir)).unwrap()).unwrap();
+            json["title"].as_str().unwrap().to_string()
+        }
+
+        /// Account A renames the chat: the newest entry, so both organizations of C follow.
+        fn rename_elsewhere(&self, title: &str, at: u64) {
+            retitle(&Self::chat(&self.elsewhere), title, at);
+        }
+    }
+
+    fn orgs(home: &Home) -> Orgs {
+        let app = home.folder("app");
+        home.session(&app, THIRD);
+        let folder = |account: &str, org: &str| {
+            let file = home.desktop_entry(account, org, "one", THIRD, &app);
+            touch(&file, 100);
+            file.parent().unwrap().to_path_buf()
+        };
+        let found = Orgs {
+            open: folder(C, "org-c"),
+            other: folder(C, "org-other"),
+            elsewhere: folder(A, "org-a"),
+        };
+        let specs = [
+            "cccc/org-c".to_string(),
+            "cccc/org-other".to_string(),
+            "aaaa".to_string(),
+        ];
+        sync::set_profile(&home.rt, "orgs", &specs).unwrap();
+        sync_orgs(home, false);
+        found
+    }
+
+    fn planned(home: &Home) -> sync::Plan {
+        let config = sync::load(&home.rt.layout.chatkeep_home).unwrap();
+        sync::plan(&home.rt, "orgs", &config.profiles["orgs"]).unwrap()
+    }
+
+    fn sync_orgs(home: &Home, remove: bool) -> chatkeep::engine::Report {
+        sync::execute(&home.rt, &planned(home), remove, "manual").unwrap()
+    }
+
+    fn says(report: &chatkeep::engine::Report, words: &str) -> bool {
+        report.warnings.iter().any(|line| line.contains(words))
+    }
+
+    /// The app is open with C, and its log does not say beyond doubt which organization it
+    /// holds: both of them wait, as before chatkeep read the log.
+    fn the_whole_account_waits(home: &Home, lists: &Orgs) {
+        lists.rename_elsewhere("Renamed in A", 500);
+        let report = sync_orgs(home, false);
+        assert!(
+            says(
+                &report,
+                "2 changes wait for the account the desktop app is open with"
+            ),
+            "{:?}",
+            report.warnings
+        );
+        assert_eq!(Orgs::title(&lists.open), "Chat one");
+        assert_eq!(Orgs::title(&lists.other), "Chat one");
+    }
+
+    #[test]
+    fn the_other_organization_is_updated_while_the_app_is_open_with_one() {
+        let mut home = Home::new();
+        let lists = orgs(&home);
+        write_tasks(&lists.elsewhere, &[task("mail", "0 12 * * *", None)], 200);
+        write_tasks(&lists.open, &[], 100);
+        write_tasks(&lists.other, &[], 100);
+        home.app_open_with(C, "org-c");
+        lists.rename_elsewhere("Renamed in A", 500);
+
+        let report = sync_orgs(&home, false);
+        // The organization the app does not hold gets the title and the task now.
+        assert_eq!(Orgs::title(&lists.other), "Renamed in A");
+        assert_eq!(task_ids(&lists.other), ["mail"]);
+        // The one it holds waits: the app would write its own copy back.
+        assert_eq!(Orgs::title(&lists.open), "Chat one");
+        assert!(task_ids(&lists.open).is_empty());
+        assert!(
+            says(
+                &report,
+                "2 changes wait for the organization the desktop app is open with"
+            ),
+            "{:?}",
+            report.warnings
+        );
+        assert_eq!(
+            planned(&home).waiting(),
+            [sync::Waiting {
+                account: format!("{C}/org-c"),
+                changes: 2,
+                reason: sync::WaitReason::AppOpen,
+            }]
+        );
+
+        // Once the app is quit, the open organization follows.
+        home.running(Vec::new());
+        sync_orgs(&home, false);
+        assert_eq!(Orgs::title(&lists.open), "Renamed in A");
+        assert_eq!(task_ids(&lists.open), ["mail"]);
+        assert!(planned(&home).waiting().is_empty());
+    }
+
+    #[test]
+    fn a_removal_reaches_the_other_organization_and_waits_for_the_open_one() {
+        let mut home = Home::new();
+        let lists = orgs(&home);
+        home.app_open_with(C, "org-c");
+        fs::remove_file(Orgs::chat(&lists.elsewhere)).unwrap();
+
+        let waiting = planned(&home).pending();
+        assert_eq!(waiting.len(), 1);
+        assert!(waiting[0].remove_waits);
+        sync_orgs(&home, true);
+        assert!(!Orgs::chat(&lists.other).exists());
+        assert!(Orgs::chat(&lists.open).exists());
+
+        home.running(Vec::new());
+        sync_orgs(&home, true);
+        assert!(!Orgs::chat(&lists.open).exists());
+    }
+
+    #[test]
+    fn a_log_from_before_the_app_started_is_not_believed() {
+        let mut home = Home::new();
+        let lists = orgs(&home);
+        home.app_open_with(C, "org-c");
+        // Every line is of an earlier run of the app.
+        let old: Vec<(i64, String)> = home
+            .load_lines(C, "org-c")
+            .into_iter()
+            .map(|line| (APP_START - 60, line))
+            .collect();
+        home.app_log("main.log", &old);
+        the_whole_account_waits(&home, &lists);
+    }
+
+    #[test]
+    fn a_log_about_another_account_is_not_believed() {
+        let mut home = Home::new();
+        let lists = orgs(&home);
+        // The log says the app loaded A; its settings say it is signed in with C.
+        home.app_open_with(A, "org-c");
+        home.app_started(7, C, APP_START);
+        the_whole_account_waits(&home, &lists);
+    }
+
+    #[test]
+    fn a_switch_that_has_not_finished_is_not_believed() {
+        let mut home = Home::new();
+        let lists = orgs(&home);
+        home.app_open_with(C, "org-c");
+        let mut lines: Vec<(i64, String)> = home
+            .load_lines(C, "org-c")
+            .into_iter()
+            .map(|line| (APP_START + 1, line))
+            .collect();
+        // The app said it leaves org-c, and has not said yet that it read the next list.
+        lines.extend(
+            Home::switch_lines("org-c", "org-other")
+                .into_iter()
+                .map(|line| (APP_START + 90, line)),
+        );
+        home.app_log("main.log", &lines);
+        the_whole_account_waits(&home, &lists);
+    }
+
+    #[test]
+    fn a_load_that_has_not_finished_is_not_believed() {
+        let mut home = Home::new();
+        let lists = orgs(&home);
+        home.app_open_with(C, "org-c");
+        // Only the first line of a load: the app still saves what it held before.
+        let first = home.load_lines(C, "org-other").remove(0);
+        home.app_log("main.log", &[(APP_START + 1, first)]);
+        the_whole_account_waits(&home, &lists);
+    }
+
+    #[test]
+    fn without_a_log_the_whole_account_waits() {
+        let mut home = Home::new();
+        let lists = orgs(&home);
+        home.app_open_with(C, "org-c");
+        fs::remove_dir_all(home.rt.layout.desktop_logs_dir.clone().unwrap()).unwrap();
+        the_whole_account_waits(&home, &lists);
+    }
+
+    #[test]
+    fn a_start_note_of_another_process_is_not_believed() {
+        let mut home = Home::new();
+        let lists = orgs(&home);
+        home.app_open_with(C, "org-c");
+        // The app that runs is not the one whose start its settings note: that note is left
+        // over, and so the lines after it may be of an earlier run.
+        home.running(vec![process(8, DESKTOP_APP)]);
+        the_whole_account_waits(&home, &lists);
+    }
+
+    #[test]
+    fn the_open_organization_is_found_in_an_older_part_of_the_log() {
+        let mut home = Home::new();
+        let lists = orgs(&home);
+        home.app_open_with(C, "org-c");
+        // The app has run for days: the load is in the part of the log that was set aside.
+        let load: Vec<(i64, String)> = home
+            .load_lines(C, "org-c")
+            .into_iter()
+            .map(|line| (APP_START + 1, line))
+            .collect();
+        home.app_log("main1.log", &load);
+        home.app_log(
+            "main.log",
+            &[(
+                APP_START + 5000,
+                "LocalSessions.getPrChecks: cwd=".to_string(),
+            )],
+        );
+        lists.rename_elsewhere("Renamed in A", 500);
+        sync_orgs(&home, false);
+        assert_eq!(Orgs::title(&lists.other), "Renamed in A");
+        assert_eq!(Orgs::title(&lists.open), "Chat one");
+    }
+
+    #[test]
+    fn a_chat_that_still_runs_in_the_organization_that_was_left_is_skipped() {
+        let mut home = Home::new();
+        let lists = orgs(&home);
+        home.app_open_with(C, "org-c");
+        // The chat has a process: the app may have kept it running when it left org-other,
+        // and then it goes on writing its entry there.
+        let live = home.rt.layout.live_dir();
+        fs::create_dir_all(&live).unwrap();
+        fs::write(
+            live.join("42.json"),
+            json!({"pid": 42, "sessionId": THIRD, "cwd": home.root, "name": "Busy"}).to_string(),
+        )
+        .unwrap();
+        home.running(vec![
+            process(7, DESKTOP_APP),
+            process(42, "/x/versions/2.1.0"),
+        ]);
+        lists.rename_elsewhere("Renamed in A", 500);
+
+        let report = sync_orgs(&home, false);
+        assert_eq!(Orgs::title(&lists.other), "Chat one");
+        assert!(
+            says(&report, "skipped 1 change to a chat that still runs"),
+            "{:?}",
+            report.warnings
+        );
+        let waiting = planned(&home).waiting();
+        assert!(
+            waiting.contains(&sync::Waiting {
+                account: format!("{C}/org-other"),
+                changes: 1,
+                reason: sync::WaitReason::ChatRunning,
+            }),
+            "{waiting:?}"
+        );
+
+        // The chat stops: the watcher notices without any list changing, and updates it.
+        let mut last = sync::fingerprint(&home.rt).unwrap();
+        home.running(vec![process(7, DESKTOP_APP)]);
+        assert!(
+            sync::watch_round(&home.rt, None, &mut last)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(Orgs::title(&lists.other), "Renamed in A");
+    }
+
+    /// The app switches to `organization` of C: its log says so in full.
+    fn switch_to(home: &Home, from: &str, organization: &str) {
+        let mut lines: Vec<(i64, String)> = home
+            .load_lines(C, from)
+            .into_iter()
+            .map(|line| (APP_START + 1, line))
+            .collect();
+        lines.extend(
+            Home::switch_lines(from, organization)
+                .into_iter()
+                .chain(home.load_lines(C, organization))
+                .map(|line| (APP_START + 90, line)),
+        );
+        home.app_log("main.log", &lines);
+    }
+
+    #[test]
+    fn a_list_the_app_opened_after_the_plan_is_left_alone() {
+        let mut home = Home::new();
+        let lists = orgs(&home);
+        home.app_open_with(C, "org-c");
+        lists.rename_elsewhere("Renamed in A", 500);
+        let plan = planned(&home);
+
+        // Between the plan and the write, the app switches to the other organization.
+        switch_to(&home, "org-c", "org-other");
+        let report = sync::execute(&home.rt, &plan, false, "manual").unwrap();
+        assert!(report.applied.is_empty(), "{:?}", report.applied);
+        assert_eq!(Orgs::title(&lists.other), "Chat one");
+        assert_eq!(Orgs::title(&lists.open), "Chat one");
+
+        // The next sync sees the switch: the organization that was left is free now.
+        sync_orgs(&home, false);
+        assert_eq!(Orgs::title(&lists.open), "Renamed in A");
+        assert_eq!(Orgs::title(&lists.other), "Chat one");
+    }
+
+    #[test]
+    fn the_watcher_runs_when_the_app_switches_organizations() {
+        let mut home = Home::new();
+        let lists = orgs(&home);
+        home.app_open_with(C, "org-c");
+        lists.rename_elsewhere("Renamed in A", 500);
+        let mut last = String::new();
+        sync::watch_round(&home.rt, None, &mut last)
+            .unwrap()
+            .unwrap();
+        assert_eq!(Orgs::title(&lists.open), "Chat one");
+        assert!(
+            sync::watch_round(&home.rt, None, &mut last)
+                .unwrap()
+                .is_none()
+        );
+
+        // No list changes, the account stays the same: only the open organization differs.
+        let before = sync::fingerprint(&home.rt).unwrap();
+        switch_to(&home, "org-c", "org-other");
+        assert_ne!(sync::fingerprint(&home.rt).unwrap(), before);
+        assert!(
+            sync::watch_round(&home.rt, None, &mut last)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(Orgs::title(&lists.open), "Renamed in A");
+    }
+
+    #[test]
+    fn the_watcher_looks_sooner_while_changes_wait_for_the_app() {
+        let mut home = Home::new();
+        let lists = orgs(&home);
+        let usual = Duration::from_secs(5);
+        let mut watcher = sync::Watcher::default();
+        watcher.round(&home.rt, None).unwrap();
+        assert_eq!(watcher.pause(usual), usual);
+
+        home.app_open_with(C, "org-c");
+        lists.rename_elsewhere("Renamed in A", 500);
+        watcher.round(&home.rt, None).unwrap().unwrap();
+        assert_eq!(Orgs::title(&lists.open), "Chat one");
+        assert_eq!(watcher.pause(usual), Duration::from_secs(1));
+        // A round that finds nothing new leaves it at that.
+        assert!(watcher.round(&home.rt, None).unwrap().is_none());
+        assert_eq!(watcher.pause(usual), Duration::from_secs(1));
+        // Someone who asked for a shorter pause keeps it.
+        assert_eq!(
+            watcher.pause(Duration::from_millis(200)),
+            Duration::from_millis(200)
+        );
+
+        // The app quits: the change is made at the next look, and the usual pause is back.
+        home.running(Vec::new());
+        watcher.round(&home.rt, None).unwrap().unwrap();
+        assert_eq!(Orgs::title(&lists.open), "Renamed in A");
+        assert_eq!(watcher.pause(usual), usual);
+    }
+
+    #[test]
+    fn what_waits_for_the_app_is_said_next_to_what_waits_for_a_decision() {
+        let mut home = Home::new();
+        let lists = orgs(&home);
+        home.app_open_with(C, "org-c");
+        lists.rename_elsewhere("Renamed in A", 500);
+        sync_orgs(&home, false);
+        let command = Cli::parse_from(["chatkeep", "claude", "sync", "pending", "orgs"])
+            .command
+            .unwrap();
+        let text = match chatkeep::claude_cmd::perform(&home.rt, command).unwrap() {
+            chatkeep::cli::Outcome::Text { text, .. } => text,
+            _ => panic!("sync pending answers with text"),
+        };
+        assert!(
+            text.contains(&format!(
+                "orgs: 1 change waits until the Claude app is quit or switched to another organization ({C}/org-c)."
+            )),
+            "{text}"
+        );
+        assert!(text.contains("nothing waits for a decision"), "{text}");
+    }
+}

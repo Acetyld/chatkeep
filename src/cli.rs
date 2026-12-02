@@ -159,15 +159,15 @@ pub enum SyncAction {
     /// chats, scheduled tasks and environments of the accounts stay as they are.
     Rm(SyncRmArgs),
     /// Keep syncing: act whenever a chat or task list or the environments change, or the
-    /// desktop app switches accounts, until stopped.
+    /// desktop app switches accounts or organizations, until stopped.
     Watch(SyncWatchArgs),
     /// Run the watcher in the background from login on.
     Auto(SyncAutoArgs),
     /// Show what the syncs changed, newest last.
     Log(SyncLogArgs),
     /// Show the chats, scheduled tasks and environments that were deleted in one account and
-    /// are still listed in another, and the environments whose accounts hold different
-    /// versions.
+    /// are still listed in another, the environments whose accounts hold different
+    /// versions, and how many changes wait for the desktop app.
     Pending(SyncPendingArgs),
     /// Decide what happens to those chats, scheduled tasks and environments: remove them from
     /// the other accounts, keep them there, or put them back. For an environment whose
@@ -253,7 +253,8 @@ pub struct SyncWatchArgs {
     /// The sync profile to watch. Without it, every profile.
     #[arg(value_hint = ValueHint::Other)]
     pub profile: Option<String>,
-    /// Seconds between two looks at the chat and task lists and the environments.
+    /// Seconds between two looks at the chat and task lists and the environments. While
+    /// changes wait for the desktop app, it looks at least once a second.
     #[arg(long, default_value_t = 5, value_name = "SECONDS", value_hint = ValueHint::Other)]
     pub interval: u64,
 }

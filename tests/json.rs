@@ -742,6 +742,56 @@ fn claude_sync_pending_and_decide_answer_in_json() {
     );
 }
 
+#[test]
+fn claude_sync_pending_counts_what_waits_for_the_desktop_app() {
+    let mut home = claude_home::Home::new();
+    two_accounts(&home);
+    let tools = Tools::new(None, Some(home.rt.clone()));
+    ok(&tools, &["claude", "sync", "--json", "-y"]);
+    // Nothing waits: the list is there, empty.
+    let body = ok(&tools, &["claude", "sync", "pending", "--json"]);
+    assert_eq!(
+        body["results"][0]["data"]["profiles"][0]["waiting"],
+        json!([])
+    );
+
+    // The app is open with B, and A renames a chat both list: the change for B waits.
+    home.app_open_with(ACCOUNT_B, "org-b");
+    let a_dir = home
+        .rt
+        .layout
+        .desktop_sessions_dir()
+        .unwrap()
+        .join(ACCOUNT_A)
+        .join("org-a");
+    for item in std::fs::read_dir(&a_dir).unwrap().flatten() {
+        let mut entry: Value =
+            serde_json::from_str(&std::fs::read_to_string(item.path()).unwrap()).unwrap();
+        entry["title"] = json!("Renamed in A");
+        std::fs::write(item.path(), entry.to_string()).unwrap();
+    }
+    let tools = Tools::new(None, Some(home.rt.clone()));
+    let body = ok(&tools, &["claude", "sync", "pending", "--json"]);
+    let profile = &body["results"][0]["data"]["profiles"][0];
+    assert_eq!(
+        profile["waiting"],
+        json!([{
+            "account": format!("{ACCOUNT_B}/org-b"),
+            "changes": 1,
+            "reason": "app_open",
+        }])
+    );
+    // It needs no decision.
+    assert_eq!(profile["chats"], json!([]));
+
+    // A profile that cannot be read has the list too.
+    std::fs::remove_dir_all(&a_dir).unwrap();
+    let body = ok(&tools, &["claude", "sync", "pending", "--json"]);
+    let profile = &body["results"][0]["data"]["profiles"][0];
+    assert!(profile["error"].is_string(), "{profile:#}");
+    assert_eq!(profile["waiting"], json!([]));
+}
+
 /// The desktop app's page storage is only written on Unix.
 #[cfg(unix)]
 #[test]

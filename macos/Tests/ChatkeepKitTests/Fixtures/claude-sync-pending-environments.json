@@ -129,6 +129,23 @@
                   }
                 ]
               }
+            ],
+            "waiting": [
+              {
+                "account": "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+                "changes": 12,
+                "reason": "app_open"
+              },
+              {
+                "account": "9efbfc68-3574-4c71-94bc-b94c905d05d0/d68212da-94ca-4311-9743-1c72b0f9362b",
+                "changes": 1,
+                "reason": "chat_running"
+              },
+              {
+                "account": "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+                "changes": 2,
+                "reason": "environments"
+              }
             ]
           },
           {
@@ -180,13 +197,21 @@
                   }
                 ]
               }
+            ],
+            "waiting": [
+              {
+                "account": "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+                "changes": 3,
+                "reason": "a_newer_reason"
+              }
             ]
           },
           {
             "name": "broken",
             "error": "sync profile broken: account 5c91aa07/org has no chat list on this machine",
             "chats": [],
-            "conflicts": []
+            "conflicts": [],
+            "waiting": []
           }
         ]
       }

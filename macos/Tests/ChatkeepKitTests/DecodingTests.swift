@@ -193,6 +193,9 @@ struct DecodingTests {
         let pending = try #require(try Fixture.decode("claude-sync-pending", as: SyncPending.self).data)
         #expect(pending.count == 3)
         #expect(pending.profiles.allSatisfy { $0.conflicts.isEmpty })
+        // Nor does it tell what waits for the desktop app: that is nothing, not an error.
+        #expect(pending.profiles.allSatisfy { $0.waiting.isEmpty })
+        #expect(SyncPending.waitingSentences(pending.profiles.flatMap(\.waiting)).isEmpty)
         let waiting = try #require(pending.profiles.first?.chats)
         #expect(waiting.map(\.isTask) == [false, false, true])
         #expect(waiting.map(\.kind) == [.chat, nil, .task])
@@ -227,6 +230,21 @@ struct DecodingTests {
         #expect(pending.count == 6)
 
         let everything = pending.profiles[0]
+        // What waits for the desktop app needs no decision, so it is not counted as one.
+        #expect(everything.waiting.map(\.reason) == [.appOpen, .chatRunning, .environments])
+        #expect(everything.waiting.map(\.changes) == [12, 1, 2])
+        #expect(everything.waiting[0].account == "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d")
+        #expect(SyncPending.waitingSentences(everything.waiting) == [
+            "12 changes wait until the Claude app is quit or switched to another organization",
+            "1 change waits until the chat has stopped running in the Claude app",
+            "2 environment changes wait until the Claude app is quit",
+        ])
+        #expect(SyncPending.waitingSentences([everything.waiting[0], everything.waiting[0]])
+            == ["24 changes wait until the Claude app is quit or switched to another organization"])
+        // A reason from a newer tool is kept as it was written, and still said.
+        #expect(pending.profiles[1].waiting.map(\.reason) == [.unknown("a_newer_reason")])
+        #expect(SyncPending.waitingSentences(pending.profiles[1].waiting) == ["3 changes wait for the Claude app"])
+        #expect(pending.profiles[2].waiting.isEmpty)
         #expect(everything.chats.map(\.kind) == [.chat, .chat, .task, .environment])
         #expect(everything.chats.map(\.isEnvironment) == [false, false, false, true])
         #expect(everything.chats.allSatisfy { $0.isEnvironment == ($0.environment != nil) })

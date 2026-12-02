@@ -149,9 +149,10 @@ public enum SyncKind: TolerantValue {
     }
 }
 
-/// `claude sync pending`: what waits for a decision in each sync profile. A chat, scheduled task
+/// `claude sync pending`: what waits in each sync profile. For a decision: a chat, scheduled task
 /// or environment that one account deleted while another account of the profile still lists it,
-/// and an environment that each account changed in its own way.
+/// and an environment that each account changed in its own way. For the desktop app: changes
+/// that are ready, counted per account.
 public struct SyncPending: Codable, Sendable, Hashable, ResultPayload {
     public struct Chat: Codable, Sendable, Hashable, Identifiable {
         /// What it is. Missing from older tools, which only synced chats.
@@ -270,6 +271,54 @@ public struct SyncPending: Codable, Sendable, Hashable, ResultPayload {
         }
     }
 
+    /// Changes that are ready and wait for the desktop app. Nobody has to decide on them.
+    public struct Waiting: Codable, Sendable, Hashable {
+        /// Why changes wait.
+        public enum Reason: TolerantValue {
+            /// The desktop app has that account or organization open and would write its own
+            /// copy back.
+            case appOpen
+            /// The chat still runs in the desktop app, in an organization the app has left.
+            case chatRunning
+            /// Environments are only written while the desktop app is quit.
+            case environments
+            /// A word this app does not know yet, as the tool wrote it.
+            case unknown(String)
+
+            public static let known: [Self] = [.appOpen, .chatRunning, .environments]
+
+            public var rawValue: String {
+                switch self {
+                case .appOpen: "app_open"
+                case .chatRunning: "chat_running"
+                case .environments: "environments"
+                case .unknown(let raw): raw
+                }
+            }
+
+            /// What `count` changes wait for, as a sentence without its end.
+            public func sentence(_ count: Int) -> String {
+                let changes = count == 1 ? "1 change waits" : "\(count) changes wait"
+                switch self {
+                case .appOpen:
+                    return "\(changes) until the Claude app is quit or switched to another organization"
+                case .chatRunning:
+                    return "\(changes) until the chat has stopped running in the Claude app"
+                case .environments:
+                    let changes = count == 1 ? "1 environment change waits" : "\(count) environment changes wait"
+                    return "\(changes) until the Claude app is quit"
+                case .unknown:
+                    return "\(changes) for the Claude app"
+                }
+            }
+        }
+
+        /// The `account/organization` whose lists the changes are for.
+        public var account: String
+        public var changes: Int
+        public var reason: Reason
+    }
+
     public struct Profile: Codable, Sendable, Hashable, Identifiable {
         public var name: String
         /// Why this profile could not be read; `chats` and `conflicts` are then empty.
@@ -278,6 +327,8 @@ public struct SyncPending: Codable, Sendable, Hashable, ResultPayload {
         public var chats: [Chat]
         /// Environments that differ between the accounts. Missing from older tools.
         public var conflicts: [Conflict]
+        /// Changes that wait for the desktop app. Missing from older tools.
+        public var waiting: [Waiting] = []
 
         public var id: String { name }
         /// Every decision that waits here: the deleted items and the environments that differ.
@@ -288,6 +339,21 @@ public struct SyncPending: Codable, Sendable, Hashable, ResultPayload {
 
     /// How many decisions wait, over every profile.
     public var count: Int { profiles.reduce(0) { $0 + $1.count } }
+
+    /// What waits for the desktop app, one sentence per reason, each with the changes of every
+    /// account added up: `12 changes wait until the Claude app is quit or switched to another
+    /// organization`. Reasons a newer tool gives are counted together.
+    public static func waitingSentences(_ waiting: [Waiting]) -> [String] {
+        var sentences = Waiting.Reason.known.compactMap { reason -> String? in
+            let count = waiting.filter { $0.reason == reason }.reduce(0) { $0 + $1.changes }
+            return count > 0 ? reason.sentence(count) : nil
+        }
+        let others = waiting.filter { !$0.reason.isKnown }
+        if let other = others.first {
+            sentences.append(other.reason.sentence(others.reduce(0) { $0 + $1.changes }))
+        }
+        return sentences
+    }
 
     /// What waits, in words, each kind with its own count: `1 chat`, `2 chats and 1 scheduled
     /// task`, `2 chats, 1 scheduled task and 1 environment`. An environment that differs between
@@ -345,6 +411,8 @@ extension SyncPending.Profile {
         chats = try container.decode([SyncPending.Chat].self, forKey: .chats)
         // A tool from before environments synced writes no conflicts at all.
         conflicts = try container.decodeIfPresent([SyncPending.Conflict].self, forKey: .conflicts) ?? []
+        // A tool from before it told what waits for the desktop app writes none.
+        waiting = try container.decodeIfPresent([SyncPending.Waiting].self, forKey: .waiting) ?? []
     }
 }
 

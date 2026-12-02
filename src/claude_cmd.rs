@@ -827,7 +827,8 @@ fn run_sync(rt: &claude::Runtime, name: Option<&str>) -> Result<Outcome> {
 }
 
 /// `claude sync pending`: the chats, scheduled tasks and environments one account deleted
-/// and another still lists, and the environments whose accounts hold different versions.
+/// and another still lists, the environments whose accounts hold different versions, and
+/// how many changes wait for the desktop app.
 fn sync_pending(rt: &claude::Runtime, name: Option<&str>) -> Result<String> {
     let theme = Theme::stdout();
     let config = sync::load(&rt.layout.chatkeep_home)?;
@@ -835,6 +836,18 @@ fn sync_pending(rt: &claude::Runtime, name: Option<&str>) -> Result<String> {
     for (name, profile) in sync::selected(&config, name)? {
         let plan = sync::plan(rt, &name, &profile)?;
         let pending = plan.pending();
+        // What waits for the app needs no decision, and is said either way.
+        for waiting in plan.waiting() {
+            out.push_str(&ui::info_line(
+                theme,
+                &format!(
+                    "{name}: {} ({}).",
+                    waiting.reason.sentence(waiting.changes),
+                    waiting.account
+                ),
+            ));
+            out.push('\n');
+        }
         if pending.is_empty() && plan.conflicts.is_empty() {
             out.push_str(&ui::info_line(
                 theme,
@@ -1401,7 +1414,9 @@ pub const WATCH_START: &str =
     "watching the chat and task lists and the environments of every sync profile";
 
 /// `claude sync watch`: look at the chat and task lists and the environments every few
-/// seconds, and sync when one changed or the desktop app switched accounts.
+/// seconds, and sync when one changed or the desktop app switched accounts or organizations.
+/// While changes wait for the app it looks about once a second, so they are made as soon as
+/// the app quits.
 /// It never asks, never removes, and never picks a version of an environment; it runs until
 /// it is stopped.
 fn watch_sync(rt: &claude::Runtime, name: Option<&str>, interval: u64) -> Result<Outcome> {
@@ -1415,10 +1430,10 @@ fn watch_sync(rt: &claude::Runtime, name: Option<&str>, interval: u64) -> Result
     rt.interactive = false;
     let pause = std::time::Duration::from_secs(interval.max(1));
     watch_note(&rt, WATCH_START);
-    let mut last = String::new();
+    let mut watcher = sync::Watcher::default();
     let mut failing: Option<String> = None;
     loop {
-        match sync::watch_round(&rt, name, &mut last) {
+        match watcher.round(&rt, name) {
             Ok(done) => {
                 failing = None;
                 if let Some(report) = done {
@@ -1436,7 +1451,8 @@ fn watch_sync(rt: &claude::Runtime, name: Option<&str>, interval: u64) -> Result
                 }
             }
         }
-        std::thread::sleep(pause);
+        // While changes wait for the desktop app, the next look comes sooner.
+        std::thread::sleep(watcher.pause(pause));
     }
 }
 

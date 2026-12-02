@@ -35,6 +35,10 @@ pub struct Layout {
     pub config_file: PathBuf,
     /// The Claude desktop app's data folder, when the app keeps one on this platform.
     pub desktop_dir: Option<PathBuf>,
+    /// The folder the desktop app writes its logs in (`main.log`, and `main1.log` and up for
+    /// older parts), when it keeps one on this platform. The app says there which
+    /// organization it has open; its settings do not.
+    pub desktop_logs_dir: Option<PathBuf>,
     pub chatkeep_home: PathBuf,
 }
 
@@ -54,6 +58,7 @@ impl Layout {
             config_dir,
             config_file,
             desktop_dir: desktop_dir(),
+            desktop_logs_dir: desktop_logs_dir(),
             chatkeep_home,
         })
     }
@@ -121,6 +126,20 @@ fn desktop_dir() -> Option<PathBuf> {
         .ok()
         .map(|dir| dir.join("Claude"))
         .filter(|dir| dir.is_dir())
+}
+
+/// Where the Claude desktop app writes its logs: `~/Library/Logs/Claude` on macOS, and `logs`
+/// in its data folder elsewhere.
+fn desktop_logs_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        dirs::home_dir().map(|home| home.join("Library").join("Logs").join("Claude"))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        desktop_dir().map(|dir| dir.join("logs"))
+    }
 }
 
 #[derive(Clone)]

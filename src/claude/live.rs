@@ -115,6 +115,7 @@ mod tests {
             config_dir: root.path().join(".claude"),
             config_file: root.path().join(".claude.json"),
             desktop_dir: None,
+            desktop_logs_dir: None,
             chatkeep_home: root.path().join("state"),
         };
         fs::create_dir_all(layout.live_dir()).unwrap();

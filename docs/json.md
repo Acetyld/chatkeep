@@ -960,27 +960,49 @@ One result, `tool: "claude"`. `data`:
 
 What waits for a decision: the chats, scheduled tasks and environments that one account deleted
 while another account of the profile still lists them, and the environments whose accounts hold
-different versions. One result, `tool: "claude"`. `data` is `{"profiles": [...]}`, one row per
+different versions. And what waits for the desktop app: changes that are ready and that nobody
+has to decide on. One result, `tool: "claude"`. `data` is `{"profiles": [...]}`, one row per
 sync profile:
 
-| Field       | Type           | Meaning                                                             |
-| ----------- | -------------- | ------------------------------------------------------------------- |
-| `name`      | string         | The sync profile.                                                   |
-| `error`     | string or null | Why this profile could not be read. The two lists are then empty.   |
-| `chats`     | array          | The chats, scheduled tasks and environments that wait, see below.   |
-| `conflicts` | array          | The environments whose accounts hold different versions, see below. |
+| Field       | Type           | Meaning                                                                             |
+| ----------- | -------------- | ----------------------------------------------------------------------------------- |
+| `name`      | string         | The sync profile.                                                                   |
+| `error`     | string or null | Why this profile could not be read. The three lists are then empty.                 |
+| `chats`     | array          | The chats, scheduled tasks and environments that wait for a decision, see below.    |
+| `conflicts` | array          | The environments whose accounts hold different versions, see below.                 |
+| `waiting`   | array          | Always present. The additions and updates that wait for the desktop app, see below. |
+
+Each entry of `waiting` counts the changes for one account that wait for one reason. Removals
+are not counted here: they wait for a decision first (`remove_waits` says whether they wait for
+the app after that).
+
+| Field     | Type    | Meaning                                                                                                                        |
+| --------- | ------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `account` | string  | The `account/organization` whose lists the changes are for.                                                                    |
+| `changes` | integer | How many changes wait.                                                                                                         |
+| `reason`  | string  | `app_open`, `chat_running` or `environments`, see below. New reasons may be added: show an unknown one as waiting for the app. |
+
+- `app_open`: the desktop app has this organization open and would write its own copy back. The
+  changes are made once the app is quit or switched to another organization. When the app's log
+  does not say which organization is open, every organization of the account it is signed in
+  with waits under this reason.
+- `chat_running`: the chat still runs in the desktop app, which has another organization of this
+  account open; the running chat may go on saving its own entry here. The change is made once
+  the chat has stopped.
+- `environments`: environment changes, which are only written while the desktop app is quit.
+  `account` is the first member of the profile that belongs to the account.
 
 Each chat, scheduled task or environment in `chats`:
 
-| Field          | Type            | Meaning                                                                                                                                                   |
-| -------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `kind`         | string          | `chat`, `task` for a scheduled task of the desktop app, or `environment` for a saved environment.                                                         |
-| `chat`         | string          | The chat id, `task:ID` for a task, or `env:NAME` for an environment; pass it to `claude sync decide`.                                                     |
-| `title`        | string or null  | The chat title, or the name of the scheduled task or the environment.                                                                                     |
-| `deleted_in`   | array of string | The `account/organization` of every account that deleted it.                                                                                              |
-| `listed_in`    | array of string | The `account/organization` of every account that still lists it.                                                                                          |
-| `remove_waits` | bool            | Removing it has to wait: the desktop app is open with such an account. For an environment: the desktop app is open at all, and putting it back waits too. |
-| `environment`  | object or null  | For an environment: the version still listed, as an [environment](#environment). Null for a chat or a task.                                               |
+| Field          | Type            | Meaning                                                                                                                                                        |
+| -------------- | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind`         | string          | `chat`, `task` for a scheduled task of the desktop app, or `environment` for a saved environment.                                                              |
+| `chat`         | string          | The chat id, `task:ID` for a task, or `env:NAME` for an environment; pass it to `claude sync decide`.                                                          |
+| `title`        | string or null  | The chat title, or the name of the scheduled task or the environment.                                                                                          |
+| `deleted_in`   | array of string | The `account/organization` of every account that deleted it.                                                                                                   |
+| `listed_in`    | array of string | The `account/organization` of every account that still lists it.                                                                                               |
+| `remove_waits` | bool            | Removing it has to wait: the desktop app holds the list of such an account. For an environment: the desktop app is open at all, and putting it back waits too. |
+| `environment`  | object or null  | For an environment: the version still listed, as an [environment](#environment). Null for a chat or a task.                                                    |
 
 An environment is one saved environment of the Code tab of the desktop app. Its key is `env:`
 plus its name, trimmed and in lower case: accounts hold the same environment when they hold one
@@ -1073,6 +1095,13 @@ itself until it is picked too, kept apart, or every account holds one version of
           }
         }
       ]
+    }
+  ],
+  "waiting": [
+    {
+      "account": "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+      "changes": 12,
+      "reason": "app_open"
     }
   ]
 }

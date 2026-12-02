@@ -415,9 +415,10 @@ fn conflict(conflict: &sync::Conflict) -> Value {
     })
 }
 
-/// What waits for a decision, per profile: the chats, scheduled tasks and environments one
-/// account deleted, and the environments whose accounts hold different versions. A profile
-/// that cannot be read says why instead of hiding the others.
+/// What waits, per profile: for a decision, the chats, scheduled tasks and environments one
+/// account deleted and the environments whose accounts hold different versions; for the
+/// desktop app, the changes that are ready. A profile that cannot be read says why instead of
+/// hiding the others.
 fn pending(rt: &claude::Runtime, name: Option<&str>) -> Result<Value> {
     let config = sync::load(&rt.layout.chatkeep_home)?;
     let profiles: Vec<Value> = match sync::selected(&config, name) {
@@ -440,12 +441,18 @@ fn pending(rt: &claude::Runtime, name: Option<&str>) -> Result<Value> {
                 "environment": chat.environment.as_ref().map(environment),
             })).collect::<Vec<_>>(),
             "conflicts": plan.conflicts.iter().map(conflict).collect::<Vec<_>>(),
+            "waiting": plan.waiting().iter().map(|waiting| json!({
+                "account": waiting.account,
+                "changes": waiting.changes,
+                "reason": waiting.reason.word(),
+            })).collect::<Vec<_>>(),
         }),
         Err(err) => json!({
             "name": name,
             "error": format!("{err:#}"),
             "chats": [],
             "conflicts": [],
+            "waiting": [],
         }),
     })
     .collect();

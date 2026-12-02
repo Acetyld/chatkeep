@@ -12,6 +12,9 @@ pub const SESSION: &str = "11111111-1111-4111-8111-111111111111";
 pub const OTHER: &str = "22222222-2222-4222-8222-222222222222";
 pub const ACCOUNT: &str = "acct";
 pub const ORG: &str = "org";
+pub const DESKTOP_APP: &str = "/Applications/Claude.app/Contents/MacOS/Claude";
+/// When the fake desktop app started, in seconds since 1970.
+pub const APP_START: i64 = 1_796_202_439;
 
 pub struct Processes(pub Vec<ProcessInfo>);
 
@@ -44,6 +47,7 @@ impl Home {
             config_dir: path.join(".claude"),
             config_file: path.join(".claude.json"),
             desktop_dir: Some(path.join("Claude")),
+            desktop_logs_dir: Some(path.join("Logs").join("Claude")),
             chatkeep_home: path.join("chatkeep"),
         };
         fs::create_dir_all(layout.projects_dir()).unwrap();
@@ -197,6 +201,101 @@ impl Home {
             json!({"lastKnownAccountUuid": account}).to_string(),
         )
         .unwrap();
+    }
+
+    /// The desktop app runs as process `pid` since `started` (seconds since 1970), signed in
+    /// with `account`: what its settings say while it runs.
+    pub fn app_started(&mut self, pid: u32, account: &str, started: i64) {
+        let dir = self.rt.layout.desktop_dir.clone().unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("config.json"),
+            json!({
+                "lastKnownAccountUuid": account,
+                "updaterRunningInstance": {
+                    "pid": pid,
+                    "bootEpochMs": 1,
+                    "appVersion": "18.0.0",
+                    "launchedEpochMs": started * 1000 + 642,
+                },
+            })
+            .to_string(),
+        )
+        .unwrap();
+        self.rt.processes = Arc::new(Processes(vec![process(pid, DESKTOP_APP)]));
+    }
+
+    /// Write the app's log file `name` (`main.log`, `main1.log`): one line per entry, with
+    /// the time it was written in seconds since 1970, the way the app writes it.
+    pub fn app_log(&self, name: &str, lines: &[(i64, String)]) {
+        use chrono::TimeZone;
+        let dir = self.rt.layout.desktop_logs_dir.clone().unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        let text: String = lines
+            .iter()
+            .map(|(at, line)| {
+                let stamp = chrono::Local
+                    .timestamp_opt(*at, 0)
+                    .unwrap()
+                    .format("%Y-%m-%d %H:%M:%S");
+                format!("{stamp} [info] {line}\n")
+            })
+            .collect();
+        fs::write(dir.join(name), text).unwrap();
+    }
+
+    /// The lines the app logs when it loads `organization` of `account`, as it writes them.
+    pub fn load_lines(&self, account: &str, organization: &str) -> Vec<String> {
+        let root = self.rt.layout.desktop_dir.clone().unwrap();
+        let chats = root
+            .join("claude-code-sessions")
+            .join(account)
+            .join(organization);
+        let agents = root
+            .join("local-agent-mode-sessions")
+            .join(account)
+            .join(organization);
+        vec![
+            format!(
+                "[LocalSessionManager] Initialization succeeded \u{2014} accountId={account}, orgId={organization}, existingSessions=0"
+            ),
+            format!("Loaded 0 persisted sessions from {}", agents.display()),
+            format!(
+                "[ScheduledTasks] Initialized {{ accountId: '{account}', orgId: '{organization}' }}"
+            ),
+            format!(
+                "[CCDScheduledTasks] Initialized {{ accountId: '{account}', orgId: '{organization}' }}"
+            ),
+            format!(
+                "Loaded 3 persisted sessions from {} (2 archived deferred, 2 of them unopened; hint used)",
+                chats.display()
+            ),
+        ]
+    }
+
+    /// The lines the app logs when it starts to switch from one organization to another.
+    pub fn switch_lines(from: &str, to: &str) -> Vec<String> {
+        vec![
+            format!(
+                "[LocalAgentModeSessionManager] Org changed from {from} to {to}, reinitializing sessions"
+            ),
+            format!(
+                "[LocalSessionManager] Org changed from {from} to {to}, reinitializing sessions"
+            ),
+            "[CCDScheduledTasks] Reset".to_string(),
+        ]
+    }
+
+    /// The desktop app runs and has `organization` of `account` open: its settings and its
+    /// log both say so.
+    pub fn app_open_with(&mut self, account: &str, organization: &str) {
+        self.app_started(7, account, APP_START);
+        let lines: Vec<(i64, String)> = self
+            .load_lines(account, organization)
+            .into_iter()
+            .map(|line| (APP_START + 1, line))
+            .collect();
+        self.app_log("main.log", &lines);
     }
 
     pub fn memory(&self, path: &Path, name: &str, text: &str) {

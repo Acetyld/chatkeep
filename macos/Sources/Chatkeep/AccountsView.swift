@@ -91,6 +91,11 @@ final class AccountsModel {
         (pending.value?.profiles ?? []).flatMap(\.conflicts)
     }
 
+    /// What waits for the desktop app over every profile, as sentences. No one decides on these.
+    var waitingForApp: [String] {
+        SyncPending.waitingSentences((pending.value?.profiles ?? []).flatMap(\.waiting))
+    }
+
     /// The profiles where something waits, in the order the tool lists them.
     var profilesWithPending: [String] {
         (pending.value?.profiles ?? []).filter { $0.count > 0 }.map(\.name)
@@ -169,10 +174,18 @@ struct AccountsView: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            if model.pendingCount > 0 {
-                PendingDecisionsBanner(model: model)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
+            let waiting = model.waitingForApp
+            if model.pendingCount > 0 || !waiting.isEmpty {
+                VStack(spacing: 8) {
+                    if model.pendingCount > 0 {
+                        PendingDecisionsBanner(model: model)
+                    }
+                    if !waiting.isEmpty {
+                        WaitingForAppBanner(sentences: waiting)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -568,6 +581,29 @@ struct PendingDecisionsBanner: View {
             return "Each account has its own version of \(differing == 1 ? "it" : "them"). Nothing changes until you choose."
         }
         return "Some you deleted in one account while another account still lists them, and some differ between accounts. Nothing changes until you choose."
+    }
+}
+
+/// Changes that are ready and wait for the Claude app: it has their list open and would write its
+/// own copy back. There is nothing to decide, so it has no button.
+struct WaitingForAppBanner: View {
+    let sentences: [String]
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Image(systemName: "hourglass")
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(sentences, id: \.self) { sentence in
+                    Text("\(sentence).")
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .chatkeepGlass(in: RoundedRectangle(cornerRadius: 14))
+        .accessibilityElement(children: .combine)
     }
 }
 
