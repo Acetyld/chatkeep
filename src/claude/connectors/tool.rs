@@ -220,6 +220,7 @@ mod tests {
             config_dir: root.join(".claude"),
             config_file: root.join(".claude.json"),
             desktop_dir: Some(root.join("Claude")),
+            desktop_logs_dir: None,
             chatkeep_home: root.join("chatkeep"),
         }
     }
