@@ -572,6 +572,60 @@ mod store {
     // Refusals
     // -----------------------------------------------------------------------------------
 
+    /// Iterating a store must always end at once. The LevelDB library samples reads with a
+    /// random period, and as published (3.0.3) half of those periods were negative, so a
+    /// sample could spin for seconds or minutes; `vendor/rusty-leveldb-3.0.3` fixes that one
+    /// line. Without it, some of these twenty thousand reads take seconds (or never end), while
+    /// with it each one takes milliseconds.
+    #[test]
+    fn many_reads_of_a_store_all_end_quickly() {
+        let fixture = Fixture::new();
+        let store = fixture.store.clone();
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut db = DB::open(&store, reopen()).unwrap();
+            let (mut key, mut value) = (Vec::new(), Vec::new());
+            let mut slowest = std::time::Duration::ZERO;
+            for _ in 0..20_000 {
+                let started = std::time::Instant::now();
+                let mut iter = db.new_iter().unwrap();
+                while iter.advance() {
+                    assert!(iter.current(&mut key, &mut value));
+                }
+                slowest = slowest.max(started.elapsed());
+            }
+            db.close().unwrap();
+            done.send(slowest).unwrap();
+        });
+        let slowest = finished
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("20000 reads of the store did not end within 60 seconds");
+        assert!(
+            slowest < std::time::Duration::from_secs(1),
+            "the slowest of 20000 reads of the store took {slowest:?}"
+        );
+    }
+
+    /// Every read chatkeep makes of the store, many times over, ends.
+    #[test]
+    fn many_reads_through_chatkeep_all_end_quickly() {
+        let fixture = Fixture::new();
+        let rt = fixture.home.rt.clone();
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for _ in 0..1_000 {
+                environments::read(&rt).unwrap();
+            }
+            done.send(()).unwrap();
+        });
+        assert!(
+            finished
+                .recv_timeout(std::time::Duration::from_secs(90))
+                .is_ok(),
+            "1000 reads through chatkeep did not end within 90 seconds"
+        );
+    }
+
     #[test]
     fn refuses_while_the_app_runs() {
         let mut fixture = Fixture::new();
