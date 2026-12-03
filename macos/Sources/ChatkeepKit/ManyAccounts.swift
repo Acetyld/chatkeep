@@ -45,6 +45,25 @@ public struct AccountLabels: Sendable {
     }
 }
 
+/// Every `account/organization` any loaded list knows (accounts, profiles, sync items,
+/// connectors, plugins, To Do), in one place, so every screen numbers the organizations of an
+/// account from the same set: a label never differs between screens, whatever order the lists
+/// load in. Each list registers a source; the labels are read from all of them together.
+@MainActor
+public final class KnownMembers {
+    private var sources: [() -> [String]] = []
+
+    public init() {}
+
+    public func register(_ source: @escaping () -> [String]) {
+        sources.append(source)
+    }
+
+    public var labels: AccountLabels {
+        AccountLabels(members: sources.flatMap { $0() })
+    }
+}
+
 /// One run at a time, such as a save that Return and a click could both start.
 public struct InFlight: Sendable {
     public private(set) var isRunning = false

@@ -48,6 +48,9 @@ struct PartScreenTests {
         #expect(Screen.arrowKey(from: .activity, below: true) == .move(.maintenance))
         #expect(Screen.arrowKey(from: .maintenance, below: true) == .stay)
         #expect(Screen.arrowKey(from: .maintenance, below: false) == .move(.activity))
+        // With a modifier key held the sidebar leaves the key alone.
+        #expect(Screen.arrowKey(from: .todo, below: true, withModifier: true) == .list)
+        #expect(Screen.arrowKey(from: .maintenance, below: true, withModifier: true) == .list)
     }
 
     @Test func theArrowKeysReachThePinnedScreens() {

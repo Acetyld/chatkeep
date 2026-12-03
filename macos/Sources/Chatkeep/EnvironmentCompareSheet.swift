@@ -92,7 +92,10 @@ struct EnvironmentCompareSheet: View {
         }
         .frame(minWidth: width, idealWidth: width, maxWidth: .infinity, minHeight: 380, idealHeight: 600, maxHeight: .infinity)
         .interactiveDismissDisabled(flow.isBusy)
-        .onAppear { show(reload) }
+        .onAppear {
+            compare.reloadWaiting = { app.accounts.loadPending() }
+            show(reload)
+        }
         .onChange(of: reload) { _, now in show(now) }
         .task {
             // The chips name the accounts, and the count of accounts that get a version needs
@@ -133,6 +136,9 @@ struct EnvironmentCompareSheet: View {
                 }
             case .editing, .previewing, .previewed, .queued:
                 VStack(alignment: .leading, spacing: 14) {
+                    if let changed = compare.changedNotice {
+                        NoticeBanner(kind: .decide, title: changed, text: "Nothing was changed.")
+                    }
                     if let line = conflict.agreementLine {
                         NoticeBanner(kind: .decide, title: line, text: "")
                     }
@@ -165,7 +171,7 @@ struct EnvironmentCompareSheet: View {
         } else if let preview = compare.preview {
             VStack(alignment: .leading, spacing: 14) {
                 if compare.isStale {
-                    Label("You picked another version since this preview. Use This Version shows its preview.", systemImage: "arrow.triangle.2.circlepath")
+                    Label("Something changed since this preview. Use This Version shows a new one.", systemImage: "arrow.triangle.2.circlepath")
                         .foregroundStyle(Theme.warning)
                 }
                 ReportList(response: preview, heading: "Preview: nothing has changed yet")

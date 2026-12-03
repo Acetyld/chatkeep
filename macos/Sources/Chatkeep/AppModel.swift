@@ -139,6 +139,16 @@ final class AppModel {
         syncItems = SyncItemsModel(runner: runner)
         connectors = ConnectorsModel(runner: runner)
         connectors.accountsModel = accounts
+        // Every list that knows accounts feeds the one set the account labels come from.
+        let known = KnownMembers()
+        let (accounts, syncItems, connectors) = (accounts, syncItems, connectors)
+        known.register { accounts.accounts.map(\.member) }
+        known.register { accounts.profileList.flatMap(\.accounts).map(\.member) }
+        known.register { syncItems.profiles.flatMap(\.accounts) }
+        known.register { (connectors.connectorList.value?.accounts ?? []).map(\.member) }
+        known.register { (connectors.pluginList.value?.accounts ?? []).map(\.member) }
+        known.register { connectors.todo.accounts.map(\.member) }
+        accounts.knownMembers = known
         activity = ActivityModel(runner: runner)
         maintenance = MaintenanceModel(runner: runner)
     }

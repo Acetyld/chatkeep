@@ -14,7 +14,9 @@ import Observation
 /// accounts, what differs, what else changes, whether the app waits, and the members of the
 /// profile. Any reload that differs in any way makes it stale. While the cards are locked (a run
 /// goes, or its failure shows) the newest reload is kept; it is taken when the dry run lands, and
-/// before Try Again runs.
+/// before Try Again runs, in the same step that unlocks them. While a reload is kept no preview
+/// can be applied. Every run passes the fingerprint of the conflict as shown, so the tool itself
+/// refuses (`conflict_changed`) when it changed since.
 @MainActor
 @Observable
 public final class EnvironmentCompareFlow {
@@ -43,6 +45,11 @@ public final class EnvironmentCompareFlow {
     /// The choice that ran last: for the text while it runs, the result, and Try Again.
     public private(set) var ran: ConflictDecision?
     public let flow = WriteFlow<Report>()
+    /// Reads again what waits, after the tool said the conflict changed since it was shown.
+    public var reloadWaiting: (@MainActor () -> Void)?
+    /// Set when the tool refused because the conflict changed since it was shown: nothing was
+    /// changed, and the dialog shows it again.
+    public private(set) var changedNotice: String?
 
     /// What the dialog knows: the environment and who would get a version.
     private struct Snapshot: Equatable {
@@ -133,10 +140,16 @@ public final class EnvironmentCompareFlow {
         }
     }
 
-    /// `claude sync decide --use` for the picked version, named by an account that holds it.
+    /// `claude sync decide --use` for the picked version, named by an account that holds it,
+    /// expecting the conflict as shown.
     public var useCommand: WriteCommand<Report>? {
         guard pickedIndex != nil, let account = wholeMember else { return nil }
-        return CLI.decideSync(profile, decisions: [:], conflicts: [key: .use(account: account)])
+        return CLI.decideSync(profile, decisions: [:], conflicts: [key: .use(account: account)], expect: expected)
+    }
+
+    /// `--expect` for the conflict as shown; nothing from an older tool without fingerprints.
+    private var expected: [String: String] {
+        conflict?.fingerprint.map { [key: $0] } ?? [:]
     }
 
     /// The preview of Use This Version that shows.
@@ -147,7 +160,7 @@ public final class EnvironmentCompareFlow {
     /// The pick, or anything the preview was taken on, changed since: it has to be previewed
     /// again before it can be applied.
     public var isStale: Bool {
-        flow.previewResponse != nil && (flow.previewed != useCommand || previewedOn != shown)
+        flow.previewResponse != nil && (pending != nil || flow.previewed != useCommand || previewedOn != shown)
     }
 
     /// Runs the dry run of Use This Version for the picked version. A reload that comes while it
@@ -161,11 +174,26 @@ public final class EnvironmentCompareFlow {
 
     private func runPreview(_ command: WriteCommand<Report>, with runner: ChatkeepRunner) -> Task<Void, Never> {
         previewedOn = shown
-        let running = flow.preview(command, with: runner)
-        return Task {
-            await running.value
+        changedNotice = nil
+        // The kept reload is taken in the same step the dry run lands in.
+        return flow.preview(command, with: runner) { [weak self] in
+            guard let self else { return }
+            if conflictChanged() { return }
             if !cardsLocked { takePending() }
         }
+    }
+
+    /// After a run: when the tool refused because the conflict changed since it was shown,
+    /// nothing was changed. The preview goes, the kept reload is taken (a pick whose version
+    /// changed is cleared), what waits is read again, and the notice says so.
+    private func conflictChanged() -> Bool {
+        guard case .failed(let error, _) = flow.stage, error.reason == "conflict_changed" else { return false }
+        flow.reset()
+        takePending()
+        let name = conflict?.title ?? "This environment"
+        changedNotice = "\(name) changed since it was shown. Look at it again before you choose."
+        reloadWaiting?()
+        return true
     }
 
     /// Stops the dry run; nothing has changed. A reload that came meanwhile is taken.
@@ -178,7 +206,10 @@ public final class EnvironmentCompareFlow {
     @discardableResult
     public func apply(with runner: ChatkeepRunner, then done: @escaping @MainActor () -> Void = {}) -> Task<Void, Never>? {
         guard nextStep == .apply else { return nil }
-        return flow.apply(with: runner, then: done)
+        return flow.apply(with: runner) { [weak self] in
+            _ = self?.conflictChanged()
+            done()
+        }
     }
 
     // MARK: - Keep Them Apart
@@ -187,7 +218,11 @@ public final class EnvironmentCompareFlow {
     public func keepApart(with runner: ChatkeepRunner, then done: @escaping @MainActor () -> Void = {}) -> Task<Void, Never>? {
         guard !flow.isBusy, !flow.isFinished else { return nil }
         ran = .keepApart
-        return flow.recordKeepApart(key, in: profile, with: runner, then: done)
+        changedNotice = nil
+        return flow.recordKeepApart(key, in: profile, fingerprint: conflict?.fingerprint, with: runner) { [weak self] in
+            _ = self?.conflictChanged()
+            done()
+        }
     }
 
     // MARK: - After a failure
@@ -207,8 +242,15 @@ public final class EnvironmentCompareFlow {
         takePending()
         switch ran {
         case .keepApart:
-            return flow.recordKeepApart(key, in: profile, with: runner, then: done)
+            let again = CLI.decideSync(profile, decisions: [:], conflicts: [key: .keepApart], expect: expected)
+            guard again == tried else {
+                flow.reset()
+                return nil
+            }
+            return keepApart(with: runner, then: done)
         case .use:
+            // The same decision on the same data, or nothing: a pick or fingerprint that changed
+            // is picked and previewed again by the user.
             guard useCommand == tried else {
                 flow.reset()
                 return nil
@@ -230,7 +272,7 @@ public final class EnvironmentCompareFlow {
         case .editing, .previewed:
             guard conflict != nil else { return .done }
             guard useProblem == nil else { return .none }
-            return flow.previewResponse != nil && !isStale ? .apply : .preview
+            return flow.previewResponse != nil && !isStale && pending == nil ? .apply : .preview
         }
     }
 }

@@ -249,6 +249,9 @@ public struct SyncPending: Codable, Sendable, Hashable, ResultPayload {
         /// picked: the desktop app keeps one model and effort per folder. Missing from older
         /// tools.
         public var alsoChanges: [String]
+        /// How the conflict is now, for `claude sync decide --expect KEY=FINGERPRINT`: the tool
+        /// refuses with `conflict_changed` when it no longer matches. Missing from older tools.
+        public var fingerprint: String? = nil
 
         public var id: String { key }
 
@@ -432,6 +435,7 @@ extension SyncPending.Conflict {
         versions = try container.decode([Version].self, forKey: .versions)
         // A tool from before it told which other environments a pick changes writes none.
         alsoChanges = try container.decodeIfPresent([String].self, forKey: .alsoChanges) ?? []
+        fingerprint = try container.decodeIfPresent(String.self, forKey: .fingerprint)
     }
 }
 

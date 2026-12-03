@@ -28,8 +28,9 @@ struct Sidebar: View {
                 }
             }
         }
-        .onKeyPress(.downArrow) { arrowKey(below: true) }
-        .onKeyPress(.upArrow) { arrowKey(below: false) }
+        .onKeyPress(keys: [.downArrow, .upArrow]) { press in
+            arrowKey(below: press.key == .downArrow, withModifier: !press.modifiers.intersection([.command, .option, .control, .shift]).isEmpty)
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             // Pinned at the bottom, whatever the height of the window.
             VStack(spacing: 2) {
@@ -48,8 +49,9 @@ struct Sidebar: View {
 extension Sidebar {
     /// Moves across the edge between the list and the pinned rows, and between those; inside
     /// the list the list's own arrow keys do the work. Down on the last row does nothing.
-    private func arrowKey(below: Bool) -> KeyPress.Result {
-        switch Screen.arrowKey(from: app.screen, below: below) {
+    /// With a modifier key held the key is left alone.
+    private func arrowKey(below: Bool, withModifier: Bool) -> KeyPress.Result {
+        switch Screen.arrowKey(from: app.screen, below: below, withModifier: withModifier) {
         case .list:
             return .ignored
         case .move(let screen):

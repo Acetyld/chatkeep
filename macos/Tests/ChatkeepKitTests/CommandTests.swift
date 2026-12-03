@@ -85,6 +85,15 @@ struct CommandTests {
             == ["--json", "claude", "sync", "decide", "-y", "--exact", "--keep-apart=env:sandbox", "--", "side-projects"])
     }
 
+    /// `--expect KEY=FINGERPRINT` ties a decision to the conflict as it was shown.
+    @Test func decideExpectsTheConflictAsShown() {
+        let decide = CLI.decideSync("work", decisions: [:], conflicts: ["env:b": .keepApart, "env:a": .use(account: "a1/o1")], expect: ["env:b": "f2", "env:a": "f1"])
+        #expect(decide.command(.preview).argv == [
+            "--json", "claude", "sync", "decide", "-n", "--exact",
+            "--use=env:a=a1/o1", "--keep-apart=env:b", "--expect=env:a=f1", "--expect=env:b=f2", "--", "work",
+        ])
+    }
+
     @Test func previewAndApplyDifferOnlyInTheConfirmationFlag() {
         let move = CLI.move(.project(from: "/old/app", to: "/new/app"))
         #expect(move.command(.preview).argv == ["--json", "mv", "-n", "--", "/old/app", "/new/app"])

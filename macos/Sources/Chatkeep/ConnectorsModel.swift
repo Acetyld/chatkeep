@@ -51,10 +51,15 @@ final class ConnectorsModel {
     /// has several, as every screen shows it (`AccountLabels`).
     func label(for member: String) -> String {
         let accounts = connectorList.value?.accounts ?? pluginList.value?.accounts ?? []
-        let base = accounts.first { $0.member == member }?.label ?? accountsModel?.label(for: member) ?? Format.shortID(member)
-        let known = (accountsModel?.knownMembers ?? []) + accounts.map(\.member)
-            + (pluginList.value?.accounts ?? []).map(\.member) + todo.accounts.map(\.member)
-        return AccountLabels(members: known).label(base, member: member)
+        if let accountsModel {
+            // The one set of known members, as on every other screen.
+            if let base = accounts.first(where: { $0.member == member })?.label,
+               !accountsModel.accounts.contains(where: { $0.member == member }) {
+                return accountsModel.knownMembers.labels.label(base, member: member)
+            }
+            return accountsModel.label(for: member)
+        }
+        return accounts.first { $0.member == member }?.label ?? Format.shortID(member)
     }
 
     /// Whether the tool found no `claude` command, so nothing local can be changed.

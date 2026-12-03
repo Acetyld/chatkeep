@@ -108,14 +108,13 @@ final class AccountsModel {
         profiles.value?.names(containing: member) ?? []
     }
 
-    /// Every `account/organization` the app knows, for `AccountLabels`.
-    var knownMembers: [String] {
-        accounts.map(\.member) + profileList.flatMap(\.accounts).map(\.member)
-    }
+    /// Every `account/organization` any loaded list knows, set up by `AppModel`: the one set
+    /// every screen numbers organizations from.
+    var knownMembers = KnownMembers()
 
     /// The best name for an `account/organization` value, as the accounts list shows it, with
     /// the organization in words where one account has several: the label every screen shows.
-    func label(for member: String?, among more: [String] = []) -> String {
+    func label(for member: String?) -> String {
         guard let member else { return "" }
         let base: String
         if let account = accounts.first(where: { $0.member == member }) {
@@ -125,7 +124,7 @@ final class AccountsModel {
             let members = profileList.flatMap(\.accounts)
             base = members.first { $0.member == member }?.label ?? Format.shortID(member)
         }
-        return AccountLabels(members: knownMembers + more).label(base, member: member)
+        return knownMembers.labels.label(base, member: member)
     }
 
     /// Several accounts in a sentence: `Work`, `Work and Personal`.

@@ -48,7 +48,13 @@ public final class WriteFlow<Payload: ReportPayload> {
     }
 
     @discardableResult
-    public func preview(_ command: WriteCommand<Payload>, with runner: ChatkeepRunner) -> Task<Void, Never> {
+    /// `landed` runs in the same step that leaves `previewing`, before anything else can see
+    /// the new stage.
+    public func preview(
+        _ command: WriteCommand<Payload>,
+        with runner: ChatkeepRunner,
+        landed: @escaping @MainActor () -> Void = {}
+    ) -> Task<Void, Never> {
         task?.cancel()
         stage = .previewing
         previewed = nil
@@ -59,9 +65,11 @@ public final class WriteFlow<Payload: ReportPayload> {
                 guard !Task.isCancelled else { return }
                 previewed = command
                 stage = .previewed(response)
+                landed()
             } catch {
                 guard !Task.isCancelled else { return }
                 stage = error.kind == .cancelled ? .editing : .failed(error, whilePreviewing: true)
+                landed()
             }
         }
         self.task = task
@@ -156,14 +164,19 @@ extension WriteFlow where Payload == Report {
     /// command a flow runs without one. It becomes the command of this flow, so Try Again and
     /// the queue offer work on it as after a preview.
     @discardableResult
+    /// `fingerprint` is the conflict as shown, so the tool refuses when it changed since.
     public func recordKeepApart(
         _ key: String,
         in profile: String,
+        fingerprint: String? = nil,
         with runner: ChatkeepRunner,
         then done: @escaping @MainActor () -> Void = {}
     ) -> Task<Void, Never>? {
         task?.cancel()
-        let command = CLI.decideSync(profile, decisions: [:], conflicts: [key: .keepApart])
+        let command = CLI.decideSync(
+            profile, decisions: [:], conflicts: [key: .keepApart],
+            expect: fingerprint.map { [key: $0] } ?? [:]
+        )
         previewed = command
         tried = command
         return apply(with: runner, then: done)

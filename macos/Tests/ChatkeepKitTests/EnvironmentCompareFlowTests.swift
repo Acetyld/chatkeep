@@ -14,11 +14,14 @@ private struct DecideTool {
         let tool = folder.appending(path: "chatkeep")
         let calls = folder.appending(path: "calls").path
         let fail = folder.appending(path: "fail").path
+        let reason = folder.appending(path: "reason").path
         let script = """
         #!/bin/sh
         printf '%s\\n' "$*" >> '\(calls)'
         if [ -e '\(fail)' ]; then
-            printf '%s\\n' '{"ok":false,"command":"claude sync decide","error":{"kind":"failed","message":"It went wrong.","hint":null,"queue_args":null},"results":[]}'
+            why=null
+            [ -e '\(reason)' ] && why="\\"$(cat '\(reason)')\\""
+            printf '%s\\n' '{"ok":false,"command":"claude sync decide","error":{"kind":"failed","message":"It went wrong.","hint":null,"queue_args":null,"reason":'"$why"'},"results":[]}'
             exit 1
         fi
         printf '%s\\n' '{"ok":true,"command":"claude sync decide","dry_run":false,"results":[{"tool":null,"data":{"title":"Decide","warnings":[],"skipped":[],"applied":["use the version of Work"],"rewritten_keys":[]}}]}'
@@ -31,6 +34,12 @@ private struct DecideTool {
     var calls: [String] {
         let text = (try? String(contentsOf: folder.appending(path: "calls"), encoding: .utf8)) ?? ""
         return text.split(separator: "\n").map(String.init)
+    }
+
+    /// Refuses every run with `error.reason` from now on.
+    func refusing(_ reason: String) throws {
+        try Data(reason.utf8).write(to: folder.appending(path: "reason"))
+        try failing(true)
     }
 
     func failing(_ fails: Bool) throws {
@@ -58,10 +67,10 @@ private func version(_ accounts: [String], _ model: String) -> SyncPending.Confl
     .init(accounts: accounts, environment: summary(model))
 }
 
-private func conflict(_ versions: [SyncPending.Conflict.Version], waits: Bool = false) -> SyncPending.Conflict {
+private func conflict(_ versions: [SyncPending.Conflict.Version], waits: Bool = false, fingerprint: String? = nil) -> SyncPending.Conflict {
     SyncPending.Conflict(
         key: "env:api", kind: .environment, title: "api", agreedBefore: true, waits: waits, differs: [.model],
-        versions: versions, alsoChanges: []
+        versions: versions, alsoChanges: [], fingerprint: fingerprint
     )
 }
 
@@ -195,6 +204,92 @@ struct EnvironmentCompareFlowTests {
         #expect(compare.conflict == conflict([workNow, personal]))
         #expect(compare.isStale)
         #expect(compare.nextStep == .preview)
+    }
+
+    /// The dry run lands while a reload is kept: the reload is taken in the same step, so there
+    /// is no moment where Apply runs the preview of the older data.
+    @Test func applyNeverRunsAPreviewOfOlderData() async throws {
+        let tool = try DecideTool()
+        defer { tool.remove() }
+        let compare = EnvironmentCompareFlow(profile: "work", key: "env:api")
+        compare.show(conflict([work, personal]))
+        compare.pick(personal)
+        _ = compare.previewUse(with: tool.runner)
+        compare.show(conflict([version(["work/o"], "haiku"), personal]))
+        while compare.preview == nil {
+            await Task.yield()
+        }
+        #expect(compare.isStale)
+        #expect(compare.nextStep == .preview)
+        #expect(compare.apply(with: tool.runner) == nil)
+        for _ in 0..<20 { await Task.yield() }
+        #expect(tool.calls.filter { $0.contains(" -y ") }.isEmpty)
+    }
+
+    /// The fingerprint of the conflict as shown goes with every run, so the tool refuses when it
+    /// changed since; without one nothing extra is sent.
+    @Test func everyRunExpectsTheConflictAsShown() async throws {
+        let tool = try DecideTool()
+        defer { tool.remove() }
+        let compare = EnvironmentCompareFlow(profile: "work", key: "env:api")
+        compare.show(conflict([work, personal], fingerprint: "f1"))
+        compare.pick(personal)
+        await compare.previewUse(with: tool.runner)?.value
+        await compare.apply(with: tool.runner)?.value
+        #expect(tool.calls == [
+            "--json claude sync decide -n --exact --use=env:api=personal/o --expect=env:api=f1 -- work",
+            "--json claude sync decide -y --exact --use=env:api=personal/o --expect=env:api=f1 -- work",
+        ])
+
+        let apart = EnvironmentCompareFlow(profile: "work", key: "env:api")
+        apart.show(conflict([work, personal], fingerprint: "f2"))
+        await apart.keepApart(with: tool.runner)?.value
+        #expect(tool.calls.last == "--json claude sync decide -y --exact --keep-apart=env:api --expect=env:api=f2 -- work")
+
+        let old = EnvironmentCompareFlow(profile: "work", key: "env:api")
+        old.show(conflict([work, personal]))
+        await old.keepApart(with: tool.runner)?.value
+        #expect(tool.calls.last == "--json claude sync decide -y --exact --keep-apart=env:api -- work")
+    }
+
+    /// A new fingerprint alone makes the preview stale.
+    @Test func aNewFingerprintMakesThePreviewStale() async throws {
+        let tool = try DecideTool()
+        defer { tool.remove() }
+        let compare = EnvironmentCompareFlow(profile: "work", key: "env:api")
+        compare.show(conflict([work, personal], fingerprint: "f1"))
+        compare.pick(personal)
+        await compare.previewUse(with: tool.runner)?.value
+        compare.show(conflict([work, personal], fingerprint: "f2"))
+        #expect(compare.isStale)
+        #expect(compare.nextStep == .preview)
+    }
+
+    /// When the tool says the conflict changed, nothing changed: the preview goes, what waits is
+    /// read again, the pick stays only if its version is unchanged, and a notice says so.
+    @Test func aChangedConflictIsShownAgain() async throws {
+        let tool = try DecideTool()
+        defer { tool.remove() }
+        var reloads = 0
+        let compare = EnvironmentCompareFlow(profile: "work", key: "env:api")
+        compare.reloadWaiting = { reloads += 1 }
+        compare.show(conflict([work, personal], fingerprint: "f1"))
+        compare.pick(personal)
+        await compare.previewUse(with: tool.runner)?.value
+        try tool.refusing("conflict_changed")
+        await compare.apply(with: tool.runner)?.value
+
+        #expect(reloads == 1)
+        #expect(!compare.isFailed)
+        #expect(compare.preview == nil)
+        #expect(compare.changedNotice == "api changed since it was shown. Look at it again before you choose.")
+        #expect(compare.nextStep == .preview)
+        // The new list: Personal is the same, so it stays picked; a new preview is needed.
+        compare.show(conflict([version(["work/o"], "haiku"), personal], fingerprint: "f2"))
+        #expect(compare.picked == personal)
+        #expect(compare.nextStep == .preview)
+        compare.show(conflict([version(["work/o"], "haiku"), version(["personal/o"], "haiku")], fingerprint: "f3"))
+        #expect(compare.picked == nil)
     }
 
     /// After a failure the cards cannot be clicked, and Try Again runs exactly what failed on

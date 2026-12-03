@@ -329,7 +329,8 @@ public enum CLI {
     public static func decideSync(
         _ profile: String,
         decisions: [String: SyncDecision],
-        conflicts: [String: ConflictDecision] = [:]
+        conflicts: [String: ConflictDecision] = [:],
+        expect: [String: String] = [:]
     ) -> WriteCommand<Report> {
         var options = ["--exact"]
         options += SyncDecision.allCases.flatMap { decision in
@@ -339,6 +340,8 @@ public enum CLI {
             if case .use(let account) = decision { options.append("--use=\(key)=\(account)") }
         }
         options += conflicts.filter { $0.value == .keepApart }.keys.sorted().map { "--keep-apart=\($0)" }
+        // Each conflict as it was shown: the tool refuses with `conflict_changed` when it is not.
+        options += expect.sorted { $0.key < $1.key }.map { "--expect=\($0.key)=\($0.value)" }
         return WriteCommand(arguments: Arguments(words: ["claude", "sync", "decide"], options: options, positionals: [profile]))
     }
 

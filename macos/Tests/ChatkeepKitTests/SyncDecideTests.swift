@@ -231,6 +231,13 @@ struct SyncDecideTests {
         #expect(conflict(versions: [[work]]).useProblem(picked: 0) == nil)
     }
 
+    /// Each conflict carries a fingerprint of how it is now; an older tool writes none.
+    @Test func aConflictCarriesItsFingerprint() throws {
+        let profiles = try pending().profiles
+        #expect(profiles[0].conflicts.first?.fingerprint == "9c1d2e3f4a5b6c7d")
+        #expect(profiles[1].conflicts.first?.fingerprint == nil)
+    }
+
     @Test func theLineUnderTheCompareTitle() throws {
         let profiles = try pending().profiles
         let infra = try #require(profiles[0].conflicts.first)

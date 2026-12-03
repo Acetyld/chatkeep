@@ -120,7 +120,9 @@ public enum Screen: String, Hashable, CaseIterable, Identifiable, Sendable {
         case stay
     }
 
-    public static func arrowKey(from screen: Screen, below: Bool) -> ArrowKey {
+    /// With a modifier key held (`withModifier`) the sidebar leaves the key to the list.
+    public static func arrowKey(from screen: Screen, below: Bool, withModifier: Bool = false) -> ArrowKey {
+        guard !withModifier else { return .list }
         guard let next = screen.neighbor(below: below) else {
             return screen.group == .pinned ? .stay : .list
         }

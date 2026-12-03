@@ -428,7 +428,7 @@ extension View {
         ) {
             Button("OK") {}
         } message: {
-            Text(error.wrappedValue?.hint ?? "")
+            Text(error.wrappedValue?.plainHint ?? "")
         }
     }
 }

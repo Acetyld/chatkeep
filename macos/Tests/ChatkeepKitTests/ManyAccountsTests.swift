@@ -199,3 +199,28 @@ struct InFlightTests {
         #expect(again)
     }
 }
+
+/// Every screen reads account labels from one set of members, whatever order the lists load in.
+@MainActor
+@Suite("One set of known members")
+struct KnownMembersTests {
+    @Test("Lists that load in another order give the same labels")
+    func order() {
+        var accountsList: [String] = []
+        var connectorList: [String] = []
+        let first = KnownMembers()
+        first.register { accountsList }
+        first.register { connectorList }
+        let second = KnownMembers()
+        second.register { connectorList }
+        second.register { accountsList }
+
+        connectorList = ["a/zeta"]
+        let early = first.labels.label("Work", member: "a/zeta")
+        #expect(early == second.labels.label("Work", member: "a/zeta"))
+        accountsList = ["a/alpha", "b/o"]
+        #expect(first.labels.label("Work", member: "a/zeta") == "Work (organization 2)")
+        #expect(second.labels.label("Work", member: "a/zeta") == "Work (organization 2)")
+        #expect(first.labels.label("Work", member: "a/alpha") == second.labels.label("Work", member: "a/alpha"))
+    }
+}

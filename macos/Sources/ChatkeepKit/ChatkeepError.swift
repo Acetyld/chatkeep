@@ -74,11 +74,25 @@ public struct ChatkeepError: Error, Sendable, Equatable, LocalizedError {
         self.document = document
     }
 
-    /// The hint, when it is in plain words: one that holds a command line (`chatkeep …`) is
-    /// left out of the interface.
+    /// The hint, when it is in plain words: one that holds a command line is left out of the
+    /// interface. A sentence that only names chatkeep stays.
     public var plainHint: String? {
-        guard let hint, !hint.isEmpty, !hint.contains("chatkeep ") else { return nil }
+        guard let hint, !hint.isEmpty, !Self.holdsCommandLine(hint) else { return nil }
         return hint
+    }
+
+    /// The first words of the tool's commands, as `src/cli.rs` names them and their aliases.
+    static let commandWords: Set<String> = [
+        "mv", "move", "cp", "copy", "split", "combine", "ls", "list", "rm", "export", "import",
+        "history", "stats", "queue", "cursor", "claude", "update", "uninstall", "github", "help",
+    ]
+
+    /// `chatkeep` followed by one of its commands, or a `run:` or `with:` lead-in.
+    static func holdsCommandLine(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        if lower.contains("run:") || lower.contains("with:") { return true }
+        let words = lower.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        return zip(words, words.dropFirst()).contains { $0 == "chatkeep" && commandWords.contains($1) }
     }
 
     public var errorDescription: String? { message }
