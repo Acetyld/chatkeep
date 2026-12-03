@@ -703,6 +703,30 @@ pub fn lacking(
     })
 }
 
+/// An error with a word for why, that stays the same when its message is worded anew: what
+/// `--json` gives as `error.reason`, so an app need not read the message. The message is
+/// shown as it is.
+#[derive(Debug)]
+pub struct Reasoned {
+    pub reason: &'static str,
+    pub message: String,
+}
+
+impl Display for Reasoned {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Reasoned {}
+
+pub fn reasoned(reason: &'static str, message: impl Into<String>) -> anyhow::Error {
+    anyhow::Error::new(Reasoned {
+        reason,
+        message: message.into(),
+    })
+}
+
 pub fn error_text(theme: Theme, err: &anyhow::Error) -> String {
     let mut chain = err.chain();
     let headline = chain

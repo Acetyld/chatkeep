@@ -72,21 +72,23 @@ command, `--version`) give one result with `null`.
     "kind": "tool_running",
     "message": "Cursor is running: default (Cursor, pid 4242).",
     "hint": "Queue it with: chatkeep queue add -- mv -y /Users/me/old/app /Users/me/new/app",
-    "queue_args": ["mv", "-y", "/Users/me/old/app", "/Users/me/new/app"]
+    "queue_args": ["mv", "-y", "/Users/me/old/app", "/Users/me/new/app"],
+    "reason": null
   },
   "results": []
 }
 ```
 
-| Field              | Type           | Meaning                                                                             |
-| ------------------ | -------------- | ----------------------------------------------------------------------------------- |
-| `ok`               | bool           | Always `false`.                                                                     |
-| `command`          | string or null | The command's words; `null` when the arguments could not be parsed.                 |
-| `error.kind`       | string         | One of the [error kinds](#error-kinds).                                             |
-| `error.message`    | string         | What went wrong, in one line, for people.                                           |
-| `error.hint`       | string or null | What to do about it, for people.                                                    |
-| `error.queue_args` | array or null  | Only with `tool_running`: the arguments `queue add` would store, see below.         |
-| `results`          | array          | The parts that finished before the error, in the result shape above. Usually empty. |
+| Field              | Type           | Meaning                                                                                                                                                    |
+| ------------------ | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ok`               | bool           | Always `false`.                                                                                                                                            |
+| `command`          | string or null | The command's words; `null` when the arguments could not be parsed.                                                                                        |
+| `error.kind`       | string         | One of the [error kinds](#error-kinds).                                                                                                                    |
+| `error.message`    | string         | What went wrong, in one line, for people.                                                                                                                  |
+| `error.hint`       | string or null | What to do about it, for people.                                                                                                                           |
+| `error.queue_args` | array or null  | Only with `tool_running`: the arguments `queue add` would store, see below.                                                                                |
+| `error.reason`     | string or null | Only with `failed`, for the refusals listed under [Reasons](#reasons): why, as a word that stays the same when the message is worded anew. Null otherwise. |
+| `results`          | array          | The parts that finished before the error, in the result shape above. Usually empty.                                                                        |
 
 `results` is not empty in two cases: a command that ran for both tools and failed in its Cursor
 part after its Claude Code part was done (the Claude Code result is there), and `queue execute`,
@@ -110,7 +112,7 @@ whose result describes every entry also when the run stopped early.
 | `needs_confirmation`  | A write command got neither `-n` nor `-y`.                                                                                                                                             |
 | `tool_running`        | Cursor is open, or a Claude Code session or the Claude desktop app uses the chats. Nothing was changed by the part that hit it.                                                        |
 | `unsupported_in_json` | The command has no JSON output: `update`, `uninstall`, `github`, `help` (and `-h`), `claude sync watch`, `__refresh-index`.                                                            |
-| `failed`              | Anything else: no project matches, an archive is broken, a refused combination of flags. Read `message`.                                                                               |
+| `failed`              | Anything else: no project matches, an archive is broken, a refused combination of flags. Read `message`. Some carry a [`reason`](#reasons).                                            |
 
 **Queueing a blocked command.** With `tool_running`, `queue_args` is non-null when the command
 can be queued: run `chatkeep --json queue add -- <queue_args...>` and run
@@ -122,6 +124,34 @@ already given), so positionals after `--` stay positionals. For example
 `queue execute` that stops after an entry's Claude Code part stores the entry's command the
 same way. `queue_args` is `null` when `queue execute` itself was blocked: the entries are
 already queued.
+
+### Reasons
+
+Some refusals of kind `failed` are worth telling apart without reading `message`. They carry a
+`reason`; every other error has `reason` null. New values may be added, so show an unknown one
+as the plain `failed` it also is.
+
+| Command                            | `reason`          | When                                                                                                 |
+| ---------------------------------- | ----------------- | ---------------------------------------------------------------------------------------------------- |
+| `claude sync restore-environments` | `app_running`     | The Claude desktop app is running. Quit it and run the command again.                                |
+| `claude sync restore-environments` | `no_environments` | The desktop app keeps no saved environments on this computer, so there is nothing to put back.       |
+| `claude sync restore-environments` | `no_backup`       | chatkeep has made no backup of the saved environments yet.                                           |
+| `claude sync restore-environments` | `backup_changed`  | `--backup ID` named another backup than the newest one: a newer one was made since. Nothing changed. |
+
+```json
+{
+  "ok": false,
+  "command": "claude sync restore-environments",
+  "error": {
+    "kind": "failed",
+    "message": "The Claude desktop app is running (pid 4242). Quit it first.",
+    "hint": null,
+    "queue_args": null,
+    "reason": "app_running"
+  },
+  "results": []
+}
+```
 
 ## Command names
 
@@ -1368,7 +1398,7 @@ work at once.
 
 ### `claude sync restore-environments`
 
-`chatkeep claude sync restore-environments --json -y|-n`
+`chatkeep claude sync restore-environments --json [--backup ID] -y|-n`
 
 A write. Before a sync changes the environments it copies the desktop app's page storage and the
 file that mirrors it to `~/.chatkeep/backups/environments/`, one folder per write, and keeps the
@@ -1382,12 +1412,37 @@ the user how old the backup is (`backup.taken_at`) before running it with `-y`.
 What is there now is backed up first, the same way, so running the command once more undoes it.
 The old storage is only removed once the backup is in place and reads back as it should;
 otherwise it is moved back and the command fails with `failed`, saying that the storage is as it
-was. It also fails with `failed` while the desktop app is open, and when there is no backup.
+was. It also fails with `failed` while the desktop app is open (`reason` `app_running`), when the
+app keeps no environments on this computer (`no_environments`), and when there is no backup
+(`no_backup`); see [Reasons](#reasons).
+
+**`--backup ID`.** Without it the command puts back whatever backup is newest when it runs. A
+sync between the dry run and the real run makes a newer backup, which would then go back
+unseen. So pass the `backup.id` of the dry run: the real run then puts back that backup only,
+and when the newest backup is another one it fails with `failed`, `reason` `backup_changed`,
+and changes nothing. Show the new dry run and ask again. A dry run with `--backup` checks the
+same.
+
+```json
+{
+  "ok": false,
+  "command": "claude sync restore-environments",
+  "error": {
+    "kind": "failed",
+    "message": "The newest backup of the saved environments is now 20261130T191502.114Z, not 20261130T172634.657Z as shown before. Look at it again before you put it back.",
+    "hint": null,
+    "queue_args": null,
+    "reason": "backup_changed"
+  },
+  "results": []
+}
+```
 
 It answers with a report, title `Restore environments (Claude Code)`, plus `backup`:
 
 | Field       | Type           | Meaning                                                                |
 | ----------- | -------------- | ---------------------------------------------------------------------- |
+| `id`        | string         | What names the backup: the name of its folder. `--backup` takes it.    |
 | `path`      | string         | The folder of the backup that is put back.                             |
 | `taken_at`  | time or null   | When that backup was taken: the moment the page storage goes back to.  |
 | `kept_path` | string or null | The backup made of what was there until now. Null in a dry run (`-n`). |
@@ -1406,6 +1461,7 @@ differ are in `conflicts` of `claude sync pending`, and no sync picks one of the
   ],
   "rewritten_keys": [],
   "backup": {
+    "id": "20261130T172634.657Z",
     "path": "/Users/me/.chatkeep/backups/environments/20261130T172634.657Z",
     "taken_at": "2026-11-30T17:26:34Z",
     "kept_path": null
@@ -2600,9 +2656,9 @@ still open, it is `tool_running` with `queue_args: null`, and `results` holds th
 ## Errors, examples
 
 ```json
-{"ok":false,"command":"mv","error":{"kind":"missing_argument","message":"mv needs FROM and TO, or --replace FROM TO","hint":"Pass it on the command line; --json never asks.","queue_args":null},"results":[]}
-{"ok":false,"command":"mv","error":{"kind":"needs_confirmation","message":"mv changes data and --json never asks","hint":"Pass -n to see the plan, or -y to run it.","queue_args":null},"results":[]}
-{"ok":false,"command":"mv","error":{"kind":"missing_argument","message":"/Users/me/projects/auth exists in profiles default, resolved","hint":"Pass --profile with one of: default, resolved.","queue_args":null},"results":[]}
-{"ok":false,"command":null,"error":{"kind":"usage","message":"unrecognized subcommand 'bogus'","hint":null,"queue_args":null},"results":[]}
-{"ok":false,"command":"update","error":{"kind":"unsupported_in_json","message":"update has no JSON output","hint":"Run it without --json.","queue_args":null},"results":[]}
+{"ok":false,"command":"mv","error":{"kind":"missing_argument","message":"mv needs FROM and TO, or --replace FROM TO","hint":"Pass it on the command line; --json never asks.","queue_args":null,"reason":null},"results":[]}
+{"ok":false,"command":"mv","error":{"kind":"needs_confirmation","message":"mv changes data and --json never asks","hint":"Pass -n to see the plan, or -y to run it.","queue_args":null,"reason":null},"results":[]}
+{"ok":false,"command":"mv","error":{"kind":"missing_argument","message":"/Users/me/projects/auth exists in profiles default, resolved","hint":"Pass --profile with one of: default, resolved.","queue_args":null,"reason":null},"results":[]}
+{"ok":false,"command":null,"error":{"kind":"usage","message":"unrecognized subcommand 'bogus'","hint":null,"queue_args":null,"reason":null},"results":[]}
+{"ok":false,"command":"update","error":{"kind":"unsupported_in_json","message":"update has no JSON output","hint":"Run it without --json.","queue_args":null,"reason":null},"results":[]}
 ```

@@ -65,9 +65,9 @@ pub fn perform(rt: &claude::Runtime, command: Command) -> Result<Value> {
                 ..
             }) => items(rt, args.profile.as_deref()),
             ClaudeCommand::Sync(cli::SyncArgs {
-                action: Some(SyncAction::RestoreEnvironments(_)),
+                action: Some(SyncAction::RestoreEnvironments(args)),
                 ..
-            }) => restore_environments(rt),
+            }) => restore_environments(rt, args.backup.as_deref()),
             command => finished(claude_cmd::perform(
                 rt,
                 Command::Claude(cli::ClaudeArgs { command }),
@@ -584,13 +584,14 @@ fn items(rt: &claude::Runtime, name: Option<&str>) -> Result<Value> {
 
 /// The report of putting a backup of the app's page storage back, with the backup itself:
 /// where it is, when it was taken, and where what it replaced is kept.
-fn restore_environments(rt: &claude::Runtime) -> Result<Value> {
-    let (report, backup) = sync::restore_environments(rt)?;
+fn restore_environments(rt: &claude::Runtime, expected: Option<&str>) -> Result<Value> {
+    let (report, backup) = sync::restore_environments(rt, expected)?;
     let mut value = shape::report("Restore environments (Claude Code)", &report);
     if let Some(object) = value.as_object_mut() {
         object.insert(
             "backup".to_string(),
             json!({
+                "id": backup.id,
                 "path": shape::path(&backup.path),
                 "taken_at": backup.taken_at.and_then(|at| shape::rfc3339(&at.to_rfc3339())),
                 "kept_path": backup.kept.as_deref().map(shape::path),

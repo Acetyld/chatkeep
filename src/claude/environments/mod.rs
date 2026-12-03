@@ -457,6 +457,10 @@ pub enum Refusal {
     MirrorNotUnderstood(PathBuf),
     #[error("There is no backup of the saved environments to put back.")]
     NoBackup,
+    #[error(
+        "The newest backup of the saved environments is now {newest}, not {expected} as shown before. Look at it again before you put it back."
+    )]
+    BackupChanged { expected: String, newest: String },
 }
 
 impl Refusal {
@@ -468,6 +472,18 @@ impl Refusal {
             self,
             Refusal::AppRunning(_) | Refusal::StoreLocked(_) | Refusal::ProcessesUnknown(_)
         )
+    }
+
+    /// A word for why [`restore_latest`] refused, that stays the same when the message is
+    /// worded anew: what `--json` gives as `error.reason`. None for a refusal that has none.
+    pub fn reason(&self) -> Option<&'static str> {
+        match self {
+            Refusal::AppRunning(_) => Some("app_running"),
+            Refusal::NoStore => Some("no_environments"),
+            Refusal::NoBackup => Some("no_backup"),
+            Refusal::BackupChanged { .. } => Some("backup_changed"),
+            _ => None,
+        }
     }
 }
 
@@ -712,6 +728,8 @@ pub fn write_observed(
 pub struct Restored {
     /// The backup that was put back.
     pub backup: PathBuf,
+    /// What names that backup: the name of its folder. [`restore_backup`] takes it.
+    pub id: String,
     /// When that backup was taken: the moment the whole store went back to.
     pub taken_at: Option<chrono::DateTime<chrono::Utc>>,
     /// The backup taken of the store as it was right before, so the restore can be undone
@@ -726,13 +744,31 @@ pub struct Restored {
 /// What is there now is backed up first, the same way, so restoring once more undoes it.
 /// Refuses while the app runs. With `rt.dry_run` it only reports which backup it would take.
 pub fn restore_latest(rt: &Runtime) -> Result<Restored, Error> {
+    restore_backup(rt, None)
+}
+
+/// [`restore_latest`], but when `expected` names a backup (its [`Restored::id`], as a dry run
+/// showed it), only that one: when the newest backup is another one, it refuses and changes
+/// nothing, so a backup made since the user looked is never put back unseen.
+pub fn restore_backup(rt: &Runtime, expected: Option<&str>) -> Result<Restored, Error> {
     let paths = Paths::of(&rt.layout).ok_or(Refusal::NoStore)?;
     refuse_while_in_use(rt, &paths)?;
     let root = backup_root(&rt.layout);
     let backup = backup::newest(&root).ok_or(Refusal::NoBackup)?;
+    let id = backup::id(&backup);
+    if let Some(expected) = expected
+        && expected != id
+    {
+        return Err(Refusal::BackupChanged {
+            expected: expected.to_string(),
+            newest: id,
+        }
+        .into());
+    }
     let mut restored = Restored {
         taken_at: backup::taken_at(&backup),
         backup: backup.clone(),
+        id,
         replaced: None,
     };
     if rt.dry_run {

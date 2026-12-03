@@ -1126,6 +1126,157 @@ fn claude_sync_pending_decide_and_log_cover_environments() {
     );
 }
 
+/// The `error` of a refused `claude sync restore-environments`, with `extra` arguments.
+fn restore_refused(home: &claude_home::Home, extra: &[&str]) -> Value {
+    let tools = Tools::new(None, Some(home.rt.clone()));
+    let args = [
+        &["claude", "sync", "restore-environments", "--json"][..],
+        extra,
+    ]
+    .concat();
+    let (body, code) = failed(&tools, &args);
+    assert_eq!(code, 1, "{body:#}");
+    assert_eq!(body["error"]["kind"], "failed", "{body:#}");
+    body["error"].clone()
+}
+
+#[test]
+fn every_error_has_a_reason_which_is_null_unless_documented() {
+    let home = claude_home::Home::new();
+    two_accounts(&home);
+    let tools = Tools::new(None, Some(home.rt.clone()));
+    let (body, _) = failed(
+        &tools,
+        &["claude", "sync", "decide", "work", "--json", "-y"],
+    );
+    let error = body["error"].as_object().unwrap();
+    assert!(error.contains_key("reason"), "{body:#}");
+    assert!(error["reason"].is_null(), "{body:#}");
+    let (body, _) = failed(&tools, &["claude", "bogus", "--json"]);
+    assert!(body["error"].as_object().unwrap()["reason"].is_null());
+}
+
+#[test]
+fn a_restore_without_page_storage_is_refused_with_its_reason() {
+    let home = claude_home::Home::new();
+    two_accounts(&home);
+    for extra in [&["-y"][..], &["-n"][..]] {
+        let error = restore_refused(&home, extra);
+        assert_eq!(error["reason"], "no_environments");
+        assert_eq!(
+            error["message"],
+            "The Claude desktop app has no saved environments on this computer."
+        );
+    }
+}
+
+/// The desktop app's page storage is only written on Unix.
+#[cfg(unix)]
+#[test]
+fn a_restore_without_a_backup_or_while_the_app_runs_is_refused_with_its_reason() {
+    use common::page_store as page;
+
+    let mut home = claude_home::Home::new();
+    two_accounts(&home);
+    page::create(
+        &home,
+        &[(ACCOUNT_A, vec![page::local("a1", "Api", "/work/api", 2000)])],
+    );
+    let error = restore_refused(&home, &["-y"]);
+    assert_eq!(error["reason"], "no_backup");
+    assert_eq!(
+        error["message"],
+        "There is no backup of the saved environments to put back."
+    );
+
+    home.running(vec![claude_home::process(4242, claude_home::DESKTOP_APP)]);
+    let error = restore_refused(&home, &["-y"]);
+    assert_eq!(error["reason"], "app_running");
+    assert_eq!(
+        error["message"],
+        "The Claude desktop app is running (pid 4242). Quit it first."
+    );
+}
+
+/// The desktop app's page storage is only written on Unix.
+#[cfg(unix)]
+#[test]
+fn a_restore_puts_back_only_the_backup_that_was_shown() {
+    use common::page_store as page;
+
+    let home = claude_home::Home::new();
+    two_accounts(&home);
+    page::create(
+        &home,
+        &[
+            (ACCOUNT_A, vec![page::local("a1", "Api", "/work/api", 2000)]),
+            (ACCOUNT_B, Vec::new()),
+        ],
+    );
+    let tools = Tools::new(None, Some(home.rt.clone()));
+    ok(&tools, &["claude", "sync", "--json", "-y"]);
+    assert_eq!(page::names(&home, ACCOUNT_B), ["Api"]);
+
+    // The dry run names the backup by its id: the name of its folder.
+    let restore = ["claude", "sync", "restore-environments", "--json"];
+    let body = ok(&tools, &[&restore[..], &["-n"]].concat());
+    let shown = body["results"][0]["data"]["backup"].clone();
+    let id = shown["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        Path::new(shown["path"].as_str().unwrap())
+            .file_name()
+            .unwrap()
+            .to_string_lossy(),
+        id
+    );
+    // A dry run that names it agrees.
+    let body = ok(
+        &tools,
+        &[&restore[..], &["--backup", id.as_str(), "-n"]].concat(),
+    );
+    assert_eq!(body["results"][0]["data"]["backup"]["id"], id.as_str());
+
+    // Another sync makes a newer backup before the real run.
+    page::move_to(&home, ACCOUNT_A, "Api", "/work/moved");
+    ok(&tools, &["claude", "sync", "--json", "-y"]);
+    assert_eq!(
+        page::preset(&home, ACCOUNT_B, "Api").unwrap()["target"]["cwd"],
+        "/work/moved"
+    );
+    let backups = home.rt.layout.backup_root().join("environments");
+    let count = fs::read_dir(&backups).unwrap().count();
+
+    for extra in [&["-y"][..], &["-n"][..]] {
+        let error = restore_refused(&home, &[&["--backup", id.as_str()][..], extra].concat());
+        assert_eq!(error["reason"], "backup_changed", "{error:#}");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains(&id), "{message}");
+    }
+    // Nothing changed: no storage put back, no backup made.
+    assert_eq!(
+        page::preset(&home, ACCOUNT_B, "Api").unwrap()["target"]["cwd"],
+        "/work/moved"
+    );
+    assert_eq!(fs::read_dir(&backups).unwrap().count(), count);
+
+    // The newest one, named, is put back.
+    let body = ok(&tools, &[&restore[..], &["-n"]].concat());
+    let newest = body["results"][0]["data"]["backup"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(newest, id);
+    let body = ok(
+        &tools,
+        &[&restore[..], &["--backup", newest.as_str(), "-y"]].concat(),
+    );
+    assert_eq!(body["results"][0]["data"]["backup"]["id"], newest.as_str());
+    assert_eq!(
+        page::preset(&home, ACCOUNT_B, "Api").unwrap()["target"]["cwd"],
+        "/work/api"
+    );
+}
+
 /// The files a sync writes about a profile: its records, the log, what it remembers about
 /// the lists the app left. A read must leave all of them as they are.
 fn sync_records(home: &claude_home::Home) -> Vec<(String, Option<Vec<u8>>)> {

@@ -123,7 +123,9 @@ pub fn perform(rt: &claude::Runtime, command: Command) -> Result<Outcome> {
                 }
                 Some(SyncAction::Items(args)) => Ok(text(sync_items(rt, args.profile.as_deref())?)),
                 Some(SyncAction::Decide(args)) => decide_sync(rt, args),
-                Some(SyncAction::RestoreEnvironments(_)) => restore_environments(rt),
+                Some(SyncAction::RestoreEnvironments(args)) => {
+                    restore_environments(rt, args.backup.as_deref())
+                }
             },
         },
         Command::Cursor(_) => bail!("chatkeep cursor commands only work on Cursor"),
@@ -1139,13 +1141,15 @@ fn decide_sync(rt: &claude::Runtime, args: cli::SyncDecideArgs) -> Result<Outcom
 }
 
 /// `claude sync restore-environments`: put the newest backup of the desktop app's page
-/// storage back. The question says what goes with it: everything the app stored there since
-/// the backup, for every account.
-fn restore_environments(rt: &claude::Runtime) -> Result<Outcome> {
+/// storage back, or only the backup `expected` names. The question says what goes with it:
+/// everything the app stored there since the backup, for every account. After a yes it puts
+/// back only the backup the question named.
+fn restore_environments(rt: &claude::Runtime, expected: Option<&str>) -> Result<Outcome> {
+    let mut expected = expected.map(str::to_string);
     if !rt.dry_run && !rt.yes {
         let mut preview = rt.clone();
         preview.dry_run = true;
-        let (planned, backup) = sync::restore_environments(&preview)?;
+        let (planned, backup) = sync::restore_environments(&preview, expected.as_deref())?;
         if !rt.quiet {
             for line in &planned.applied {
                 println!("{}", ui::info_line(Theme::stdout(), line));
@@ -1168,8 +1172,9 @@ fn restore_environments(rt: &claude::Runtime) -> Result<Outcome> {
         )? {
             bail!("aborted");
         }
+        expected = Some(backup.id);
     }
-    let (report, _) = sync::restore_environments(rt)?;
+    let (report, _) = sync::restore_environments(rt, expected.as_deref())?;
     Ok(finished(rt, "Restore environments (Claude Code)", report))
 }
 

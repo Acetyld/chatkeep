@@ -3349,6 +3349,9 @@ fn ago(at: chrono::DateTime<chrono::Utc>) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestoredBackup {
     pub path: PathBuf,
+    /// What names it: the name of its folder. [`restore_environments`] takes it to put back
+    /// only this backup.
+    pub id: String,
     /// When it was taken: the moment the page storage goes back to.
     pub taken_at: Option<chrono::DateTime<chrono::Utc>>,
     /// Where what was replaced is kept. None in a dry run.
@@ -3376,12 +3379,24 @@ impl RestoredBackup {
 /// doing this once more undoes it. The app must be quit. After that the profiles no longer
 /// hold what their accounts agreed on, so environments that differ wait for a choice instead
 /// of being brought in step again.
-pub fn restore_environments(rt: &Runtime) -> Result<(Report, RestoredBackup)> {
-    let restored = match environments::restore(rt) {
+///
+/// With `expected` (the `id` of the backup a dry run showed) it puts back only that backup,
+/// and refuses when the newest one is another. A refusal for a reason an app tells apart
+/// carries that reason (see [`ui::Reasoned`]).
+pub fn restore_environments(
+    rt: &Runtime,
+    expected: Option<&str>,
+) -> Result<(Report, RestoredBackup)> {
+    let restored = match environments::restore(rt, expected) {
         Ok(restored) => restored,
+        Err(crate::claude::environments::Error::Refused(refusal)) => match refusal.reason() {
+            Some(reason) => return Err(ui::reasoned(reason, refusal.to_string())),
+            None => bail!("{refusal}"),
+        },
         Err(err) => bail!("{err}"),
     };
     let backup = RestoredBackup {
+        id: restored.id,
         path: restored.backup,
         taken_at: restored.taken_at,
         kept: restored.replaced,

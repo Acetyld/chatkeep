@@ -2050,9 +2050,13 @@ fn waiting_for(refusal: &Refusal, count: usize) -> String {
     }
 }
 
-/// Put the newest backup of the app's page storage back. Returns what was put back.
-pub fn restore(rt: &Runtime) -> std::result::Result<page::Restored, page::Error> {
-    page::restore_latest(rt)
+/// Put the newest backup of the app's page storage back, and when `expected` names a backup,
+/// only that one. Returns what was put back.
+pub fn restore(
+    rt: &Runtime,
+    expected: Option<&str>,
+) -> std::result::Result<page::Restored, page::Error> {
+    page::restore_backup(rt, expected)
 }
 
 #[cfg(test)]
