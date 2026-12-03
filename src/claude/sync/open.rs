@@ -49,8 +49,8 @@ pub(super) struct Look {
     /// The organization it has open, when that is beyond doubt.
     pub organization: Option<Organization>,
     /// Every list (`account/organization`) the app opened since it started and has left, with
-    /// the second it left it last. The app may still hold chats of such a list.
-    pub left: BTreeMap<String, i64>,
+    /// when it left it last. The app may still hold chats of such a list.
+    pub left: BTreeMap<String, At>,
     /// The log shows everything the app did since it started. When it does not (its start has
     /// been set aside and removed, or a line cannot be placed in time), any list may have been
     /// opened and left.
@@ -76,9 +76,11 @@ type Pair = (String, String);
 /// wall without a zone, and in the hour a clock is set back that time occurs twice: then the
 /// line was written at one of two moments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct At {
-    early: i64,
-    late: i64,
+pub(super) struct At {
+    /// The earlier of the two moments. What was written from here on may be from after it.
+    pub early: i64,
+    /// The later of the two. What started up to here may be from before it.
+    pub late: i64,
 }
 
 impl At {
@@ -284,20 +286,21 @@ struct Held {
     chats: Option<Pair>,
     /// The same for its task list.
     tasks: Option<Pair>,
-    /// The lists it opened and left, with the second it left each of them last.
-    left: BTreeMap<Pair, i64>,
+    /// The lists it opened and left, with when it left each of them last.
+    left: BTreeMap<Pair, At>,
 }
 
 /// What the app holds after `events`, oldest first.
 fn held(events: &[Event]) -> Held {
     let mut found = Held::default();
     // The list the app is in: loaded, or being loaded.
-    let mut current: Option<(Pair, i64)> = None;
+    let mut current: Option<(Pair, At)> = None;
     let mut loading: Option<Pair> = None;
-    // The earlier of two possible moments: what was written after it may be the app's.
-    let leave = |current: &mut Option<(Pair, i64)>, left: &mut BTreeMap<Pair, i64>, at: At| {
+    // A time that occurs twice keeps both moments: each rule about a left list takes the one
+    // that is safe for it.
+    let leave = |current: &mut Option<(Pair, At)>, left: &mut BTreeMap<Pair, At>, at: At| {
         if let Some((list, _)) = current.take() {
-            left.insert(list, at.early);
+            left.insert(list, at);
         }
     };
     for event in events {
@@ -306,7 +309,7 @@ fn held(events: &[Event]) -> Held {
                 let list = (account.clone(), organization.clone());
                 if current.as_ref().is_none_or(|(now, _)| *now != list) {
                     leave(&mut current, &mut found.left, event.at);
-                    current = Some((list.clone(), event.at.early));
+                    current = Some((list.clone(), event.at));
                 }
                 // Back in a list it left: the chats it kept from it are ordinary chats again.
                 found.left.remove(&list);
@@ -486,7 +489,13 @@ fn judge(scans: impl Iterator<Item = Option<Scan>>, since: i64, signed_in: Optio
         // The log has the app in a list of another account than its settings name. Which of
         // the two is behind is not known, so that list is not open and not free either.
         Some(list) => {
-            held.left.insert(list, since);
+            held.left.insert(
+                list,
+                At {
+                    early: since,
+                    late: since,
+                },
+            );
             None
         }
         None => None,
@@ -668,15 +677,32 @@ mod tests {
         // Left when it said it would switch; the list it loads is not open yet either.
         assert_eq!(
             held(&events).left,
-            BTreeMap::from([(list("org-a"), 30), (list("org-b"), 31)])
+            BTreeMap::from([(list("org-a"), at(30)), (list("org-b"), at(31))])
         );
         events.push(loaded("org-b", 32));
-        assert_eq!(held(&events).left, BTreeMap::from([(list("org-a"), 30)]));
+        assert_eq!(
+            held(&events).left,
+            BTreeMap::from([(list("org-a"), at(30))])
+        );
 
         // Back in the first list: that one is open again, the other is left.
         events.extend([loading("org-a", 40), loaded("org-a", 41)]);
-        assert_eq!(held(&events).left, BTreeMap::from([(list("org-b"), 40)]));
+        assert_eq!(
+            held(&events).left,
+            BTreeMap::from([(list("org-b"), at(40))])
+        );
         assert_eq!(held(&events).chats, Some(list("org-a")));
+
+        // It leaves in the hour that occurs twice: both moments are kept.
+        let twice = At {
+            early: 50,
+            late: 3650,
+        };
+        events.push(Event {
+            at: twice,
+            what: What::Unsettled,
+        });
+        assert_eq!(held(&events).left[&list("org-a")], twice);
     }
 
     #[test]

@@ -29,7 +29,7 @@
         "busiest": [{ "name": "~/projects/resolved/api", "sessions": 43 }],
         "largest": [
           {
-            "name": "~/Library/Application Support/Claude/scratch-workspaces/46b3b10a/scratch-2026-10-07-8b8195",
+            "name": "~/Library/Application Support/Claude/scratch-workspaces/4b0d0d0d/scratch-2026-10-07-8b8195",
             "size_bytes": 659715219
           }
         ]

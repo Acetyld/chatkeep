@@ -1085,6 +1085,8 @@ struct AppState {
     running: HashMap<String, Option<i64>>,
     /// What chatkeep remembers about the lists the app has left.
     record: held::Record,
+    /// When this look was taken, in seconds since 1970.
+    now: i64,
 }
 
 impl AppState {
@@ -1122,6 +1124,7 @@ impl AppState {
             look,
             running,
             record,
+            now: held::millis(SystemTime::now()) / 1000,
         })
     }
 
@@ -1166,7 +1169,10 @@ impl AppState {
             return None;
         }
         match look.left.get(account) {
-            Some(at) => Some(Left::At(*at)),
+            Some(at) => Some(Left::At {
+                early: at.early,
+                late: at.late,
+            }),
             None if look.complete => None,
             None => Some(Left::Unknown(look.started)),
         }
@@ -1181,8 +1187,10 @@ impl AppState {
         match (self.running.get(chat), left) {
             (None, _) => false,
             // When the app left is not known, or when the process started: it may be kept.
-            (Some(_), Left::Unknown(_)) | (Some(None), Left::At(_)) => true,
-            (Some(Some(started)), Left::At(at)) => *started <= at + KEPT_MARGIN,
+            (Some(_), Left::Unknown(_)) | (Some(None), Left::At { .. }) => true,
+            // The later of the two moments the app may have left: a process from before
+            // that one may be kept.
+            (Some(Some(started)), Left::At { late, .. }) => *started <= late + KEPT_MARGIN,
         }
     }
 
@@ -1199,7 +1207,7 @@ impl AppState {
     fn kept(&self, account: &str, chat: &str, file: &Path) -> Option<WaitReason> {
         let left = self.left(account)?;
         let reason = match left {
-            Left::At(_) => WaitReason::ChatHeld,
+            Left::At { .. } => WaitReason::ChatHeld,
             Left::Unknown(_) => WaitReason::LogIncomplete,
         };
         if self.runs_from_before(chat, left) || self.record.seen(account, left.second(), chat) {
@@ -1249,6 +1257,13 @@ impl AppState {
             let Some(left) = self.left(account) else {
                 continue;
             };
+            // Right after the app left, a process from before may only be one the app is
+            // still ending (it ends every process it does not keep). Such a chat waits while
+            // it runs, like any other from before, but goes on record only when it still runs
+            // once that is over.
+            if !left.settled(self.now) {
+                continue;
+            }
             let chats: Vec<&String> = self
                 .running
                 .keys()
@@ -1290,20 +1305,36 @@ impl AppState {
 /// When the app left a list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Left {
-    /// At this second, as its log has it.
-    At(i64),
+    /// As its log has it. A clock time that occurs twice (the hour a clock is set back) gives
+    /// two moments, the earlier and the later; else they are the same second.
+    At { early: i64, late: i64 },
     /// At some time since it started at this second: its log does not go back that far.
     Unknown(i64),
 }
 
 impl Left {
-    /// The second that counts: an entry written since may be the app's.
+    /// The second that counts for what was written: an entry written since may be the app's.
+    /// The earlier of two moments, so nothing the app wrote is missed.
     fn second(self) -> i64 {
         match self {
-            Self::At(second) | Self::Unknown(second) => second,
+            Self::At { early, .. } => early,
+            Self::Unknown(second) => second,
+        }
+    }
+
+    /// Whether, at `now` (seconds since 1970), the app has had the time to end the processes
+    /// it did not keep when it left.
+    fn settled(self, now: i64) -> bool {
+        match self {
+            Self::At { late, .. } => now >= late + TEARDOWN_SECONDS,
+            Self::Unknown(_) => true,
         }
     }
 }
+
+/// How long after it leaves a list the app may still be ending the processes it does not
+/// keep.
+const TEARDOWN_SECONDS: i64 = 10;
 
 /// How many seconds after the app left a list a process may have started and still count as
 /// one from before: the log has whole seconds, and the two clocks are read apart.
@@ -3011,4 +3042,44 @@ pub fn restore_environments(rt: &Runtime) -> Result<(Report, RestoredBackup)> {
         ui::warn(&format!("the sync log was not written: {err:#}"));
     }
     Ok((report, backup))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(running: &[(&str, Option<i64>)]) -> AppState {
+        AppState {
+            open: true,
+            pid: Some(7),
+            signed_in: Some("acct".to_string()),
+            look: None,
+            running: running
+                .iter()
+                .map(|(chat, started)| (chat.to_string(), *started))
+                .collect(),
+            record: held::Record::default(),
+            now: 0,
+        }
+    }
+
+    #[test]
+    fn a_leave_in_the_hour_that_occurs_twice_uses_the_safe_moment_for_each_rule() {
+        // The app left at one of two moments an hour apart.
+        let left = Left::At {
+            early: 10_000,
+            late: 13_600,
+        };
+        // A process that started between the two may be from before the leave: kept.
+        assert!(app(&[("chat", Some(12_000))]).runs_from_before("chat", left));
+        assert!(app(&[("chat", Some(13_600 + KEPT_MARGIN))]).runs_from_before("chat", left));
+        // One from after the later moment is from after the leave whichever it was.
+        assert!(!app(&[("chat", Some(13_600 + KEPT_MARGIN + 1))]).runs_from_before("chat", left));
+        assert!(!app(&[]).runs_from_before("chat", left));
+        // An entry written since the earlier moment may be the app's.
+        assert_eq!(left.second(), 10_000);
+        // The processes the app does not keep are ended some seconds after the later moment.
+        assert!(!left.settled(13_600 + TEARDOWN_SECONDS - 1));
+        assert!(left.settled(13_600 + TEARDOWN_SECONDS));
+    }
 }

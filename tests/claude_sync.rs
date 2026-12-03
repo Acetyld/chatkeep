@@ -4247,6 +4247,82 @@ mod organizations {
         );
     }
 
+    /// The log of an app that started at `start` in org-other and left it for org-c at `leave`.
+    fn left_other_at(home: &mut Home, start: i64, leave: i64) {
+        home.app_started(7, C, start);
+        let mut lines = vec![(start - 3600, "App is quitting".to_string())];
+        lines.extend(
+            home.load_lines(C, "org-other")
+                .into_iter()
+                .map(|line| (start + 1, line)),
+        );
+        lines.extend(
+            Home::switch_lines("org-other", "org-c")
+                .into_iter()
+                .chain(home.load_lines(C, "org-c"))
+                .map(|line| (leave, line)),
+        );
+        home.app_log("main.log", &lines);
+    }
+
+    #[test]
+    fn a_chat_kept_when_the_app_left_in_the_hour_that_occurs_twice_waits() {
+        use chrono::TimeZone;
+        // 02:20 on the night the clock goes back, the second time it is 02:20.
+        let leave = chrono::Utc
+            .with_ymd_and_hms(2026, 10, 25, 1, 20, 0)
+            .unwrap()
+            .timestamp();
+        let wall = chrono::Local.timestamp_opt(leave, 0).unwrap().naive_local();
+        if !matches!(
+            chrono::Local.from_local_datetime(&wall),
+            chrono::LocalResult::Ambiguous(..)
+        ) {
+            // Where this runs no clock is set back that night; the rule itself is tested in
+            // the sync module.
+            return;
+        }
+        let mut home = Home::new();
+        let lists = orgs(&home);
+        left_other_at(&mut home, leave - 3 * 3600 - 1200, leave);
+        // The chat was at work for half an hour when the app left: it is kept. Its process
+        // started after the first 02:20 and before the second.
+        chat_runs_since(&mut home, true, Some(leave - 1800));
+        lists.rename_elsewhere("Renamed in A", 500);
+        let report = sync_orgs(&home, false);
+        assert_eq!(Orgs::title(&lists.other), "Chat one");
+        assert!(
+            says(&report, "the desktop app still holds that chat"),
+            "{:?}",
+            report.warnings
+        );
+    }
+
+    #[test]
+    fn a_process_the_app_is_still_ending_when_it_leaves_is_not_remembered_as_kept() {
+        let mut home = Home::new();
+        let lists = orgs(&home);
+        // The app left org-other a second ago. With one account signed in it keeps nothing
+        // and ends every process, which takes a moment: this one still runs.
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        left_other_at(&mut home, now - 5000, now - 1);
+        chat_runs_since(&mut home, true, Some(now - 600));
+        lists.rename_elsewhere("Renamed in A", 500);
+        // While it runs it may be a kept one: the change waits.
+        sync_orgs(&home, false);
+        assert_eq!(Orgs::title(&lists.other), "Chat one");
+        assert!(!sync_held(&home).exists());
+
+        // The process is ended. Nothing was put on record, so the change goes through.
+        chat_runs_since(&mut home, false, None);
+        let report = sync_orgs(&home, false);
+        assert_eq!(Orgs::title(&lists.other), "Renamed in A");
+        assert!(!says(&report, "still holds"), "{:?}", report.warnings);
+    }
+
     fn waiting_for(home: &Home, reason: sync::WaitReason) -> Vec<(String, usize)> {
         planned(home)
             .waiting()
