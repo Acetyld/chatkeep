@@ -1563,6 +1563,203 @@ fn claude_sync_decide_catches_a_sync_between_pending_and_the_choice() {
     assert!(whole_home(&home) == before);
 }
 
+const ACCOUNT_C: &str = "cccccccc-3333-4333-8333-333333333333";
+
+/// Accounts A and B hold Api in different folders and never agreed on it. Account C has a
+/// chat list too; it is in profile `work` when `c_in_profile` says so, and has a key in the
+/// app's page storage, with no environment, when `c_in_store` says so.
+#[cfg(unix)]
+fn api_differs_with_c(home: &claude_home::Home, c_in_profile: bool, c_in_store: bool) {
+    use common::page_store as page;
+
+    two_accounts(home);
+    let app = home.folder("app");
+    home.desktop_entry(ACCOUNT_C, "org-c", "three", claude_home::SESSION, &app);
+    let mut accounts = vec![
+        (ACCOUNT_A, vec![page::local("a1", "Api", "/work/a", 3000)]),
+        (ACCOUNT_B, vec![page::local("b1", "Api", "/work/b", 2000)]),
+    ];
+    if c_in_store {
+        accounts.push((ACCOUNT_C, Vec::new()));
+    }
+    page::create(home, &accounts);
+    set_work(home, c_in_profile);
+}
+
+/// Profile `work` with A and B, and C too when `with_c` says so.
+fn set_work(home: &claude_home::Home, with_c: bool) {
+    let mut members = vec!["aaaa".to_string(), "bbbb".to_string()];
+    if with_c {
+        members.push("cccc".to_string());
+    }
+    chatkeep::claude::sync::set_profile(&home.rt, "work", &members).unwrap();
+}
+
+/// After `change`, the fingerprint of env:api differs from the one shown before it, and a
+/// pick of A's Api with the one shown is refused and leaves every file as it was.
+#[cfg(unix)]
+fn shown_api_goes_stale(home: &claude_home::Home, change: impl FnOnce()) {
+    let shown = fingerprint(home, "env:api");
+    change();
+    assert_ne!(fingerprint(home, "env:api"), shown);
+    let before = whole_home(home);
+    let pick = format!("env:api={ACCOUNT_A}");
+    let expect = format!("env:api={shown}");
+    for flag in ["-n", "-y"] {
+        let (body, _) = decide_json(
+            home,
+            &["--exact", "--use", &pick, "--expect", &expect, flag],
+        );
+        assert_eq!(body["error"]["reason"], "conflict_changed", "{body:#}");
+    }
+    assert!(whole_home(home) == before);
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_sync_decide_refuses_when_an_unreadable_account_can_be_read_since() {
+    use common::page_store as page;
+
+    let home = claude_home::Home::new();
+    api_differs_with_c(&home, true, false);
+    // C is opened once in the app: it has a key, with no environment, and would get Api.
+    shown_api_goes_stale(&home, || {
+        page::put_state(&home, ACCOUNT_C, json!({"presets": []}))
+    });
+    assert!(page::presets(&home, ACCOUNT_C).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_sync_decide_refuses_when_an_account_joins_the_profile_since() {
+    use common::page_store as page;
+
+    let home = claude_home::Home::new();
+    api_differs_with_c(&home, false, true);
+    shown_api_goes_stale(&home, || set_work(&home, true));
+    assert!(page::presets(&home, ACCOUNT_C).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_sync_decide_refuses_when_a_readable_account_cannot_be_read_since() {
+    use common::page_store as page;
+
+    let home = claude_home::Home::new();
+    api_differs_with_c(&home, true, true);
+    shown_api_goes_stale(&home, || {
+        page::put_text(&home, ACCOUNT_C, "not what the page writes")
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_sync_decide_refuses_when_an_account_leaves_the_profile_since() {
+    let home = claude_home::Home::new();
+    api_differs_with_c(&home, true, true);
+    shown_api_goes_stale(&home, || set_work(&home, false));
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_sync_decide_refuses_when_a_neighbour_a_pick_overwrites_changed_its_values() {
+    use common::page_store as page;
+
+    let home = claude_home::Home::new();
+    two_accounts(&home);
+    let preset = |id: &str, name: &str, cwd: &str, model: &str| {
+        json!({"id": id, "name": name, "createdAt": 1000, "lastUsedAt": 1000,
+            "target": {"kind": "local", "cwd": cwd}, "settings": {"modelId": model}})
+    };
+    page::create(
+        &home,
+        &[
+            (ACCOUNT_A, vec![preset("a1", "Api", "/work/a", "opus")]),
+            (
+                ACCOUNT_B,
+                vec![
+                    preset("b1", "Api", "/work/b", "haiku"),
+                    preset("b2", "Tests", "/work/a", "sonnet"),
+                ],
+            ),
+        ],
+    );
+    assert_eq!(conflicts(&home)[0]["also_changes"], json!(["Tests"]));
+    shown_api_goes_stale(&home, || {
+        page::edit(&home, ACCOUNT_B, |state| {
+            state["presets"][1]["settings"]["modelId"] = json!("fast");
+        });
+    });
+    assert_eq!(conflicts(&home)[0]["also_changes"], json!(["Tests"]));
+}
+
+/// The processes as the fake home has them, and once, on look number `at`, a change made by
+/// `change` first: so a change can land between two reads a command makes.
+#[cfg(unix)]
+struct ChangesOnLook {
+    looks: std::sync::atomic::AtomicUsize,
+    at: usize,
+    change: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+#[cfg(unix)]
+impl chatkeep::cursor::process::ProcessSource for ChangesOnLook {
+    fn processes(&self) -> anyhow::Result<Vec<chatkeep::cursor::process::ProcessInfo>> {
+        let look = self.looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        if look == self.at
+            && let Some(change) = self.change.lock().unwrap().take()
+        {
+            change();
+        }
+        Ok(Vec::new())
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_sync_decide_refuses_when_the_store_changes_between_its_two_reads() {
+    use common::page_store as page;
+
+    let home = std::sync::Arc::new(claude_home::Home::new());
+    api_differs(&home);
+    let shown = fingerprint(&home, "env:api");
+    let expect = format!("env:api={shown}");
+    let pick = format!("env:api={ACCOUNT_A}");
+    // A decide looks at the processes twice for its first plan (the app, then whether the
+    // storage is free) and then reads the store again for the plan of what it writes. B's
+    // Site changes right then: no part of Api, so the fingerprint checked on the first read
+    // still holds, and only the second read sees it.
+    let changed = home.clone();
+    let mut rt = home.rt.clone();
+    rt.processes = std::sync::Arc::new(ChangesOnLook {
+        looks: Default::default(),
+        at: 3,
+        change: std::sync::Mutex::new(Some(Box::new(move || {
+            page::move_to(&changed, ACCOUNT_B, "Site", "/work/elsewhere");
+        }))),
+    });
+    let tools = Tools::new(None, Some(rt));
+    let (body, _) = respond(
+        &tools,
+        &[
+            "claude", "sync", "decide", "work", "--json", "--use", &pick, "--expect", &expect, "-y",
+        ],
+    );
+    assert_eq!(body["error"]["reason"], "conflict_changed", "{body:#}");
+    // Only the change made in between is there: Api is not picked anywhere.
+    assert_eq!(
+        page::preset(&home, ACCOUNT_B, "Api").unwrap()["target"]["cwd"],
+        "/work/b"
+    );
+    assert_eq!(
+        page::preset(&home, ACCOUNT_B, "Site").unwrap()["target"]["cwd"],
+        "/work/elsewhere"
+    );
+    // Without the change in between the same run goes through.
+    let (body, code) = decide_json(&home, &["--use", &pick, "--expect", &expect, "-y"]);
+    assert_eq!(code, 0, "{body:#}");
+}
+
 /// The files a sync writes about a profile: its records, the log, what it remembers about
 /// the lists the app left. A read must leave all of them as they are.
 fn sync_records(home: &claude_home::Home) -> Vec<(String, Option<Vec<u8>>)> {
