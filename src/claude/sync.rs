@@ -72,7 +72,8 @@ pub struct LogEntry {
     pub at: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub profile: String,
-    /// `add`, `update`, `remove`, or `note`.
+    /// `add`, `update`, `remove`, `keep`, `note`, or for a connector or plugin `make_local`
+    /// or `remove_local`.
     pub action: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub chat: String,
@@ -82,7 +83,7 @@ pub struct LogEntry {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub account: String,
     /// `task` for a scheduled task, `environment` for an environment or a note about
-    /// environments; empty for a chat.
+    /// environments, `connector` or `plugin` for one made local or removed; empty for a chat.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub kind: String,
     /// `manual` for a sync someone ran, `watch` for the watcher.
@@ -1076,6 +1077,9 @@ pub struct Item {
     pub imported_from: Option<String>,
     /// An environment: the version the accounts are to hold, or the one used last.
     pub environment: Option<Summary>,
+    /// An environment one account renamed, which the plan renames in the other accounts
+    /// too: the key it had. Its old key is no item of its own then.
+    pub renamed_from: Option<String>,
     /// A chat: when its entry changed last, the newest of the accounts.
     pub changed_at: Option<SystemTime>,
     /// Every member of the profile, in the profile's order.
@@ -1101,6 +1105,7 @@ impl Item {
             last_run: None,
             imported_from: None,
             environment: None,
+            renamed_from: None,
             changed_at: None,
             accounts,
             status: ItemStatus::InSync,
@@ -1169,6 +1174,9 @@ pub struct Plan {
     account_unknown: bool,
     /// Every chat, scheduled task and environment the plan read, before their status is set.
     found: Vec<Item>,
+    /// Why the desktop app's store of environments cannot be used now. The plan then holds
+    /// no environment at all.
+    pub environments_error: Option<String>,
 }
 
 impl Step {
@@ -1817,6 +1825,7 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
     deleted.extend(saved.deleted);
     found.extend(scheduled.items);
     found.extend(saved.items);
+    let environments_error = saved.unreadable;
     Ok(Plan {
         name: name.to_string(),
         profile: profile.clone(),
@@ -1837,6 +1846,7 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
         tasks_organization_known: app.tasks_organization().is_some(),
         account_unknown: app.open && app.signed_in.is_none(),
         found,
+        environments_error,
     })
 }
 

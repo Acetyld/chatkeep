@@ -445,7 +445,13 @@ pub fn plan(
             deleted: BTreeMap::new(),
             notes,
             refused: BTreeMap::new(),
-            items: items(listings, &files, &unread, &BTreeMap::new()),
+            items: items(
+                listings,
+                &files,
+                &unread,
+                &BTreeMap::new(),
+                Differing::Unplanned,
+            ),
         };
     }
     let mut files = Vec::new();
@@ -509,6 +515,9 @@ pub fn plan(
     let mut refused = BTreeMap::new();
     // Per task, the account whose copy the other accounts are to hold.
     let mut winners: BTreeMap<&str, &str> = BTreeMap::new();
+    // Per task, the accounts whose copy is not the one the others are to hold, and that the
+    // plan leaves as it is: a list the app cannot read, or a copy the app would not take.
+    let mut held_back: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let now = Utc::now();
     for id in ids {
         let chat = key(id);
@@ -686,8 +695,7 @@ pub fn plan(
             _ => stamp.clone(),
         };
         for file in &files {
-            // Nothing is added to or changed in a list the app cannot read.
-            if file.broken.is_some() || deleted_in.contains(&file.account.as_str()) {
+            if deleted_in.contains(&file.account.as_str()) {
                 continue;
             }
             if runs_import(file) && !file.tasks.contains_key(id) {
@@ -736,6 +744,15 @@ pub fn plan(
                 Some(own) => (Action::Update, differing(own, &target)),
                 None => (Action::Add, Vec::new()),
             };
+            // Nothing is added to or changed in a list the app cannot read: its copy stays
+            // as it is, though it is not the one the others hold.
+            if file.broken.is_some() {
+                held_back
+                    .entry(chat.clone())
+                    .or_default()
+                    .insert(file.account.clone());
+                continue;
+            }
             if let Some(field) = rejected(&target) {
                 refused.entry(chat.clone()).or_insert_with(|| {
                     format!(
@@ -743,6 +760,10 @@ pub fn plan(
                         title(&target, id)
                     )
                 });
+                held_back
+                    .entry(chat.clone())
+                    .or_default()
+                    .insert(file.account.clone());
                 continue;
             }
             steps.push(Step {
@@ -767,7 +788,13 @@ pub fn plan(
             });
         }
     }
-    let items = items(listings, &files, &unread, &winners);
+    let items = items(
+        listings,
+        &files,
+        &unread,
+        &winners,
+        Differing::Planned(&held_back),
+    );
     TaskPlan {
         steps,
         removals,
@@ -791,6 +818,17 @@ fn read_all(listings: &[(String, PathBuf)]) -> (Vec<TaskFile>, Vec<&str>) {
     (files, unread)
 }
 
+/// Which copies of a task count as another version than the one shown.
+enum Differing<'a> {
+    /// The plan was made: per task, the accounts whose copy it leaves as it is though the
+    /// others are to hold another one. Every other copy is, or is made, the one shown.
+    Planned(&'a BTreeMap<String, BTreeSet<String>>),
+    /// No plan was made (what chatkeep records about tasks cannot be read), so every task is
+    /// left as it is: a copy that is not the one shown, in what the accounts have to agree
+    /// on, differs.
+    Unplanned,
+}
+
 /// Every task of `files`, with how each member of `listings` holds it. The copy shown is the
 /// one of `winners` for a task the plan brings in step, and otherwise the copy in the list
 /// that changed last, as the plan picks one when nothing else decides.
@@ -799,6 +837,7 @@ fn items(
     files: &[TaskFile],
     unread: &[&str],
     winners: &BTreeMap<&str, &str>,
+    differing: Differing,
 ) -> Vec<Item> {
     let labels: BTreeSet<&str> = listings.iter().map(|(label, _)| label.as_str()).collect();
     let file_of = |account: &str| files.iter().find(|file| file.account == account);
@@ -838,11 +877,26 @@ fn items(
                     return ItemAccount::holding(account, Holding::Unknown);
                 };
                 match file.tasks.get(id) {
-                    Some(own) => ItemAccount {
-                        enabled: own.get("enabled").and_then(Value::as_bool),
-                        cloud_linked: in_cloud(own),
-                        ..ItemAccount::holding(account, Holding::Listed)
-                    },
+                    Some(own) => {
+                        let differs = match &differing {
+                            Differing::Planned(held_back) => held_back
+                                .get(&key(id))
+                                .is_some_and(|accounts| accounts.contains(account)),
+                            Differing::Unplanned => shared(own) != shared(copy),
+                        };
+                        ItemAccount {
+                            enabled: own.get("enabled").and_then(Value::as_bool),
+                            cloud_linked: in_cloud(own),
+                            ..ItemAccount::holding(
+                                account,
+                                if differs {
+                                    Holding::Differs
+                                } else {
+                                    Holding::Listed
+                                },
+                            )
+                        }
+                    }
                     None if imports(file, id) => ItemAccount::holding(account, Holding::Imported),
                     None => ItemAccount::holding(account, Holding::Missing),
                 }

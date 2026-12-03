@@ -298,8 +298,13 @@ pub struct EnvironmentPlan {
     pub also: Vec<Also>,
     /// Every environment an account lists, with how each account holds it.
     pub items: Vec<Item>,
+    /// Why the app's store of environments cannot be used now, so none are listed.
+    pub unreadable: Option<String>,
     /// The environments whose versions the user keeps apart, and none of them changed since.
     apart: BTreeSet<String>,
+    /// The environments one account renamed that the plan renames in the other accounts too:
+    /// the new key, with the old one.
+    renamed: BTreeMap<String, String>,
 }
 
 /// An environment whose model, effort, chip level or fast mode changes in one account
@@ -779,15 +784,25 @@ impl Lists<'_> {
     /// version shown is the one the accounts are to hold, as [`Lists::outcome`] decides it;
     /// while nothing decides one, the version used last. An environment in `apart` is kept
     /// apart.
-    fn items(&self, listings: &[(String, PathBuf)], apart: &BTreeSet<String>) -> Vec<Item> {
+    ///
+    /// An environment the plan renames in the other accounts is one item, under its new key:
+    /// an account that still holds it under the old name holds another version of it.
+    fn items(
+        &self,
+        listings: &[(String, PathBuf)],
+        apart: &BTreeSet<String>,
+        renamed: &BTreeMap<String, String>,
+    ) -> Vec<Item> {
         let keys: BTreeSet<&String> = self
             .listed
             .iter()
             .flatten()
             .flat_map(|held| held.presets.keys())
             .collect();
+        let old_keys: BTreeSet<&String> = renamed.values().collect();
         let mut found = Vec::new();
-        for key in keys {
+        for key in keys.into_iter().filter(|key| !old_keys.contains(key)) {
+            let old = renamed.get(key);
             let holders = self.holders(key);
             let versions = self.versions(&holders);
             let wanted = match self.outcome(key, &holders) {
@@ -812,6 +827,9 @@ impl Lists<'_> {
                         Some((index, Some(_))) => match self.holds(index, key) {
                             Some(own) if own.shared() == shown.shared => Holding::Listed,
                             Some(_) => Holding::Differs,
+                            None if old.is_some_and(|old| self.holds(index, old).is_some()) => {
+                                Holding::Differs
+                            }
                             None => Holding::Missing,
                         },
                     };
@@ -826,6 +844,7 @@ impl Lists<'_> {
             );
             item.environment = Some(shown.summary.clone());
             item.apart = apart.contains(key);
+            item.renamed_from = old.cloned();
             found.push(item);
         }
         found
@@ -873,6 +892,7 @@ pub fn plan(
             if recorded || holds {
                 plan.notes.push(format!("environments left alone: {why}"));
             }
+            plan.unreadable = Some(why);
             return plan;
         }
         Found::Usable(listed) => listed,
@@ -893,7 +913,7 @@ pub fn plan(
         if in_store {
             plan.notes.push(format!("environments left alone: {why}"));
         }
-        plan.items = lists.items(listings, &plan.apart);
+        plan.items = lists.items(listings, &plan.apart, &plan.renamed);
         return plan;
     }
     // What keeps a write from starting now. The app holds the storage while it runs, so that
@@ -904,7 +924,7 @@ pub fn plan(
         Some(refusal) => {
             plan.notes
                 .push(format!("environments left alone: {refusal}"));
-            plan.items = lists.items(listings, &plan.apart);
+            plan.items = lists.items(listings, &plan.apart, &plan.renamed);
             return plan;
         }
     };
@@ -938,7 +958,7 @@ pub fn plan(
     planner.rest(&renamed);
     planner.settle();
     let mut plan = planner.plan;
-    plan.items = lists.items(listings, &plan.apart);
+    plan.items = lists.items(listings, &plan.apart, &plan.renamed);
     plan
 }
 
@@ -1086,6 +1106,9 @@ impl Planner<'_> {
                 let own = lists.holds(index, old).map(|own| (old, own));
                 self.bring(index, own, new, &preset.json, false);
             }
+            self.plan
+                .renamed
+                .insert((*new).to_string(), old.to_string());
             handled.insert(old.to_string());
             handled.insert((*new).to_string());
         }
