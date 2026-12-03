@@ -1,8 +1,8 @@
 import ChatkeepKit
 import SwiftUI
 
-/// Which account has which plugin, with a column per account, and what is installed in Claude
-/// Code on this Mac.
+/// Which account has which plugin, counted in one column with every account of the selected one
+/// under the table, and what is installed in Claude Code on this Mac.
 struct PluginsView: View {
     @Bindable var model: ConnectorsModel
     @Environment(AppModel.self) private var app
@@ -59,8 +59,24 @@ struct PluginsView: View {
                 description: Text("No account has a plugin the Claude app saved on this Mac, and Claude Code has none installed.")
             )
         } else {
-            table
+            VStack(spacing: 0) {
+                table
+                if let plugin = model.selectedPlugin {
+                    AccountStrip(
+                        title: plugin.title,
+                        entries: entries(of: plugin),
+                        noAccounts: "Installed in Claude Code on this Mac. It belongs to no account."
+                    ) { entry in
+                        entry.mark == .unknown ? "Unknown: the Claude app saved no plugin list for \(entry.name) on this Mac." : nil
+                    }
+                }
+            }
         }
+    }
+
+    /// Every account and how it holds the plugin.
+    private func entries(of plugin: Plugin) -> [AccountEntry] {
+        (model.pluginList.value?.accounts ?? []).map { AccountEntry($0.label, plugin.presence(in: $0).mark) }
     }
 
     private var table: some View {
@@ -82,12 +98,10 @@ struct PluginsView: View {
                 }
             }
             .width(min: 120, ideal: 220)
-            TableColumnForEach(model.pluginList.value?.accounts ?? []) { account in
-                TableColumn(account.label) { (plugin: Plugin) in
-                    PresenceMark(presence: plugin.presence(in: account), account: account.label, item: plugin.title)
-                }
-                .width(min: 64, ideal: 92)
+            TableColumn("Accounts") { plugin in
+                AccountTallyCell(tally: AccountTally(entries(of: plugin)))
             }
+            .width(min: 150, ideal: 220)
             TableColumn("Local on This Mac") { plugin in
                 LocalPluginCell(plugin: plugin)
             }

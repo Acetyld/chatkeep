@@ -2,6 +2,24 @@ import Foundation
 
 /// `claude accounts ls`: one row per organization of each Claude desktop app account.
 public struct AccountList: Codable, Sendable, Hashable, ResultPayload {
+    /// What the Claude app has open, by the same look a sync takes.
+    public struct App: Codable, Sendable, Hashable {
+        /// The Claude app runs.
+        public var running: Bool
+        /// The `account/organization` it has open, when that is beyond doubt.
+        public var open: String?
+        /// Whether `open` can be believed: true while the app is quit and when `open` is set.
+        public var openKnown: Bool
+
+        public init(running: Bool, open: String? = nil, openKnown: Bool) {
+            self.running = running
+            self.open = open
+            self.openKnown = openKnown
+        }
+    }
+
+    /// Missing from a tool from before it said what the app has open.
+    public var app: App?
     public var accounts: [Account]
 }
 

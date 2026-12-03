@@ -1,7 +1,8 @@
 import ChatkeepKit
 import SwiftUI
 
-/// Which account has which connector, with a column per account, and what is local on this Mac.
+/// Which account has which connector, counted in one column with every account of the selected
+/// one under the table, and what is local on this Mac.
 struct ConnectorsView: View {
     @Bindable var model: ConnectorsModel
     @Environment(AppModel.self) private var app
@@ -55,7 +56,7 @@ struct ConnectorsView: View {
             let one = unknown.count == 1
             NoticeBanner(
                 kind: .wait,
-                title: "\(unknown.map(\.label).formatted(.list(type: .and))) \(one ? "has" : "have") not been used on this Mac for over 30 days",
+                title: "\(AccountNames.sentence(unknown.map(\.label))) \(one ? "has" : "have") not been used on this Mac for over 30 days",
                 text: one
                     ? "Chatkeep cannot tell which connectors it has. Open it once in the Claude app and they show here."
                     : "Chatkeep cannot tell which connectors they have. Open each of them once in the Claude app and they show here."
@@ -74,7 +75,46 @@ struct ConnectorsView: View {
                 description: Text("No account has a connector the Claude app saved on this Mac, and no server is set up here.")
             )
         } else {
-            table
+            VStack(spacing: 0) {
+                table
+                if let connector = model.selectedConnector {
+                    AccountStrip(
+                        title: connector.name,
+                        entries: entries(of: connector),
+                        noAccounts: "A server on this Mac. It belongs to no account."
+                    ) { entry in
+                        help(for: entry, connector: connector)
+                    }
+                }
+            }
+        }
+    }
+
+    private var accounts: [ConnectorAccount] { model.connectorList.value?.accounts ?? [] }
+
+    /// Every account and how it holds the connector. One that comes with every account, or is
+    /// set up in the Claude app itself, is there for all of them.
+    private func entries(of connector: Connector) -> [AccountEntry] {
+        let everyone = connector.builtIn || connector.origin == .desktopApp
+        return accounts.map { account in
+            AccountEntry(account.label, everyone ? .has : connector.presence(in: account).mark)
+        }
+    }
+
+    /// The tooltip of one account in the strip: when it last had the connector, or why it is
+    /// not known.
+    private func help(for entry: AccountEntry, connector: Connector) -> String? {
+        guard let account = accounts.first(where: { $0.label == entry.name }) else { return nil }
+        switch entry.mark {
+        case .has:
+            return connector.lastSeen(in: account).map { "\(account.label) has \(connector.name), last seen in a chat \(Format.day($0))" }
+        case .missing:
+            return "\(account.label) does not have \(connector.name): none of its recent chats had it"
+        case .unknown:
+            return account.seenAt.map { "Unknown: \(account.label)'s last chat was \(Format.day($0)), too long ago to tell" }
+                ?? "Unknown: the Claude app saved nothing about this account in the last 30 days."
+        default:
+            return nil
         }
     }
 
@@ -93,18 +133,10 @@ struct ConnectorsView: View {
                     .help(Self.originHelp(connector.origin))
             }
             .width(min: 70, ideal: 100)
-            TableColumnForEach(model.connectorList.value?.accounts ?? []) { account in
-                TableColumn(account.label) { (connector: Connector) in
-                    PresenceMark(
-                        presence: connector.presence(in: account),
-                        account: account.label,
-                        item: connector.name,
-                        lastSeen: connector.lastSeen(in: account),
-                        lastActive: account.seenAt
-                    )
-                }
-                .width(min: 64, ideal: 92)
+            TableColumn("Accounts") { connector in
+                AccountTallyCell(tally: AccountTally(entries(of: connector)))
             }
+            .width(min: 150, ideal: 220)
             TableColumn("Local on This Mac") { connector in
                 LocalServerCell(connector: connector, model: model)
             }
@@ -234,7 +266,7 @@ struct LocalServerCell: View {
     }
 
     private var duplicateWords: String {
-        let accounts = connector.duplicateIn.map { model.label(for: $0) }.formatted(.list(type: .and))
+        let accounts = AccountNames.sentence(connector.duplicateIn.map { model.label(for: $0) })
         return "Also a connector of \(accounts). Claude Code in a terminal then uses the local one only; the Code tab of the Claude app may list its tools twice. See To Do in Claude."
     }
 }

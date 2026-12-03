@@ -114,6 +114,9 @@ final class AppModel {
     let history: HistoryModel
     let stats: StatsModel
     let accounts: AccountsModel
+    /// The chats, scheduled tasks and environments of the sync profiles: one read for three
+    /// screens and their badges.
+    let syncItems: SyncItemsModel
     let connectors: ConnectorsModel
     let activity: ActivityModel
     let maintenance: MaintenanceModel
@@ -125,6 +128,7 @@ final class AppModel {
         history = HistoryModel(runner: runner)
         stats = StatsModel(runner: runner)
         accounts = AccountsModel(runner: runner)
+        syncItems = SyncItemsModel(runner: runner)
         connectors = ConnectorsModel(runner: runner)
         activity = ActivityModel(runner: runner)
         maintenance = MaintenanceModel(runner: runner)
@@ -132,13 +136,14 @@ final class AppModel {
 
     /// What the badges in the sidebar count.
     var sidebarCounts: SidebarCounts {
-        SidebarCounts(queue: queue.pendingCount, syncDecisions: accounts.pendingCount, todoSteps: connectors.todo.count)
+        SidebarCounts(queue: queue.pendingCount, items: syncItems.items.value, todoSteps: connectors.todo.count)
     }
 
     /// Reads what the badges count, also for screens that were not opened yet.
     func loadBadges() {
         queue.load()
         accounts.loadPending()
+        syncItems.load()
         connectors.loadTodo()
     }
 
@@ -152,6 +157,7 @@ final class AppModel {
         queue.load()
         if history.list.hasLoaded { history.load() }
         if accounts.list.hasLoaded { accounts.loadAll() } else { accounts.loadPending() }
+        syncItems.load()
         if connectors.hasLoaded { connectors.loadAll() } else { connectors.loadTodo() }
         if activity.log.hasLoaded { activity.load() }
         if maintenance.cursorIndex.hasLoaded || maintenance.claudeIndex.hasLoaded { maintenance.load() }

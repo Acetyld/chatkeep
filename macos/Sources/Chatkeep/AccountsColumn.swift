@@ -1,0 +1,149 @@
+import ChatkeepKit
+import SwiftUI
+
+/// The Accounts column of a table: the accounts of a row counted, so the table keeps one column
+/// with any number of accounts. Who exactly shows in the strip under the table.
+struct AccountTallyCell: View {
+    let tally: AccountTally
+
+    var body: some View {
+        HStack(spacing: 6) {
+            switch tally {
+            case .none:
+                EmptyView()
+            case .all:
+                Image(systemName: "checkmark")
+                    .fontWeight(.semibold)
+                    .foregroundStyle(.green)
+            case .missing:
+                if let chip = tally.chip { Pill(text: chip, color: Theme.warning) }
+            case .unknown:
+                if let chip = tally.chip { Pill(text: chip, color: .secondary) }
+            case .differs:
+                if let chip = tally.chip { Pill(text: chip, color: Theme.warning, systemImage: "exclamationmark.triangle.fill") }
+            case .onlyIn:
+                EmptyView()
+            }
+            if !tally.detail.isEmpty {
+                Text(tally.detail)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .help(tally == .none ? "" : tally.spoken)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(tally.spoken)
+    }
+}
+
+/// Under a table: the selected row's name and one chip per account, wrapping onto more lines,
+/// so every account shows by name however many there are.
+struct AccountStrip: View {
+    let title: String
+    let entries: [AccountEntry]
+    /// What shows when the row is for no account.
+    var noAccounts = "It belongs to no account."
+    /// The tooltip of one account's chip, when there is more to say.
+    var help: (AccountEntry) -> String? = { _ in nil }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 14) {
+            Text(title)
+                .fontWeight(.semibold)
+                .lineLimit(1)
+                .frame(maxWidth: 220, alignment: .leading)
+            let shown = entries.filter { $0.mark != nil }
+            if shown.isEmpty {
+                Text(noAccounts).foregroundStyle(.secondary)
+            } else {
+                WrappingStack(spacing: 6) {
+                    ForEach(Array(shown.enumerated()), id: \.offset) { _, entry in
+                        chip(entry)
+                            .help(help(entry) ?? spoken(entry))
+                            .accessibilityLabel(spoken(entry))
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.03))
+        .overlay(alignment: .top) { Divider() }
+    }
+
+    @ViewBuilder
+    private func chip(_ entry: AccountEntry) -> some View {
+        switch entry.mark {
+        case .has: Pill(text: entry.name, color: .green, systemImage: "checkmark")
+        case .missing: Pill(text: "\(entry.name) · Missing", color: Theme.warning)
+        case .differs: Pill(text: "\(entry.name) · Differs", color: Theme.warning, systemImage: "exclamationmark.triangle.fill")
+        case .unknown: Pill(text: "\(entry.name) · Unknown", color: .secondary)
+        case .other(let raw): Pill(text: "\(entry.name) · \(raw)", color: .secondary)
+        case nil: EmptyView()
+        }
+    }
+
+    private func spoken(_ entry: AccountEntry) -> String {
+        switch entry.mark {
+        case .has: "\(entry.name) has it"
+        case .missing: "\(entry.name) does not have it"
+        case .differs: "\(entry.name) has another version"
+        case .unknown: "Not known for \(entry.name)"
+        case .other(let raw): "\(entry.name): \(raw)"
+        case nil: ""
+        }
+    }
+}
+
+/// Views side by side that go on to the next line when the width is used up.
+struct WrappingStack: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = arrange(width: proposal.width ?? .infinity, subviews: subviews)
+        let width = rows.map(\.width).max() ?? 0
+        let height = rows.reduce(0) { $0 + $1.height } + spacing * CGFloat(max(rows.count - 1, 0))
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for row in arrange(width: bounds.width, subviews: subviews) {
+            var x = bounds.minX
+            for index in row.items {
+                let size = subviews[index].sizeThatFits(.unspecified)
+                subviews[index].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+                x += size.width + spacing
+            }
+            y += row.height + spacing
+        }
+    }
+
+    private struct Row {
+        var items: [Int] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    private func arrange(width: CGFloat, subviews: Subviews) -> [Row] {
+        var rows: [Row] = []
+        var row = Row()
+        for index in subviews.indices {
+            let size = subviews[index].sizeThatFits(.unspecified)
+            let needed = row.items.isEmpty ? size.width : row.width + spacing + size.width
+            if !row.items.isEmpty, needed > width {
+                rows.append(row)
+                row = Row()
+            }
+            row.width = row.items.isEmpty ? size.width : row.width + spacing + size.width
+            row.height = max(row.height, size.height)
+            row.items.append(index)
+        }
+        if !row.items.isEmpty { rows.append(row) }
+        return rows
+    }
+}

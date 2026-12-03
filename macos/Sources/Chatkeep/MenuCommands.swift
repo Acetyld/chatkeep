@@ -273,6 +273,7 @@ struct MenuCommands: Commands {
         case .history: app.history.load()
         case .stats: app.stats.load(fresh: fresh)
         case .accounts: app.accounts.loadAll()
+        case .chats, .tasks, .environments: app.syncItems.reload(with: app.accounts)
         case .connectors, .plugins, .todo: app.connectors.loadAll()
         case .activity: app.activity.load()
         case .maintenance: app.maintenance.load()

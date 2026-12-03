@@ -217,52 +217,6 @@ struct ConnectorsMenu: Commands {
 
 // MARK: - Cells shared by the Connectors and Plugins screens
 
-/// Whether one account has the thing of a row: a check, `Missing`, or `Unknown` when nothing is
-/// known about the account. The full words are in the tooltip and for VoiceOver.
-struct PresenceMark: View {
-    let presence: Presence
-    let account: String
-    let item: String
-    /// When the account last had it in a chat, for a connector.
-    var lastSeen: Date?
-    /// The account's newest chat that lists connectors, when there is one.
-    var lastActive: Date?
-
-    var body: some View {
-        Group {
-            switch presence {
-            case .has:
-                Image(systemName: "checkmark")
-                    .fontWeight(.semibold)
-                    .foregroundStyle(.green)
-            case .missing:
-                Pill(text: "Missing", color: Theme.warning)
-            case .unknown:
-                Pill(text: "Unknown", color: .secondary)
-            case .notApplicable:
-                EmptyView()
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .contentShape(Rectangle())
-        .help(words)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(words)
-    }
-
-    private var words: String {
-        switch presence {
-        case .has:
-            lastSeen.map { "\(account) has \(item), last seen in a chat \(Format.day($0))" } ?? "\(account) has \(item)"
-        case .missing: "\(account) does not have \(item): none of its recent chats had it"
-        case .unknown:
-            lastActive.map { "Not known for \(account): its last chat was \(Format.day($0)), too long ago to tell" }
-                ?? "Not known for \(account): the Claude app saved no list for it on this Mac"
-        case .notApplicable: ""
-        }
-    }
-}
-
 /// The banners the Connectors and Plugins screens share: Claude Code missing, and how many rows
 /// an account lacks.
 struct LocalBanners: View {

@@ -1,0 +1,374 @@
+{
+  "ok": true,
+  "command": "claude sync items",
+  "dry_run": false,
+  "results": [
+    {
+      "tool": "claude",
+      "data": {
+        "profiles": [
+          {
+            "name": "work",
+            "error": null,
+            "accounts": [
+              "31aa22bb-0000-4000-8000-000000000031/d60c0c0c-0000-4000-8000-0000000000d6",
+              "5d2c8e11-0b7a-4c3e-9a51-6a1f1f0c2b77/77c1d9a2-51f0-4a3b-8e0d-2f1b6d3c9a10"
+            ],
+            "chats": [
+              {
+                "kind": "chat",
+                "key": "70aa11bb-0000-4000-8000-000000000070",
+                "title": "Plan the release",
+                "status": "waits",
+                "waits": [
+                  "app_open"
+                ],
+                "changed_at": "2026-12-02T09:14:03Z",
+                "accounts": [
+                  {
+                    "account": "31aa22bb-0000-4000-8000-000000000031/d60c0c0c-0000-4000-8000-0000000000d6",
+                    "state": "listed"
+                  },
+                  {
+                    "account": "5d2c8e11-0b7a-4c3e-9a51-6a1f1f0c2b77/77c1d9a2-51f0-4a3b-8e0d-2f1b6d3c9a10",
+                    "state": "listed"
+                  }
+                ],
+                "folder": "/Users/me/projects/api"
+              },
+              {
+                "kind": "chat",
+                "key": "71aa11bb-0000-4000-8000-000000000071",
+                "title": "Refactor invoice export",
+                "status": "to_decide",
+                "waits": [],
+                "changed_at": "2026-12-02T09:14:03Z",
+                "accounts": [
+                  {
+                    "account": "31aa22bb-0000-4000-8000-000000000031/d60c0c0c-0000-4000-8000-0000000000d6",
+                    "state": "listed"
+                  },
+                  {
+                    "account": "5d2c8e11-0b7a-4c3e-9a51-6a1f1f0c2b77/77c1d9a2-51f0-4a3b-8e0d-2f1b6d3c9a10",
+                    "state": "missing"
+                  }
+                ],
+                "folder": "/Users/me/projects/api"
+              },
+              {
+                "kind": "chat",
+                "key": "72aa11bb-0000-4000-8000-000000000072",
+                "title": "Design tokens audit",
+                "status": "in_sync",
+                "waits": [],
+                "changed_at": "2026-12-02T09:14:03Z",
+                "accounts": [
+                  {
+                    "account": "31aa22bb-0000-4000-8000-000000000031/d60c0c0c-0000-4000-8000-0000000000d6",
+                    "state": "listed"
+                  },
+                  {
+                    "account": "5d2c8e11-0b7a-4c3e-9a51-6a1f1f0c2b77/77c1d9a2-51f0-4a3b-8e0d-2f1b6d3c9a10",
+                    "state": "listed"
+                  }
+                ],
+                "folder": "/Users/me/projects/api"
+              },
+              {
+                "kind": "chat",
+                "key": "73aa11bb-0000-4000-8000-000000000073",
+                "title": null,
+                "status": "being_moved",
+                "waits": [],
+                "changed_at": null,
+                "accounts": [
+                  {
+                    "account": "31aa22bb-0000-4000-8000-000000000031/d60c0c0c-0000-4000-8000-0000000000d6",
+                    "state": "listed"
+                  },
+                  {
+                    "account": "5d2c8e11-0b7a-4c3e-9a51-6a1f1f0c2b77/77c1d9a2-51f0-4a3b-8e0d-2f1b6d3c9a10",
+                    "state": "archived"
+                  }
+                ],
+                "folder": null
+              },
+              {
+                "kind": "chat",
+                "key": "74aa11bb-0000-4000-8000-000000000074",
+                "title": "Fix flaky cart test",
+                "status": "waits",
+                "waits": [
+                  "chat_held",
+                  "app_open"
+                ],
+                "changed_at": "2026-12-02T09:14:03Z",
+                "accounts": [
+                  {
+                    "account": "31aa22bb-0000-4000-8000-000000000031/d60c0c0c-0000-4000-8000-0000000000d6",
+                    "state": "listed"
+                  },
+                  {
+                    "account": "5d2c8e11-0b7a-4c3e-9a51-6a1f1f0c2b77/77c1d9a2-51f0-4a3b-8e0d-2f1b6d3c9a10",
+                    "state": "listed"
+                  }
+                ],
+                "folder": "/Users/me/projects/api"
+              },
+              {
+                "kind": "chat",
+                "key": "75aa11bb-0000-4000-8000-000000000075",
+                "title": "Webhook retries",
+                "status": "waits",
+                "waits": [
+                  "new_reason"
+                ],
+                "changed_at": "2026-12-02T09:14:03Z",
+                "accounts": [
+                  {
+                    "account": "31aa22bb-0000-4000-8000-000000000031/d60c0c0c-0000-4000-8000-0000000000d6",
+                    "state": "listed"
+                  },
+                  {
+                    "account": "5d2c8e11-0b7a-4c3e-9a51-6a1f1f0c2b77/77c1d9a2-51f0-4a3b-8e0d-2f1b6d3c9a10",
+                    "state": "unknown"
+                  }
+                ],
+                "folder": "/Users/me/projects/api"
+              }
+            ],
+            "tasks": [
+              {
+                "kind": "task",
+                "key": "task:mail",
+                "title": "Daily mail round",
+                "status": "to_decide",
+                "waits": [],
+                "changed_at": null,
+                "accounts": [
+                  {
+                    "account": "31aa22bb-0000-4000-8000-000000000031/d60c0c0c-0000-4000-8000-0000000000d6",
+                    "state": "listed",
+                    "enabled": true,
+                    "cloud_linked": false
+                  },
+                  {
+                    "account": "5d2c8e11-0b7a-4c3e-9a51-6a1f1f0c2b77/77c1d9a2-51f0-4a3b-8e0d-2f1b6d3c9a10",
+                    "state": "missing",
+                    "enabled": null,
+                    "cloud_linked": false
+                  }
+                ],
+                "schedule": {
+                  "cron": "0 12 * * *",
+                  "fire_at": null
+                },
+                "enabled": true,
+                "last_run": "2026-12-03T12:00:04Z",
+                "imported_from": null
+              },
+              {
+                "kind": "task",
+                "key": "task:nightly",
+                "title": "Nightly report",
+                "status": "in_sync",
+                "waits": [],
+                "changed_at": null,
+                "accounts": [
+                  {
+                    "account": "31aa22bb-0000-4000-8000-000000000031/d60c0c0c-0000-4000-8000-0000000000d6",
+                    "state": "listed",
+                    "enabled": true,
+                    "cloud_linked": false
+                  },
+                  {
+                    "account": "5d2c8e11-0b7a-4c3e-9a51-6a1f1f0c2b77/77c1d9a2-51f0-4a3b-8e0d-2f1b6d3c9a10",
+                    "state": "listed",
+                    "enabled": false,
+                    "cloud_linked": true
+                  }
+                ],
+                "schedule": {
+                  "cron": "0 2 * * *",
+                  "fire_at": null
+                },
+                "enabled": true,
+                "last_run": "2026-12-03T12:00:04Z",
+                "imported_from": null
+              },
+              {
+                "kind": "task",
+                "key": "task:mail-imported",
+                "title": "Daily mail round (imported)",
+                "status": "left_alone",
+                "waits": [],
+                "changed_at": null,
+                "accounts": [
+                  {
+                    "account": "31aa22bb-0000-4000-8000-000000000031/d60c0c0c-0000-4000-8000-0000000000d6",
+                    "state": "listed",
+                    "enabled": true,
+                    "cloud_linked": false
+                  },
+                  {
+                    "account": "5d2c8e11-0b7a-4c3e-9a51-6a1f1f0c2b77/77c1d9a2-51f0-4a3b-8e0d-2f1b6d3c9a10",
+                    "state": "imported",
+                    "enabled": null,
+                    "cloud_linked": false
+                  }
+                ],
+                "schedule": {
+                  "cron": "0 12 * * *",
+                  "fire_at": null
+                },
+                "enabled": true,
+                "last_run": "2026-12-03T12:00:04Z",
+                "imported_from": "task:mail"
+              },
+              {
+                "kind": "task",
+                "key": "task:once",
+                "title": "Send the report",
+                "status": "ready",
+                "waits": [],
+                "changed_at": null,
+                "accounts": [
+                  {
+                    "account": "31aa22bb-0000-4000-8000-000000000031/d60c0c0c-0000-4000-8000-0000000000d6",
+                    "state": "listed",
+                    "enabled": true,
+                    "cloud_linked": false
+                  },
+                  {
+                    "account": "5d2c8e11-0b7a-4c3e-9a51-6a1f1f0c2b77/77c1d9a2-51f0-4a3b-8e0d-2f1b6d3c9a10",
+                    "state": "missing",
+                    "enabled": null,
+                    "cloud_linked": false
+                  }
+                ],
+                "schedule": {
+                  "cron": null,
+                  "fire_at": "2026-12-04T09:00:00Z"
+                },
+                "enabled": true,
+                "last_run": null,
+                "imported_from": null
+              }
+            ],
+            "environments": [
+              {
+                "kind": "environment",
+                "key": "env:api",
+                "title": "Api",
+                "status": "to_decide",
+                "waits": [],
+                "changed_at": null,
+                "accounts": [
+                  {
+                    "account": "31aa22bb-0000-4000-8000-000000000031/d60c0c0c-0000-4000-8000-0000000000d6",
+                    "state": "listed"
+                  },
+                  {
+                    "account": "5d2c8e11-0b7a-4c3e-9a51-6a1f1f0c2b77/77c1d9a2-51f0-4a3b-8e0d-2f1b6d3c9a10",
+                    "state": "differs"
+                  }
+                ],
+                "environment": {
+                  "name": "Api",
+                  "target": "local",
+                  "cwd": "/Users/me/projects/api",
+                  "folders": [
+                    "/Users/me/projects/web"
+                  ],
+                  "folder_settings": {},
+                  "model": "claude-opus-4-5",
+                  "effort": "high",
+                  "worktree": true,
+                  "fast_mode": null,
+                  "last_used": "2026-11-29T16:02:11Z"
+                }
+              },
+              {
+                "kind": "environment",
+                "key": "env:infra",
+                "title": "infra review",
+                "status": "waits",
+                "waits": [
+                  "environments"
+                ],
+                "changed_at": null,
+                "accounts": [
+                  {
+                    "account": "31aa22bb-0000-4000-8000-000000000031/d60c0c0c-0000-4000-8000-0000000000d6",
+                    "state": "listed"
+                  },
+                  {
+                    "account": "5d2c8e11-0b7a-4c3e-9a51-6a1f1f0c2b77/77c1d9a2-51f0-4a3b-8e0d-2f1b6d3c9a10",
+                    "state": "missing"
+                  }
+                ],
+                "environment": {
+                  "name": "infra review",
+                  "target": "local",
+                  "cwd": "/Users/me/projects/api",
+                  "folders": [
+                    "/Users/me/projects/web"
+                  ],
+                  "folder_settings": {},
+                  "model": "claude-opus-4-5",
+                  "effort": "high",
+                  "worktree": true,
+                  "fast_mode": null,
+                  "last_used": "2026-11-29T16:02:11Z"
+                }
+              },
+              {
+                "kind": "environment",
+                "key": "env:notes",
+                "title": "notes",
+                "status": "kept_apart",
+                "waits": [],
+                "changed_at": null,
+                "accounts": [
+                  {
+                    "account": "31aa22bb-0000-4000-8000-000000000031/d60c0c0c-0000-4000-8000-0000000000d6",
+                    "state": "listed"
+                  },
+                  {
+                    "account": "5d2c8e11-0b7a-4c3e-9a51-6a1f1f0c2b77/77c1d9a2-51f0-4a3b-8e0d-2f1b6d3c9a10",
+                    "state": "differs"
+                  }
+                ],
+                "environment": {
+                  "name": "notes",
+                  "target": "local",
+                  "cwd": "/Users/me/projects/api",
+                  "folders": [
+                    "/Users/me/projects/web"
+                  ],
+                  "folder_settings": {},
+                  "model": "claude-opus-4-5",
+                  "effort": "high",
+                  "worktree": true,
+                  "fast_mode": null,
+                  "last_used": "2026-11-29T16:02:11Z"
+                }
+              }
+            ]
+          },
+          {
+            "name": "side",
+            "error": "the list of 9eee66ff cannot be read",
+            "accounts": [
+              "5d2c8e11-0b7a-4c3e-9a51-6a1f1f0c2b77/77c1d9a2-51f0-4a3b-8e0d-2f1b6d3c9a10",
+              "9eee66ff-0000-4000-8000-00000000009e/3a0a0a0a-0000-4000-8000-00000000003a"
+            ],
+            "chats": [],
+            "tasks": [],
+            "environments": []
+          }
+        ]
+      }
+    }
+  ]
+}

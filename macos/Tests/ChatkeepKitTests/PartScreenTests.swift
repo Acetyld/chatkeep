@@ -8,35 +8,43 @@ struct PartScreenTests {
 
     @Test func theSidebarListsEveryScreenInItsGroup() {
         #expect(Screen.screens(in: .chats) == [.projects, .queue, .history, .stats])
-        #expect(Screen.screens(in: .claudeDesktopApp) == [.accounts, .connectors, .plugins, .todo])
+        #expect(Screen.screens(in: .claudeDesktopApp) == [.accounts, .chats, .tasks, .environments, .connectors, .plugins, .todo])
         #expect(Screen.screens(in: .pinned) == [.activity, .maintenance])
         #expect(Screen.Group.allCases.flatMap { Screen.screens(in: $0) } == Screen.allCases)
         #expect(Screen.Group.claudeDesktopApp.heading == "Claude Desktop App")
         #expect(Screen.Group.chats.heading == nil && Screen.Group.pinned.heading == nil)
         #expect(Screen.todo.title == "To Do in Claude")
         #expect(Screen.accounts.title == "Accounts")
+        #expect([Screen.chats, .tasks, .environments].map(\.title) == ["Chats", "Scheduled Tasks", "Environments"])
     }
 
     /// Command-1 to Command-9 follow the sidebar from the top; a screen past the ninth has none.
     @Test func theShortcutsFollowTheSidebar() {
         #expect(Screen.projects.shortcutDigit == "1")
         #expect(Screen.accounts.shortcutDigit == "5")
-        #expect(Screen.todo.shortcutDigit == "8")
-        #expect(Screen.activity.shortcutDigit == "9")
-        #expect(Screen.maintenance.shortcutDigit == nil)
+        #expect(Screen.chats.shortcutDigit == "6")
+        #expect(Screen.tasks.shortcutDigit == "7")
+        #expect(Screen.environments.shortcutDigit == "8")
+        #expect(Screen.connectors.shortcutDigit == "9")
+        for screen in [Screen.plugins, .todo, .activity, .maintenance] {
+            #expect(screen.shortcutDigit == nil)
+        }
         let digits = Screen.allCases.compactMap(\.shortcutDigit)
         #expect(digits == ["1", "2", "3", "4", "5", "6", "7", "8", "9"])
     }
 
-    /// A decision is an orange count, steps left are a grey one, and nothing shows no badge.
+    /// A decision is an orange count on the screen of its part, steps left are a grey one, and
+    /// nothing shows no badge. Accounts has no badge of its own.
     @Test func theBadgesTellDecisionsFromSteps() {
-        let counts = SidebarCounts(queue: 2, syncDecisions: 3, todoSteps: 4)
+        let counts = SidebarCounts(queue: 2, chatDecisions: 3, taskDecisions: 1, environmentDecisions: 5, todoSteps: 4)
         #expect(counts.badge(for: .queue) == .steps(2))
-        #expect(counts.badge(for: .accounts) == .decisions(3))
+        #expect(counts.badge(for: .chats) == .decisions(3))
+        #expect(counts.badge(for: .tasks) == .decisions(1))
+        #expect(counts.badge(for: .environments) == .decisions(5))
         #expect(counts.badge(for: .todo) == .steps(4))
-        #expect(counts.badge(for: .accounts)?.needsDecision == true)
+        #expect(counts.badge(for: .chats)?.needsDecision == true)
         #expect(counts.badge(for: .todo)?.needsDecision == false)
-        for screen in [Screen.projects, .history, .stats, .connectors, .plugins, .activity, .maintenance] {
+        for screen in [Screen.projects, .history, .stats, .accounts, .connectors, .plugins, .activity, .maintenance] {
             #expect(counts.badge(for: screen) == nil)
         }
 
@@ -46,6 +54,19 @@ struct PartScreenTests {
         #expect(SidebarBadge.decisions(1).spoken == "1 decision waiting")
         #expect(SidebarBadge.steps(4).spoken == "4 steps left")
         #expect(SidebarBadge.steps(4).count == 4)
+    }
+
+    /// The badges count the items whose status is `to_decide`, per part, over every profile.
+    @Test func theBadgesCountWhatWaitsForADecisionPerPart() throws {
+        let items = try #require(try Fixture.decode("claude-sync-items", as: SyncItems.self).data)
+        let counts = SidebarCounts(queue: 1, items: items, todoSteps: 2)
+        #expect(counts.badge(for: .chats) == .decisions(1))
+        #expect(counts.badge(for: .tasks) == .decisions(1))
+        #expect(counts.badge(for: .environments) == .decisions(1))
+        #expect(counts.badge(for: .accounts) == nil)
+        #expect(counts.badge(for: .queue) == .steps(1))
+        // Before the items are read there is nothing to count.
+        #expect(SidebarCounts(items: nil).badge(for: .chats) == nil)
     }
 
     // MARK: - Accounts

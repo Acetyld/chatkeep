@@ -32,6 +32,16 @@ public enum Presence: Sendable, Hashable {
     case unknown
     /// The row is not something an account can lack: it comes with accounts, or it is local only.
     case notApplicable
+
+    /// The same, for the Accounts column and the strip under a table.
+    public var mark: AccountMark? {
+        switch self {
+        case .has: .has
+        case .missing: .missing
+        case .unknown: .unknown
+        case .notApplicable: nil
+        }
+    }
 }
 
 /// Where a local server is set up.

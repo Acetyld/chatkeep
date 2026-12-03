@@ -9,6 +9,9 @@ public enum Screen: String, Hashable, CaseIterable, Identifiable, Sendable {
     case history
     case stats
     case accounts
+    case chats
+    case tasks
+    case environments
     case connectors
     case plugins
     case todo
@@ -38,7 +41,7 @@ public enum Screen: String, Hashable, CaseIterable, Identifiable, Sendable {
     public var group: Group {
         switch self {
         case .projects, .queue, .history, .stats: .chats
-        case .accounts, .connectors, .plugins, .todo: .claudeDesktopApp
+        case .accounts, .chats, .tasks, .environments, .connectors, .plugins, .todo: .claudeDesktopApp
         case .activity, .maintenance: .pinned
         }
     }
@@ -50,6 +53,9 @@ public enum Screen: String, Hashable, CaseIterable, Identifiable, Sendable {
         case .history: "History"
         case .stats: "Stats"
         case .accounts: "Accounts"
+        case .chats: "Chats"
+        case .tasks: "Scheduled Tasks"
+        case .environments: "Environments"
         case .connectors: "Connectors"
         case .plugins: "Plugins"
         case .todo: "To Do in Claude"
@@ -65,6 +71,9 @@ public enum Screen: String, Hashable, CaseIterable, Identifiable, Sendable {
         case .history: "clock.arrow.circlepath"
         case .stats: "chart.bar"
         case .accounts: "person.2"
+        case .chats: "bubble.left"
+        case .tasks: "calendar.badge.clock"
+        case .environments: "square.3.layers.3d"
         case .connectors: "powerplug"
         case .plugins: "puzzlepiece.extension"
         case .todo: "checklist"
@@ -117,23 +126,42 @@ public enum SidebarBadge: Sendable, Hashable {
 public struct SidebarCounts: Sendable, Hashable {
     /// Queue entries that still have to run.
     public var queue: Int
-    /// Decisions that wait in the sync profiles.
-    public var syncDecisions: Int
+    /// Chats that wait for the user's decision, over every sync profile.
+    public var chatDecisions: Int
+    /// Scheduled tasks that wait for the user's decision.
+    public var taskDecisions: Int
+    /// Environments that wait for the user's decision.
+    public var environmentDecisions: Int
     /// Steps the user still has to take in Claude.
     public var todoSteps: Int
 
-    public init(queue: Int = 0, syncDecisions: Int = 0, todoSteps: Int = 0) {
+    public init(queue: Int = 0, chatDecisions: Int = 0, taskDecisions: Int = 0, environmentDecisions: Int = 0, todoSteps: Int = 0) {
         self.queue = queue
-        self.syncDecisions = syncDecisions
+        self.chatDecisions = chatDecisions
+        self.taskDecisions = taskDecisions
+        self.environmentDecisions = environmentDecisions
         self.todoSteps = todoSteps
+    }
+
+    /// The counts of `claude sync items`: the items with status `to_decide` per part.
+    public init(queue: Int = 0, items: SyncItems?, todoSteps: Int = 0) {
+        self.init(
+            queue: queue,
+            chatDecisions: items?.decisions(.chats) ?? 0,
+            taskDecisions: items?.decisions(.tasks) ?? 0,
+            environmentDecisions: items?.decisions(.environments) ?? 0,
+            todoSteps: todoSteps
+        )
     }
 
     public func badge(for screen: Screen) -> SidebarBadge? {
         switch screen {
         case .queue: queue > 0 ? .steps(queue) : nil
-        case .accounts: syncDecisions > 0 ? .decisions(syncDecisions) : nil
+        case .chats: chatDecisions > 0 ? .decisions(chatDecisions) : nil
+        case .tasks: taskDecisions > 0 ? .decisions(taskDecisions) : nil
+        case .environments: environmentDecisions > 0 ? .decisions(environmentDecisions) : nil
         case .todo: todoSteps > 0 ? .steps(todoSteps) : nil
-        case .projects, .history, .stats, .connectors, .plugins, .activity, .maintenance: nil
+        case .projects, .history, .stats, .accounts, .connectors, .plugins, .activity, .maintenance: nil
         }
     }
 }

@@ -194,6 +194,12 @@ public enum CLI {
         Command(Arguments(words: ["claude", "sync", "pending"], positionals: profile.map { [$0] } ?? []), changesData: false)
     }
 
+    /// Every chat, scheduled task and environment of one profile, or of every profile when
+    /// `profile` is `nil`, with where each stands.
+    public static func syncItems(profile: String? = nil) -> Command<SyncItems> {
+        Command(Arguments(words: ["claude", "sync", "items"], positionals: profile.map { [$0] } ?? []), changesData: false)
+    }
+
     public static func syncAutoStatus() -> Command<AutoSyncStatus> {
         Command(Arguments(words: ["claude", "sync", "auto", "status"]), changesData: false)
     }
