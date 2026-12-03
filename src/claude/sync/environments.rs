@@ -958,6 +958,19 @@ pub fn plan(
     planner.rest(&renamed);
     planner.settle();
     let mut plan = planner.plan;
+    // A rename is one only while a step of it is left: settling may drop every one of them
+    // (a cloud environment of that name, a clash in a folder).
+    let renaming: BTreeSet<&String> = plan
+        .steps
+        .iter()
+        .filter(|step| step.kind == Kind::Environment)
+        .map(|step| &step.chat)
+        .collect();
+    let renamed: BTreeMap<String, String> = std::mem::take(&mut plan.renamed)
+        .into_iter()
+        .filter(|(new, _)| renaming.contains(new))
+        .collect();
+    plan.renamed = renamed;
     plan.items = lists.items(listings, &plan.apart, &plan.renamed);
     plan
 }
