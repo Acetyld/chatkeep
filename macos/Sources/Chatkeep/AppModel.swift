@@ -24,6 +24,10 @@ enum Action {
     case copyAccountChats(from: Account?)
     case syncNow(profile: String?)
     case decideSync(profile: String)
+    /// The deleted items of one kind, from the Chats, Scheduled Tasks or Environments screen.
+    case decideSyncItems(profile: String, part: SyncItems.Part)
+    /// The versions of one environment that differs between accounts, side by side.
+    case compareEnvironment(profile: String, key: String)
     case restoreEnvironments
     case editSyncProfile(name: String?, adding: Bool)
     case makeConnectorLocal(Connector)

@@ -274,15 +274,6 @@ public struct SyncPending: Codable, Sendable, Hashable, ResultPayload {
                 : "The accounts changed it in different ways since the last sync."
         }
 
-        /// What picking a version does beyond this environment, as a sentence: `Picking a version
-        /// also changes the model and effort of “api” and “web”`. Nothing when it changes no
-        /// other environment.
-        public var alsoChangesNote: String? {
-            guard !alsoChanges.isEmpty else { return nil }
-            let names = alsoChanges.map { "\u{201C}\($0)\u{201D}" }
-            return "Picking a version also changes the model and effort of \(Words.list(names))"
-        }
-
         /// What differs, in words: `folders and model`. The folder work starts in and the other
         /// folders are both folders here, so the phrase never says folder twice.
         public var differences: String {

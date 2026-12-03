@@ -4,7 +4,7 @@ import SwiftUI
 /// The accounts of a dialog that picks several: a search over name, e-mail and organization,
 /// Select All for what the search shows, and a list that scrolls inside a fixed height, so a
 /// dialog stays the same size with two accounts or with dozens. The count of what is picked
-/// goes next to the dialog's buttons, with `pickedCount(_:hidden:)`.
+/// goes next to the dialog's buttons, in the `footer` of its `WriteSheet`.
 struct AccountPicker: View {
     let choices: [Account]
     @Binding var picked: Set<String>
@@ -103,31 +103,5 @@ struct AccountPicker: View {
             get: { picked.contains(account.member) },
             set: { if $0 { picked.insert(account.member) } else { picked.remove(account.member) } }
         )
-    }
-}
-
-extension View {
-    /// `5 of 7 selected` at the bottom left of a write sheet, in line with its buttons. The
-    /// sheet's own Back button takes that place after a failure, so the count hides then.
-    func pickedCount(_ text: String, hidden: Bool) -> some View {
-        overlay(alignment: .bottomLeading) {
-            if !hidden {
-                HStack(spacing: 0) {
-                    Text(text)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                    // An invisible button of the sheet's button size, so the text sits on the
-                    // same line as the buttons.
-                    Button(" ") {}
-                        .secondaryActionStyle()
-                        .controlSize(.large)
-                        .hidden()
-                        .accessibilityHidden(true)
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 14)
-                .allowsHitTesting(false)
-            }
-        }
     }
 }

@@ -156,3 +156,26 @@ struct WriteFlowTests {
         #expect(WriteFlow<Report>.confirmed(["mv", "-y", "--", "/a", "-n"]) == ["mv", "-y", "--", "/a", "-n"])
     }
 }
+
+@MainActor
+struct DirectApplyTests {
+    /// Use This Version runs for real without a preview: the command gets `-y` and becomes the
+    /// flow's command, so the queue offer after `tool_running` is about it.
+    @Test func applyingACommandDirectlyRunsItForReal() async throws {
+        let tool = try BlockedTool(queueArgs: #"["mv","-y","--","/a","/b"]"#, addAnswer: addedEntry)
+        defer { tool.remove() }
+        let flow = WriteFlow<Report>()
+        let move = CLI.move(.project(from: "/a", to: "/b"))
+
+        await flow.apply(move, with: tool.runner)?.value
+
+        #expect(tool.calls == ["--json mv -y -- /a /b"])
+        #expect(flow.previewed == move)
+        guard case .failed(let error, let whilePreviewing) = flow.stage else {
+            Issue.record("expected the flow to fail, got \(flow.stage)")
+            return
+        }
+        #expect(error.kind == .toolRunning)
+        #expect(whilePreviewing == false)
+    }
+}

@@ -244,9 +244,8 @@ struct SyncItemsView: View {
     }
 
     private func compare() {
-        // The decision sheet holds the comparison: Compare… there shows the versions side by side.
-        guard let (profile, _) = selectedConflict else { return }
-        app.present(.decideSync(profile: profile))
+        guard let (profile, conflict) = selectedConflict else { return }
+        app.present(.compareEnvironment(profile: profile, key: conflict.key))
     }
 }
 
@@ -521,7 +520,11 @@ struct SyncItemBanners: View {
                 }
                 ForEach(decide, id: \.title) { notice in
                     NoticeBanner(kind: .decide, title: notice.title, text: notice.text) {
-                        DecideButton(title: notice.button, profiles: notice.profiles)
+                        if notice.compares.isEmpty {
+                            DecideButton(part: part, profiles: notice.profiles)
+                        } else {
+                            CompareButton(targets: notice.compares, showsProfiles: model.profiles.count > 1)
+                        }
                     }
                 }
                 ForEach(waiting, id: \.self) { notice in
@@ -583,8 +586,10 @@ struct SyncItemBanners: View {
     private struct DecisionNotice {
         let title: String
         let text: String
-        let button: String
+        /// The profiles to decide for with Decide….
         let profiles: [String]
+        /// The environments to compare with Compare…, in place of Decide….
+        var compares: [(target: CompareTarget, name: String)] = []
     }
 
     /// What waits for a decision in this part. For environments, those that differ between
@@ -619,15 +624,17 @@ struct SyncItemBanners: View {
                 notices.append(DecisionNotice(
                     title: found.hasOneVersion ? found.compareTitle : "1 environment differs between accounts",
                     text: compareText(found),
-                    button: "Compare…",
-                    profiles: [entry.profile]
+                    profiles: [entry.profile],
+                    compares: [(CompareTarget(profile: entry.profile, key: found.key), found.title)]
                 ))
             } else {
                 notices.append(DecisionNotice(
                     title: "\(count) environments differ between accounts",
                     text: "Each account has its own version of them. Compare them and pick the version every account gets.",
-                    button: "Compare…",
-                    profiles: profiles(differing)
+                    profiles: profiles(differing),
+                    compares: differing.compactMap { entry in
+                        conflict(entry).map { (CompareTarget(profile: entry.profile, key: $0.key), $0.title) }
+                    }
                 ))
             }
         }
@@ -641,7 +648,6 @@ struct SyncItemBanners: View {
             notices.append(DecisionNotice(
                 title: "\(part.counted(count)) \(count == 1 ? "needs" : "need") your decision",
                 text: text,
-                button: "Decide…",
                 profiles: profiles(others)
             ))
         }
@@ -660,26 +666,54 @@ struct SyncItemBanners: View {
     }
 }
 
-/// Decide… or Compare… in a banner: straight to the decision sheet for one profile, a menu of
-/// the profiles for several.
+/// Decide… in a banner: straight to the decision sheet of one screen's items for one profile,
+/// a menu of the profiles for several.
 struct DecideButton: View {
-    let title: String
+    let part: SyncItems.Part
     let profiles: [String]
     @Environment(AppModel.self) private var app
 
     var body: some View {
         if profiles.count == 1, let profile = profiles.first {
-            Button(title) { app.present(.decideSync(profile: profile)) }
+            Button("Decide\u{2026}") { app.present(.decideSyncItems(profile: profile, part: part)) }
                 .primaryActionStyle()
         } else {
-            Menu(title) {
+            Menu("Decide\u{2026}") {
                 ForEach(profiles, id: \.self) { profile in
-                    Button(profile) { app.present(.decideSync(profile: profile)) }
+                    Button(profile) { app.present(.decideSyncItems(profile: profile, part: part)) }
                 }
             }
             .fixedSize()
             .help("Choose the profile to decide for")
         }
+    }
+}
+
+/// Compare… in a banner: straight to the versions of one environment, a menu of the
+/// environments for several.
+struct CompareButton: View {
+    let targets: [(target: CompareTarget, name: String)]
+    /// Several profiles: each environment with its profile, as the same name can be in both.
+    let showsProfiles: Bool
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        if targets.count == 1, let only = targets.first {
+            Button("Compare\u{2026}") { open(only.target) }
+                .primaryActionStyle()
+        } else {
+            Menu("Compare\u{2026}") {
+                ForEach(targets, id: \.target) { entry in
+                    Button(showsProfiles ? "\(entry.name) in \(entry.target.profile)" : entry.name) { open(entry.target) }
+                }
+            }
+            .fixedSize()
+            .help("Choose the environment to compare")
+        }
+    }
+
+    private func open(_ target: CompareTarget) {
+        app.present(.compareEnvironment(profile: target.profile, key: target.key))
     }
 }
 

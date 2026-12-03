@@ -103,14 +103,22 @@ struct SyncWordingTests {
         }
     }
 
+    /// Names at most two other environments and counts the rest. `also_changes` is about every
+    /// version, so with several versions a pick can change them; with one it does.
     @Test func whatPickingAVersionAlsoChanges() {
-        #expect(conflict().alsoChangesNote == nil)
-        #expect(conflict(alsoChanges: ["api"]).alsoChangesNote
-            == "Picking a version also changes the model and effort of \u{201C}api\u{201D}")
-        #expect(conflict(alsoChanges: ["api", "web + docs"]).alsoChangesNote
-            == "Picking a version also changes the model and effort of \u{201C}api\u{201D} and \u{201C}web + docs\u{201D}")
-        #expect(conflict(alsoChanges: ["a", "b", "c"]).alsoChangesNote
-            == "Picking a version also changes the model and effort of \u{201C}a\u{201D}, \u{201C}b\u{201D} and \u{201C}c\u{201D}")
+        #expect(conflict().alsoChangesTitle == nil)
+        #expect(conflict(alsoChanges: ["api"]).alsoChangesTitle == "This can also change \u{201C}api\u{201D}")
+        #expect(conflict(alsoChanges: ["api"]).alsoChangesText
+            == "It starts in the same folder, and the Claude app keeps one model and effort per folder.")
+        #expect(conflict(alsoChanges: ["api", "web + docs"]).alsoChangesTitle
+            == "This can also change \u{201C}api\u{201D} and \u{201C}web + docs\u{201D}")
+        #expect(conflict(alsoChanges: ["api", "web + docs"]).alsoChangesText
+            == "They start in the same folder, and the Claude app keeps one model and effort per folder.")
+        #expect(conflict(alsoChanges: ["a", "b", "c", "d"]).alsoChangesTitle
+            == "This can also change \u{201C}a\u{201D}, \u{201C}b\u{201D} and 2 more")
+        var one = conflict(alsoChanges: ["api tests"])
+        one.versions.removeLast()
+        #expect(one.alsoChangesTitle == "This also changes \u{201C}api tests\u{201D}")
     }
 
     @Test func whyAnEnvironmentWaits() {

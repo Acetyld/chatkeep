@@ -90,6 +90,17 @@ public final class WriteFlow<Payload: ReportPayload> {
         return task
     }
 
+    /// Runs `command` for real without a preview first, for a dialog whose button says exactly
+    /// what happens, such as Use This Version. It becomes the command of this flow, so Try Again
+    /// and the queue offer work on it as after a preview.
+    @discardableResult
+    public func apply(_ command: WriteCommand<Payload>, with runner: ChatkeepRunner, then done: @escaping @MainActor () -> Void = {}) -> Task<Void, Never>? {
+        task?.cancel()
+        previewed = command
+        tried = command
+        return apply(with: runner, then: done)
+    }
+
     /// The arguments to queue after `tool_running`, for the form as it is now (`current`).
     ///
     /// After a blocked real run they are the tool's own `queue_args`: what ran. After a blocked

@@ -1,38 +1,57 @@
 import SwiftUI
 
-/// A floating notice at the top of a screen: what is going on, why, and the one action that
-/// helps, if there is one.
-struct NoticeBanner<Action: View>: View {
-    enum Kind {
-        /// Something waits for the user's decision.
-        case decide
-        /// Something waits, and nobody has to act now.
-        case wait
-        /// All is well.
-        case ok
-        /// Something could not be read or done.
-        case error
+/// What a notice is about, which sets its symbol and color.
+enum NoticeKind {
+    /// Something waits for the user's decision.
+    case decide
+    /// Something waits, and nobody has to act now.
+    case wait
+    /// All is well.
+    case ok
+    /// Something could not be read or done.
+    case error
 
-        var symbol: String {
-            switch self {
-            case .decide: "exclamationmark.triangle.fill"
-            case .wait: "pause.circle"
-            case .ok: "checkmark.circle.fill"
-            case .error: "exclamationmark.octagon.fill"
-            }
-        }
-
-        var color: Color {
-            switch self {
-            case .decide: Theme.warning
-            case .wait: .secondary
-            case .ok: .green
-            case .error: Theme.failure
-            }
+    var symbol: String {
+        switch self {
+        case .decide: "exclamationmark.triangle.fill"
+        case .wait: "pause.circle"
+        case .ok: "checkmark.circle.fill"
+        case .error: "exclamationmark.octagon.fill"
         }
     }
 
+    var color: Color {
+        switch self {
+        case .decide: Theme.warning
+        case .wait: .secondary
+        case .ok: .green
+        case .error: Theme.failure
+        }
+    }
+}
+
+/// A floating notice at the top of a screen: what is going on, why, and the one action that
+/// helps, if there is one.
+struct NoticeBanner<Action: View>: View {
+    typealias Kind = NoticeKind
+
     let kind: Kind
+    let title: String
+    let text: String
+    @ViewBuilder var action: () -> Action
+
+    var body: some View {
+        NoticeRow(kind: kind, title: title, text: text, action: action)
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .chatkeepGlass(in: RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+/// The content of a notice without its glass, for a notice inside a dialog's form, where the
+/// form's own section is the card. An empty `text` leaves the second line out.
+struct NoticeRow<Action: View>: View {
+    let kind: NoticeKind
     let title: String
     let text: String
     @ViewBuilder var action: () -> Action
@@ -44,18 +63,26 @@ struct NoticeBanner<Action: View>: View {
                 .font(.title3)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).fontWeight(.semibold)
-                Text(text)
-                    .foregroundStyle(.secondary)
+                Text(title)
+                    .fontWeight(.semibold)
                     .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
+                if !text.isEmpty {
+                    Text(text)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
             }
             Spacer(minLength: 0)
             action()
         }
-        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .chatkeepGlass(in: RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+extension NoticeRow where Action == EmptyView {
+    init(kind: NoticeKind, title: String, text: String) {
+        self.init(kind: kind, title: title, text: text) { EmptyView() }
     }
 }
 
