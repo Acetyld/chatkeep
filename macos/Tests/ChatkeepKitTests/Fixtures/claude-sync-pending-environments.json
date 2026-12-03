@@ -13,7 +13,7 @@
             "chats": [
               {
                 "kind": "chat",
-                "chat": "704b8a53-43db-48be-87e4-41dfb6f00b48",
+                "chat": "70aa11bb-0000-4000-8000-000000000070",
                 "title": "Refactor invoice export",
                 "deleted_in": [
                   "9eee66ff-0000-4000-8000-00000000009e/3a0a0a0a-0000-4000-8000-00000000003a"
@@ -203,6 +203,11 @@
                 "account": "9eee66ff-0000-4000-8000-00000000009e/3a0a0a0a-0000-4000-8000-00000000003a",
                 "changes": 3,
                 "reason": "a_newer_reason"
+              },
+              {
+                "account": "9eee66ff-0000-4000-8000-00000000009e/3a0a0a0a-0000-4000-8000-00000000003a",
+                "changes": 4,
+                "reason": "log_incomplete"
               }
             ]
           },

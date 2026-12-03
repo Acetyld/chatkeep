@@ -447,16 +447,24 @@ pub(super) fn look(layout: &Layout, settings: &Settings, app_pids: &[u32]) -> Op
     if files.is_empty() {
         return None;
     }
+    // Each file is only read when the ones after it did not reach back to the start.
+    let scans = files.iter().map(|file| scan(file));
+    Some(judge(scans, since, settings.signed_in.as_deref()))
+}
+
+/// What the log files say since the app started at `since`. `scans` holds what each file
+/// says, the newest file first; None for a file that cannot be read.
+fn judge(scans: impl Iterator<Item = Option<Scan>>, since: i64, signed_in: Option<&str>) -> Look {
     // Newest file first, back to the one that begins before the app started.
     let mut parts: Vec<Vec<Event>> = Vec::new();
     let mut complete = false;
-    for file in files {
+    for scan in scans {
         // A log that is there and cannot be read may hold the line that matters.
-        let Some(scan) = scan(&file) else {
-            return Some(Look::doubt(since));
+        let Some(scan) = scan else {
+            return Look::doubt(since);
         };
         let Some(fresh) = written_since(scan.events, since) else {
-            return Some(Look::doubt(since));
+            return Look::doubt(since);
         };
         parts.push(fresh);
         // Older files are older still.
@@ -468,15 +476,13 @@ pub(super) fn look(layout: &Layout, settings: &Settings, app_pids: &[u32]) -> Op
     let events: Vec<Event> = parts.into_iter().rev().flatten().collect();
     let mut held = held(&events);
     let organization = match held.chats.take() {
-        Some((account, id)) if settings.signed_in.as_deref() == Some(account.as_str()) => {
-            Some(Organization {
-                tasks: held
-                    .tasks
-                    .as_ref()
-                    .is_some_and(|(a, o)| *a == account && *o == id),
-                id,
-            })
-        }
+        Some((account, id)) if signed_in == Some(account.as_str()) => Some(Organization {
+            tasks: held
+                .tasks
+                .as_ref()
+                .is_some_and(|(a, o)| *a == account && *o == id),
+            id,
+        }),
         // The log has the app in a list of another account than its settings name. Which of
         // the two is behind is not known, so that list is not open and not free either.
         Some(list) => {
@@ -485,7 +491,7 @@ pub(super) fn look(layout: &Layout, settings: &Settings, app_pids: &[u32]) -> Op
         }
         None => None,
     };
-    Some(Look {
+    Look {
         started: since,
         organization,
         left: held
@@ -494,7 +500,7 @@ pub(super) fn look(layout: &Layout, settings: &Settings, app_pids: &[u32]) -> Op
             .map(|((account, organization), at)| (format!("{account}/{organization}"), at))
             .collect(),
         complete,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -584,6 +590,63 @@ mod tests {
             Some(vec![switch.clone()])
         );
         assert_eq!(written_since(vec![switch], twice.late + 10), Some(vec![]));
+    }
+
+    /// One log file that begins at `first` and holds `events`.
+    fn file(first: i64, events: Vec<Event>) -> Option<Scan> {
+        Some(Scan {
+            first: Some(at(first)),
+            events,
+            ..Scan::default()
+        })
+    }
+
+    #[test]
+    fn a_log_that_leaves_a_doubt_names_no_organization_and_any_list_may_have_been_left() {
+        let started = 1000;
+        let load = || vec![loading("org-a", 1010), loaded("org-a", 1011)];
+        // The whole story: a file from before the start, then the load.
+        let whole = judge(
+            [file(1005, load()), file(900, vec![])].into_iter(),
+            started,
+            Some("acct"),
+        );
+        assert_eq!(whole.organization.map(|open| open.id), Some("org-a".into()));
+        assert!(whole.complete && whole.left.is_empty());
+
+        // The part of the log with the app's start has been set aside and removed: the load
+        // is believed, but what the app opened before it is not known.
+        let cut = judge([file(1005, load())].into_iter(), started, Some("acct"));
+        assert_eq!(cut.organization.map(|open| open.id), Some("org-a".into()));
+        assert!(!cut.complete);
+
+        // The app started in the hour the clock was set back, and a line may be from before
+        // or after that start.
+        let twice = Event {
+            at: At {
+                early: started - 1800,
+                late: started + 1800,
+            },
+            what: What::Unsettled,
+        };
+        let mut events = load();
+        events.push(twice);
+        let repeated = judge(
+            [file(1005, events), file(900, vec![])].into_iter(),
+            started,
+            Some("acct"),
+        );
+        assert_eq!(repeated, Look::doubt(started));
+
+        // An older file that cannot be read may hold a switch.
+        let unreadable = judge(
+            [file(1005, load()), None].into_iter(),
+            started,
+            Some("acct"),
+        );
+        assert_eq!(unreadable, Look::doubt(started));
+        assert!(!Look::doubt(started).complete);
+        assert_eq!(Look::doubt(started).organization, None);
     }
 
     #[test]

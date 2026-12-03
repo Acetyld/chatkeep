@@ -16,6 +16,8 @@ pub struct LiveSession {
     pub session_id: Option<String>,
     pub cwd: Option<String>,
     pub name: Option<String>,
+    /// When the session's process started, in milliseconds since 1970.
+    pub started_at: Option<i64>,
 }
 
 impl LiveSession {
@@ -71,6 +73,7 @@ fn read(path: &Path) -> Result<Option<LiveSession>> {
         session_id: text("sessionId"),
         cwd: text("cwd"),
         name: text("name"),
+        started_at: json.get("startedAt").and_then(Value::as_i64),
     }))
 }
 
@@ -121,7 +124,7 @@ mod tests {
         fs::create_dir_all(layout.live_dir()).unwrap();
         fs::write(
             layout.live_dir().join("10.json"),
-            r#"{"pid":10,"sessionId":"s1","cwd":"/a","name":"Work"}"#,
+            r#"{"pid":10,"sessionId":"s1","cwd":"/a","name":"Work","startedAt":1796289499520}"#,
         )
         .unwrap();
         fs::write(
@@ -140,6 +143,7 @@ mod tests {
                 session_id: Some("s1".into()),
                 cwd: Some("/a".into()),
                 name: Some("Work".into()),
+                started_at: Some(1_796_289_499_520),
             }]
         );
         assert_eq!(found[0].label(), "Work (pid 10)");

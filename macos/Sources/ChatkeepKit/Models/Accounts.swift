@@ -281,17 +281,21 @@ public struct SyncPending: Codable, Sendable, Hashable, ResultPayload {
             /// The desktop app may still hold the chat from an organization it has left, and
             /// would write its own copy back.
             case chatHeld
+            /// The desktop app's log does not go back to when the app started, so which chats
+            /// it still holds from lists it left cannot be told.
+            case logIncomplete
             /// Environments are only written while the desktop app is quit.
             case environments
             /// A word this app does not know yet, as the tool wrote it.
             case unknown(String)
 
-            public static let known: [Self] = [.appOpen, .chatHeld, .environments]
+            public static let known: [Self] = [.appOpen, .chatHeld, .logIncomplete, .environments]
 
             public var rawValue: String {
                 switch self {
                 case .appOpen: "app_open"
                 case .chatHeld: "chat_held"
+                case .logIncomplete: "log_incomplete"
                 case .environments: "environments"
                 case .unknown(let raw): raw
                 }
@@ -305,7 +309,9 @@ public struct SyncPending: Codable, Sendable, Hashable, ResultPayload {
                     return "\(changes) until the Claude app is quit or switched to another organization"
                 case .chatHeld:
                     let chats = count == 1 ? "that chat" : "those chats"
-                    return "\(changes) until the Claude app is quit: it still holds \(chats) from an organization it left"
+                    return "\(changes) until the Claude app is quit, or has gone back to the organization it left and away again: it still holds \(chats) from there"
+                case .logIncomplete:
+                    return "\(changes): the log of the Claude app does not go back to when the app started, so chatkeep cannot tell which chats the app still holds; quit the Claude app once"
                 case .environments:
                     let changes = count == 1 ? "1 environment change waits" : "\(count) environment changes wait"
                     return "\(changes) until the Claude app is quit"

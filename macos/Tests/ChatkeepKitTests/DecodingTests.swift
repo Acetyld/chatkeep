@@ -236,14 +236,17 @@ struct DecodingTests {
         #expect(everything.waiting[0].account == "9eee66ff-0000-4000-8000-00000000009e/3a0a0a0a-0000-4000-8000-00000000003a")
         #expect(SyncPending.waitingSentences(everything.waiting) == [
             "12 changes wait until the Claude app is quit or switched to another organization",
-            "1 change waits until the Claude app is quit: it still holds that chat from an organization it left",
+            "1 change waits until the Claude app is quit, or has gone back to the organization it left and away again: it still holds that chat from there",
             "2 environment changes wait until the Claude app is quit",
         ])
         #expect(SyncPending.waitingSentences([everything.waiting[0], everything.waiting[0]])
             == ["24 changes wait until the Claude app is quit or switched to another organization"])
         // A reason from a newer tool is kept as it was written, and still said.
-        #expect(pending.profiles[1].waiting.map(\.reason) == [.unknown("a_newer_reason")])
-        #expect(SyncPending.waitingSentences(pending.profiles[1].waiting) == ["3 changes wait for the Claude app"])
+        #expect(pending.profiles[1].waiting.map(\.reason) == [.unknown("a_newer_reason"), .logIncomplete])
+        #expect(SyncPending.waitingSentences(pending.profiles[1].waiting) == [
+            "4 changes wait: the log of the Claude app does not go back to when the app started, so chatkeep cannot tell which chats the app still holds; quit the Claude app once",
+            "3 changes wait for the Claude app",
+        ])
         #expect(pending.profiles[2].waiting.isEmpty)
         #expect(everything.chats.map(\.kind) == [.chat, .chat, .task, .environment])
         #expect(everything.chats.map(\.isEnvironment) == [false, false, false, true])

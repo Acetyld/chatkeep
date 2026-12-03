@@ -268,7 +268,7 @@ Example (`chatkeep ls --json ~/projects/resolved/api`, one chat kept per tool):
             "last_active": "2026-10-27T23:22:02Z",
             "chats": [
               {
-                "id": "88effc4d-8752-4607-8eb9-5d4bf880a8d3",
+                "id": "88cc22dd-0000-4000-8000-000000000088",
                 "title": "Fix login redirect",
                 "created_at": null,
                 "updated_at": "2026-10-27T23:22:02Z",
@@ -284,7 +284,7 @@ Example (`chatkeep ls --json ~/projects/resolved/api`, one chat kept per tool):
                 "subagents": 8,
                 "size_bytes": 10830749,
                 "cwd": "/Users/me/projects/resolved/api",
-                "transcript": "/Users/me/.claude/projects/-Users-me-projects-resolved-api/88effc4d-8752-4607-8eb9-5d4bf880a8d3.jsonl"
+                "transcript": "/Users/me/.claude/projects/-Users-me-projects-resolved-api/88cc22dd-0000-4000-8000-000000000088.jsonl"
               }
             ]
           }
@@ -976,22 +976,30 @@ Each entry of `waiting` counts the changes for one account that wait for one rea
 are not counted here: they wait for a decision first (`remove_waits` says whether they wait for
 the app after that).
 
-| Field     | Type    | Meaning                                                                                                                     |
-| --------- | ------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `account` | string  | The `account/organization` whose lists the changes are for.                                                                 |
-| `changes` | integer | How many changes wait.                                                                                                      |
-| `reason`  | string  | `app_open`, `chat_held` or `environments`, see below. New reasons may be added: show an unknown one as waiting for the app. |
+| Field     | Type    | Meaning                                                                                                                                       |
+| --------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `account` | string  | The `account/organization` whose lists the changes are for.                                                                                   |
+| `changes` | integer | How many changes wait.                                                                                                                        |
+| `reason`  | string  | `app_open`, `chat_held`, `log_incomplete` or `environments`, see below. New reasons may be added: show an unknown one as waiting for the app. |
 
 - `app_open`: the desktop app has this organization open and would write its own copy back. The
   changes are made once the app is quit or switched to another organization. When the app's log
   does not say which organization is open, every organization of the account it is signed in
-  with waits under this reason.
+  with waits under this reason; when the app's settings do not say which account that is, every
+  list does.
 - `chat_held`: the desktop app may still hold this chat though it has left the organization. With
   several accounts signed in, the app keeps a chat that is at work when it switches, and goes on
-  saving that chat's entry in the list it left. A chat counts as held when it has, or had since
-  the switch, a running process, or when its entry was written after the switch by something
-  other than chatkeep. The change is made once the app is quit. `account` may be of another
-  account than the one the app is signed in with.
+  saving that chat's entry in the list it left. A chat counts as held when it runs, or ran at an
+  earlier look, in a process that started before the switch, or when its entry was written after
+  the switch by something other than chatkeep. A chat started or continued after the switch runs
+  in a newer process and does not count. The change is made once the app is quit, or has gone
+  back to that organization and away again. `account` may be of another account than the one the
+  app is signed in with.
+- `log_incomplete`: the app's log does not go back to when the app started (that part was set
+  aside and removed, a file cannot be read, or a line cannot be placed in time), so chatkeep
+  cannot tell which lists the app left. A change then waits for a chat that runs, or whose entry
+  was written since the app started by something other than chatkeep. Quitting the app once
+  ends it.
 - `environments`: environment changes, which are only written while the desktop app is quit.
   `account` is the first member of the profile that belongs to the account.
 
@@ -1227,7 +1235,7 @@ or was deleted once, with the environment in `chat`, and again when its versions
             "at": "2026-10-27T23:20:07Z",
             "profile": "main",
             "action": "update",
-            "chat": "704b8a53-43db-48be-87e4-41dfb6f00b48",
+            "chat": "70aa11bb-0000-4000-8000-000000000070",
             "title": "Plan the release",
             "account": "9eee66ff-0000-4000-8000-00000000009e/3a0a0a0a-0000-4000-8000-00000000003a",
             "kind": "chat",

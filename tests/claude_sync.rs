@@ -4019,15 +4019,21 @@ mod organizations {
         switched(home, (C, from), (C, organization));
     }
 
-    /// The chat of these tests has a running process, or not anymore. The app runs either way.
+    /// The chat of these tests has a running process that started before the app switched,
+    /// or not anymore. The app runs either way.
     fn chat_runs(home: &mut Home, runs: bool) {
+        chat_runs_since(home, runs, Some(SWITCH - 60));
+    }
+
+    /// The same, with the second the chat's process started, if it says.
+    fn chat_runs_since(home: &mut Home, runs: bool, started: Option<i64>) {
         let live = home.rt.layout.live_dir();
         fs::create_dir_all(&live).unwrap();
-        fs::write(
-            live.join("42.json"),
-            json!({"pid": 42, "sessionId": THIRD, "cwd": home.root, "name": "Busy"}).to_string(),
-        )
-        .unwrap();
+        let mut session = json!({"pid": 42, "sessionId": THIRD, "cwd": home.root, "name": "Busy"});
+        if let Some(started) = started {
+            session["startedAt"] = json!(started * 1000 + 520);
+        }
+        fs::write(live.join("42.json"), session.to_string()).unwrap();
         let mut processes = vec![process(7, DESKTOP_APP)];
         if runs {
             processes.push(process(42, "/x/versions/2.1.0"));
@@ -4061,7 +4067,7 @@ mod organizations {
         assert!(
             says(
                 &report,
-                "1 change waits: the desktop app still holds that chat from an organization it left"
+                "1 change waits: the desktop app still holds that chat from an organization it left, and would write its own copy back; quit the app, or switch it back to that organization and away again, and sync again"
             ),
             "{:?}",
             report.warnings
@@ -4201,23 +4207,197 @@ mod organizations {
     }
 
     #[test]
-    fn when_the_log_does_not_reach_back_to_the_start_any_list_may_have_been_left() {
+    fn a_chat_worked_on_after_the_switch_still_reaches_the_list_that_was_left() {
+        let mut home = Home::new();
+        let lists = orgs(&home);
+        // The app was in A; the user switched to C and works on the chat there. Its process
+        // started after the switch, so it is not one the app kept for A.
+        switched(&mut home, (A, "org-a"), (C, "org-c"));
+        chat_runs_since(&mut home, true, Some(SWITCH + 50));
+        retitle(
+            &Orgs::chat(&lists.open),
+            "Worked on in C",
+            (SWITCH + 100) as u64,
+        );
+        let report = sync_orgs(&home, false);
+        assert_eq!(Orgs::title(&lists.elsewhere), "Worked on in C");
+        assert_eq!(Orgs::title(&lists.other), "Worked on in C");
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+
+        // The turn ends, the process stops, the chat changes once more: nothing was put on
+        // record about it, so that reaches A as well.
+        chat_runs_since(&mut home, false, None);
+        retitle(
+            &Orgs::chat(&lists.open),
+            "Later in C",
+            (SWITCH + 200) as u64,
+        );
+        sync_orgs(&home, false);
+        assert_eq!(Orgs::title(&lists.elsewhere), "Later in C");
+
+        // A process that does not say when it started may be one from before the switch.
+        chat_runs_since(&mut home, true, None);
+        retitle(&Orgs::chat(&lists.open), "Unsure", (SWITCH + 300) as u64);
+        let report = sync_orgs(&home, false);
+        assert_eq!(Orgs::title(&lists.elsewhere), "Later in C");
+        assert!(
+            says(&report, "the desktop app still holds that chat"),
+            "{:?}",
+            report.warnings
+        );
+    }
+
+    fn waiting_for(home: &Home, reason: sync::WaitReason) -> Vec<(String, usize)> {
+        planned(home)
+            .waiting()
+            .into_iter()
+            .filter(|waiting| waiting.reason == reason)
+            .map(|waiting| (waiting.account, waiting.changes))
+            .collect()
+    }
+
+    /// The app saved the chat in a list it does not hold now, and its log cannot say whether
+    /// it left that list: the change waits, and chatkeep says why.
+    fn the_app_may_hold_what_it_saved(home: &Home, lists: &Orgs, at: i64) {
+        touch(&Orgs::chat(&lists.elsewhere), at as u64);
+        let before = Orgs::title(&lists.elsewhere);
+        retitle(&Orgs::chat(&lists.open), "Changed again", (at + 100) as u64);
+        let report = sync_orgs(home, false);
+        assert_eq!(Orgs::title(&lists.elsewhere), before);
+        assert!(
+            says(
+                &report,
+                "1 change waits: the log of the desktop app does not go back to when the app started, so chatkeep cannot tell which chats the app still holds from lists it left; quit the app once and sync again"
+            ),
+            "{:?}",
+            report.warnings
+        );
+        assert_eq!(
+            waiting_for(home, sync::WaitReason::LogIncomplete),
+            [(format!("{A}/org-a"), 1)]
+        );
+        assert_eq!(sync::WaitReason::LogIncomplete.word(), "log_incomplete");
+    }
+
+    #[test]
+    fn a_log_whose_start_is_gone_holds_back_only_what_the_app_saved_and_says_so() {
         let mut home = Home::new();
         let lists = orgs(&home);
         home.app_open_with(C, "org-c");
-        // The first lines of this run are gone: what the app opened before is not known.
+        retitle(&Orgs::chat(&lists.open), "First", (APP_START + 100) as u64);
+        sync_orgs(&home, false);
+        assert_eq!(Orgs::title(&lists.elsewhere), "First");
+
+        // Weeks later the first part of the log has been set aside and removed: which lists
+        // the app opened and left is not known, so any entry written since it started may be
+        // the app's. The copy chatkeep wrote itself is not, and the next change follows.
         let lines: Vec<(i64, String)> = home
             .load_lines(C, "org-c")
             .into_iter()
             .map(|line| (APP_START + 5000, line))
             .collect();
         home.app_log("main.log", &lines);
-        chat_runs(&mut home, true);
-        lists.rename_elsewhere("Renamed in A", 500);
+        retitle(
+            &Orgs::chat(&lists.open),
+            "Second",
+            (APP_START + 6000) as u64,
+        );
+        let report = sync_orgs(&home, false);
+        assert_eq!(Orgs::title(&lists.elsewhere), "Second");
+        assert!(!says(&report, "does not go back"), "{:?}", report.warnings);
+        assert!(waiting_for(&home, sync::WaitReason::LogIncomplete).is_empty());
 
-        sync_orgs(&home, false);
+        the_app_may_hold_what_it_saved(&home, &lists, APP_START + 7000);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_log_file_that_cannot_be_read_holds_back_what_the_app_saved_and_says_so() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut home = Home::new();
+        let lists = orgs(&home);
+        home.app_open_with(C, "org-c");
+        // The newest part does not reach back to the start, and the part before it cannot be
+        // read: it may hold a switch.
+        let lines: Vec<(i64, String)> = home
+            .load_lines(C, "org-c")
+            .into_iter()
+            .map(|line| (APP_START + 5000, line))
+            .collect();
+        home.app_log("main.log", &lines);
+        home.app_log("main1.log", &[Home::earlier_run()]);
+        let older = home
+            .rt
+            .layout
+            .desktop_logs_dir
+            .clone()
+            .unwrap()
+            .join("main1.log");
+        fs::set_permissions(&older, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&older).is_ok() {
+            // Whoever runs this may read every file: there is nothing to test then.
+            return;
+        }
+
+        // No organization is believed to be open: both of C wait. A change still reaches A.
+        retitle(&Orgs::chat(&lists.open), "First", (APP_START + 6000) as u64);
+        let report = sync_orgs(&home, false);
         assert_eq!(Orgs::title(&lists.other), "Chat one");
-        assert_eq!(held_chats(&home, &format!("{C}/org-other")), 1);
+        assert_eq!(Orgs::title(&lists.elsewhere), "First");
+        assert!(
+            says(&report, "for the account the desktop app is open with"),
+            "{:?}",
+            report.warnings
+        );
+        the_app_may_hold_what_it_saved(&home, &lists, APP_START + 7000);
+    }
+
+    #[test]
+    fn while_the_settings_of_the_app_cannot_be_read_every_chat_waits_and_nothing_is_forgotten() {
+        let mut home = Home::new();
+        let lists = orgs(&home);
+        switch_to(&mut home, "org-other", "org-c");
+        chat_runs(&mut home, true);
+        sync_orgs(&home, false);
+        let record = fs::read_to_string(sync_held(&home)).unwrap();
+
+        // The app is writing its settings: for one look there is no telling which account it
+        // is signed in with, or when it started.
+        let settings = home
+            .rt
+            .layout
+            .desktop_dir
+            .clone()
+            .unwrap()
+            .join("config.json");
+        fs::write(&settings, "{ \"lastKnownAcc").unwrap();
+        chat_runs(&mut home, false);
+        lists.rename_elsewhere("Renamed in A", 500);
+        let report = sync_orgs(&home, false);
+        // Every list may be the one the app holds, so no chat is updated anywhere.
+        assert_eq!(Orgs::title(&lists.open), "Chat one");
+        assert_eq!(Orgs::title(&lists.other), "Chat one");
+        assert!(
+            says(
+                &report,
+                "2 changes wait: the desktop app is open and its settings do not say which account it is signed in with"
+            ),
+            "{:?}",
+            report.warnings
+        );
+        // What chatkeep remembered about the chat that ran is still there.
+        assert_eq!(fs::read_to_string(sync_held(&home)).unwrap(), record);
+
+        // The settings are whole again. The chat's process is gone, and only the record says
+        // the app still holds it in the organization it left.
+        home.app_started(7, C, APP_START);
+        let report = sync_orgs(&home, false);
+        assert_eq!(Orgs::title(&lists.other), "Chat one");
+        assert!(
+            says(&report, "the desktop app still holds that chat"),
+            "{:?}",
+            report.warnings
+        );
     }
 
     #[test]
@@ -4403,7 +4583,7 @@ mod organizations {
         assert!(
             says(
                 &report,
-                "1 removal waits: the desktop app still holds that chat from an organization it left"
+                "1 removal waits: the desktop app still holds that chat from an organization it left, and would write its own copy back; quit the app, or switch it back to that organization and away again, and decide again"
             ),
             "{:?}",
             report.warnings
