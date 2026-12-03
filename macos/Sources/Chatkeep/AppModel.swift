@@ -10,6 +10,7 @@ enum Screen: String, Hashable, CaseIterable, Identifiable {
     case history
     case stats
     case accounts
+    case connectors
     case maintenance
 
     var id: Self { self }
@@ -21,6 +22,7 @@ enum Screen: String, Hashable, CaseIterable, Identifiable {
         case .history: "History"
         case .stats: "Stats"
         case .accounts: "Accounts & Sync"
+        case .connectors: "Connectors & Plugins"
         case .maintenance: "Maintenance"
         }
     }
@@ -32,6 +34,7 @@ enum Screen: String, Hashable, CaseIterable, Identifiable {
         case .history: "clock.arrow.circlepath"
         case .stats: "chart.bar"
         case .accounts: "person.2"
+        case .connectors: "puzzlepiece.extension"
         case .maintenance: "wrench.and.screwdriver"
         }
     }
@@ -60,6 +63,10 @@ enum Action {
     case decideSync(profile: String)
     case editSyncProfile(name: String?, adding: Bool)
     case removeFromSyncProfile(name: String, members: [String])
+    case makeConnectorLocal(Connector)
+    case removeLocalConnector(Connector)
+    case makePluginLocal(Plugin)
+    case removeLocalPlugin(Plugin)
 }
 
 /// One open action sheet. A new id per opening, so the sheet starts fresh every time.
@@ -145,6 +152,7 @@ final class AppModel {
     let history: HistoryModel
     let stats: StatsModel
     let accounts: AccountsModel
+    let connectors: ConnectorsModel
     let maintenance: MaintenanceModel
 
     init(runner: ChatkeepRunner) {
@@ -154,6 +162,7 @@ final class AppModel {
         history = HistoryModel(runner: runner)
         stats = StatsModel(runner: runner)
         accounts = AccountsModel(runner: runner)
+        connectors = ConnectorsModel(runner: runner)
         maintenance = MaintenanceModel(runner: runner)
     }
 
@@ -167,6 +176,7 @@ final class AppModel {
         queue.load()
         if history.list.hasLoaded { history.load() }
         if accounts.list.hasLoaded { accounts.loadAll() } else { accounts.loadPending() }
+        if connectors.hasLoaded { connectors.loadAll() }
         if maintenance.cursorIndex.hasLoaded || maintenance.claudeIndex.hasLoaded { maintenance.load() }
     }
 

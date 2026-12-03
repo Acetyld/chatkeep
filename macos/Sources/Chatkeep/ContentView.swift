@@ -17,6 +17,7 @@ struct ContentView: View {
                 }
                 Section("Claude Desktop App") {
                     row(.accounts, badge: app.accounts.pendingCount)
+                    row(.connectors)
                 }
                 Section {
                     row(.maintenance)
@@ -90,6 +91,7 @@ struct ContentView: View {
         case .history: HistoryView(model: app.history)
         case .stats: StatsView(model: app.stats)
         case .accounts: AccountsView(model: app.accounts)
+        case .connectors: ConnectorsView(model: app.connectors)
         case .maintenance: MaintenanceView(model: app.maintenance)
         }
     }

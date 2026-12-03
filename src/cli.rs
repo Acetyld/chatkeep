@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::claude;
+use crate::claude::connectors::args::{ConnectorsArgs, PluginsArgs};
 use crate::config;
 use crate::cursor::install::{self, DEFAULT};
 use crate::cursor::process::NativeProcesses;
@@ -128,6 +129,10 @@ pub enum ClaudeCommand {
     Accounts(AccountsArgs),
     /// Inspect or clear the index of what every transcript says.
     Cache(ClaudeCacheArgs),
+    /// The connectors of every desktop app account, and the servers local on this machine.
+    Connectors(ConnectorsArgs),
+    /// The plugins of every desktop app account, and the ones installed on this machine.
+    Plugins(PluginsArgs),
     /// Keep the chats, scheduled tasks and environments of several desktop app accounts the
     /// same.
     Sync(SyncArgs),
@@ -693,6 +698,9 @@ fn clap_color(enabled: bool) -> ColorChoice {
 pub struct Tools {
     cursor: CursorSource,
     claude: Option<claude::Runtime>,
+    /// Set when Claude Code never ran here but the Claude desktop app did: the commands that
+    /// only read the app's own files (connectors, plugins) work from this.
+    desktop_only: Option<claude::Runtime>,
     /// chatkeep's own state folder: history, queue, backups.
     home: PathBuf,
     mode: Option<Mode>,
@@ -731,16 +739,23 @@ impl Tools {
     pub fn system() -> Result<Self> {
         let home = config::chatkeep_home()?;
         let layout = claude::Layout::system(home.clone())?;
-        let claude = if layout.exists() {
+        let found = layout.exists();
+        let runtime = if found || layout.desktop_dir.is_some() {
             let mut rt = claude::Runtime::system(layout.chatkeep_home.clone())?;
             rt.layout = layout;
             Some(rt)
         } else {
             None
         };
+        let (claude, desktop_only) = if found {
+            (runtime, None)
+        } else {
+            (None, runtime)
+        };
         Ok(Self {
             cursor: CursorSource::System,
             claude,
+            desktop_only,
             home,
             mode: None,
             json: false,
@@ -759,6 +774,7 @@ impl Tools {
                 None => CursorSource::Absent,
             },
             claude,
+            desktop_only: None,
             home,
             mode: None,
             json: false,
@@ -827,7 +843,15 @@ impl Tools {
     }
 
     pub fn claude(&self, common: &CommonArgs) -> Option<claude::Runtime> {
-        self.claude.clone().map(|rt| {
+        self.configured(self.claude.clone(), common)
+    }
+
+    fn configured(
+        &self,
+        runtime: Option<claude::Runtime>,
+        common: &CommonArgs,
+    ) -> Option<claude::Runtime> {
+        runtime.map(|rt| {
             let mut rt = crate::claude_cmd::configure(rt, common);
             if let Some(mode) = &self.mode {
                 if let Some(cwd) = &mode.cwd {
@@ -989,7 +1013,22 @@ pub fn route(tools: &Tools, command: Command) -> Result<Route> {
     let common = common_of(&command);
     match named_tool(&command, &common)? {
         Some(Tool::Cursor) => return Ok(Route::Cursor(tools.require_cursor(&common)?, command)),
-        Some(Tool::Claude) => return Ok(Route::Claude(tools.require_claude(&common)?, command)),
+        Some(Tool::Claude) => {
+            let reads_the_app = matches!(
+                &command,
+                Command::Claude(ClaudeArgs {
+                    command: ClaudeCommand::Connectors(_) | ClaudeCommand::Plugins(_)
+                })
+            );
+            let desktop = tools
+                .configured(tools.desktop_only.clone(), &common)
+                .filter(|_| reads_the_app);
+            let rt = match (tools.claude(&common), desktop) {
+                (Some(rt), _) | (None, Some(rt)) => rt,
+                (None, None) => tools.require_claude(&common)?,
+            };
+            return Ok(Route::Claude(rt, command));
+        }
         None => {}
     }
     let (rt, claude) = match (tools.cursor(&common)?, tools.claude(&common)) {
@@ -2325,6 +2364,14 @@ pub fn common_of(command: &Command) -> CommonArgs {
                 ClaudeCacheAction::Clear(flags) => flags_only(flags.dry_run, flags.yes),
                 ClaudeCacheAction::Stats => flags_only(false, false),
             },
+            ClaudeCommand::Connectors(args) => {
+                let (dry_run, yes) = args.action().flags();
+                flags_only(dry_run, yes)
+            }
+            ClaudeCommand::Plugins(args) => {
+                let (dry_run, yes) = args.action().flags();
+                flags_only(dry_run, yes)
+            }
             ClaudeCommand::Sync(args) => match &args.action {
                 None => flags_only(args.flags.dry_run, args.flags.yes),
                 Some(SyncAction::Set(args) | SyncAction::Add(args)) => {
@@ -2554,6 +2601,8 @@ pub fn command_name(command: &Command) -> &'static str {
         Command::Claude(args) => match &args.command {
             ClaudeCommand::Accounts(_) => "claude accounts",
             ClaudeCommand::Cache(_) => "claude cache",
+            ClaudeCommand::Connectors(_) => "claude connectors",
+            ClaudeCommand::Plugins(_) => "claude plugins",
             ClaudeCommand::Sync(_) => "claude sync",
         },
         Command::RefreshIndex => index::REFRESH_COMMAND,
@@ -2622,6 +2671,8 @@ pub fn command_args(command: &Command) -> Vec<String> {
                 ClaudeCacheAction::Clear(_) => "clear".into(),
                 ClaudeCacheAction::Stats => "stats".into(),
             }],
+            ClaudeCommand::Connectors(args) => args.action().history(),
+            ClaudeCommand::Plugins(args) => args.action().history(),
             ClaudeCommand::Sync(args) => match &args.action {
                 None => vec![args.profile.clone().unwrap_or_default()],
                 Some(SyncAction::Profiles) => vec!["profiles".into()],

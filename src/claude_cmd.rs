@@ -7,8 +7,8 @@ use std::time::Instant;
 use crate::claude::accounts::Listing;
 use crate::claude::identity::Book;
 use crate::claude::{
-    self, accounts, archive, autosync, doctor, identity, index, ops, stats, store, sync, transfer,
-    view,
+    self, accounts, archive, autosync, connectors, doctor, identity, index, ops, stats, store,
+    sync, transfer, view,
 };
 use crate::cli::{
     self, AccountCpArgs, AccountNameArgs, AccountsAction, ClaudeCacheAction, ClaudeCommand,
@@ -36,7 +36,12 @@ pub fn is_write(command: &Command) -> bool {
         | Command::Import(_) => true,
         Command::Claude(args) => match &args.command {
             ClaudeCommand::Accounts(args) => matches!(args.action, AccountsAction::Cp(_)),
-            ClaudeCommand::Cache(_) | ClaudeCommand::Sync(_) => false,
+            // Connectors and plugins change through Claude Code's own command, which is safe
+            // while Claude Code runs, so they never wait in the queue.
+            ClaudeCommand::Cache(_)
+            | ClaudeCommand::Connectors(_)
+            | ClaudeCommand::Plugins(_)
+            | ClaudeCommand::Sync(_) => false,
         },
         _ => false,
     }
@@ -100,6 +105,8 @@ pub fn perform(rt: &claude::Runtime, command: Command) -> Result<Outcome> {
                 ClaudeCacheAction::Clear(_) => clear_cache(rt),
                 ClaudeCacheAction::Stats => Ok(text(cache_stats(rt)?)),
             },
+            ClaudeCommand::Connectors(args) => connectors::cmd::connectors(rt, args),
+            ClaudeCommand::Plugins(args) => connectors::cmd::plugins(rt, args),
             ClaudeCommand::Sync(args) => match args.action {
                 None => run_sync(rt, args.profile.as_deref()),
                 Some(SyncAction::Profiles) => Ok(text(sync_profiles(rt)?)),

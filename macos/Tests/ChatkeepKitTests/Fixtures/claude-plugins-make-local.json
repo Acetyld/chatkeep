@@ -1,0 +1,31 @@
+{
+  "ok": true,
+  "command": "claude plugins make-local",
+  "dry_run": true,
+  "results": [
+    {
+      "tool": "claude",
+      "data": {
+        "title": "Make plugin local",
+        "warnings": [
+          "The copy is the version the app cached. It does not follow later uploads: remove it and make it local again to update it.",
+          "It will be used under every account on this machine: Home, Work, c051b75b. They belong to 2 organizations, and the rules of one of them may not allow it.",
+          "These accounts keep their own copy: Home. Under them its skills and tools may show twice."
+        ],
+        "skipped": [],
+        "applied": [
+          "copy Spark from the app's cache to ~/.chatkeep/claude-plugins/plugins/spark",
+          "install Spark for every account, from that copy"
+        ],
+        "rewritten_keys": [],
+        "plugin": "spark",
+        "commands": [
+          "claude plugin install --marketplace /Users/me/.chatkeep/claude-plugins --scope user -- spark"
+        ],
+        "source": "cached",
+        "affected_accounts": ["Work", "Home", "c051b75b"],
+        "claude_command": "/Users/me/bin/claude"
+      }
+    }
+  ]
+}

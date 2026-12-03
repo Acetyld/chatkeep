@@ -26,6 +26,7 @@ struct MenuCommands: Commands {
         projectMenu
         queueMenu
         accountsMenu
+        ConnectorsMenu(app: app)
         toolsMenu
         helpMenu
     }
@@ -93,6 +94,9 @@ struct MenuCommands: Commands {
             }
             Picker("Accounts & Sync Page", selection: Binding(get: { app.accounts.tab }, set: { show($0) })) {
                 ForEach(AccountsModel.Tab.allCases) { Text($0.title).tag($0) }
+            }
+            Picker("Connectors & Plugins Page", selection: Binding(get: { app.connectors.tab }, set: { app.connectors.show($0, in: app) })) {
+                ForEach(ConnectorsModel.Tab.allCases) { Text($0.title).tag($0) }
             }
             Picker("Stats of", selection: Binding(get: { app.stats.tool }, set: { show($0) })) {
                 Text(Tool.claude.label).tag(Tool.claude)
@@ -259,6 +263,7 @@ struct MenuCommands: Commands {
         case .history: app.history.load()
         case .stats: app.stats.load(fresh: fresh)
         case .accounts: app.accounts.loadAll()
+        case .connectors: app.connectors.loadAll()
         case .maintenance: app.maintenance.load()
         }
     }

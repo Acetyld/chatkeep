@@ -1,0 +1,27 @@
+{
+  "ok": true,
+  "command": "claude connectors make-local",
+  "dry_run": true,
+  "results": [
+    {
+      "tool": "claude",
+      "data": {
+        "title": "Make connector local",
+        "warnings": [
+          "It will be used under every account on this machine: Home, Work, c051b75b. They belong to 2 organizations, and the rules of one of them may not allow it.",
+          "These accounts keep their own connector for it: Work, Home. Claude Code in a terminal then shows the local one only; the Code tab of the desktop app may list its tools twice."
+        ],
+        "skipped": [],
+        "applied": [
+          "add Plane as local server plane (http, https://mcp.plane.so/http/mcp)"
+        ],
+        "rewritten_keys": [],
+        "local_name": "plane",
+        "command": "claude mcp add --transport http --scope user -- plane https://mcp.plane.so/http/mcp",
+        "affected_accounts": ["Work", "Home", "c051b75b"],
+        "next_step": "Sign in once: type /mcp in Claude Code, pick plane and connect. That sign-in is kept for every account.",
+        "claude_command": "/Users/me/bin/claude"
+      }
+    }
+  ]
+}

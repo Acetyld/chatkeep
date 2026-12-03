@@ -5,6 +5,7 @@ pub mod accounts;
 pub mod archive;
 pub mod autosync;
 pub mod config;
+pub mod connectors;
 pub mod desktop;
 pub mod doctor;
 pub mod environments;

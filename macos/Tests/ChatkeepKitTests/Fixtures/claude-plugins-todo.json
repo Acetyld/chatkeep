@@ -1,0 +1,48 @@
+{
+  "ok": true,
+  "command": "claude plugins todo",
+  "dry_run": false,
+  "results": [
+    {
+      "tool": "claude",
+      "data": {
+        "accounts": [
+          {
+            "account": "310c27f1-df40-42ae-b1c7-e12574811802",
+            "organization": "d68212da-94ca-4311-9743-1c72b0f9362b",
+            "member": "310c27f1-df40-42ae-b1c7-e12574811802/d68212da-94ca-4311-9743-1c72b0f9362b",
+            "label": "Work",
+            "signed_in": true,
+            "items": [
+              {
+                "action": "add",
+                "kind": "plugin",
+                "name": "Engineering",
+                "url": "https://github.com/anthropics/knowledge-work-plugins",
+                "url_masked": false,
+                "reason": "Local on this machine as engineering@knowledge-work-plugins, so Claude Code has it already. Add it here only to use it in Chat and Cowork too.",
+                "steps": "Customize, Plugins, Browse plugins. Look for Engineering and install it.",
+                "web_url": "https://claude.ai/customize/plugins",
+                "app_url": "claude://claude.ai/customize/plugins"
+              },
+              {
+                "action": "add",
+                "kind": "plugin",
+                "name": "Spark",
+                "url": null,
+                "url_masked": false,
+                "reason": "These accounts have it: Home.",
+                "steps": "Customize, Plugins, Add plugin, Upload plugin. Upload the same file of Spark the other account got.",
+                "web_url": "https://claude.ai/customize/plugins",
+                "app_url": "claude://claude.ai/customize/plugins"
+              }
+            ]
+          }
+        ],
+        "unknown_accounts": [
+          "c051b75b-a5b7-4612-b2d0-f33553cc774f/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d"
+        ]
+      }
+    }
+  ]
+}

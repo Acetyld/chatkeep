@@ -52,6 +52,10 @@ struct ActionSheetView: View {
         case .syncNow(let profile): SyncNowSheet(profile: profile)
         case .decideSync(let profile): SyncDecisionsSheet(profile: profile)
         case .editSyncProfile(let name, let adding): SyncProfileSheet(name: name, adding: adding)
+        case .makeConnectorLocal(let connector): MakeConnectorLocalSheet(connector: connector)
+        case .removeLocalConnector(let connector): RemoveLocalConnectorSheet(connector: connector)
+        case .makePluginLocal(let plugin): MakePluginLocalSheet(plugin: plugin)
+        case .removeLocalPlugin(let plugin): RemoveLocalPluginSheet(plugin: plugin)
         case .removeFromSyncProfile(let name, let members): SimpleWriteSheet(
                 title: members.isEmpty ? "Remove Sync Profile \u{201C}\(name)\u{201D}" : "Remove from \u{201C}\(name)\u{201D}",
                 summary: members.isEmpty

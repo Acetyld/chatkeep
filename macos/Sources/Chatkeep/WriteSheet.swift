@@ -12,6 +12,12 @@ struct WriteSheet<Payload: ReportPayload, Fields: View, Extra: View>: View {
     var previewAutomatically = false
     /// A condition worth knowing before the run, in a line under the summary.
     var note: String?
+    /// What the change does, behind a question mark next to the title. A sheet that gives this
+    /// leaves `summary` empty, so no line stands under the title.
+    var help: String?
+    /// What shows while the change runs, when it is not the usual text about keeping the tools
+    /// closed.
+    var applyingText: String?
     @ViewBuilder var fields: () -> Fields
     /// What a payload shows beyond its report, such as the chats of a split.
     @ViewBuilder var extra: (Response<Payload>) -> Extra
@@ -28,10 +34,15 @@ struct WriteSheet<Payload: ReportPayload, Fields: View, Extra: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.title2.weight(.semibold))
-                Text(summary)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 6) {
+                    Text(title).font(.title2.weight(.semibold))
+                    if let help { HelpTip(text: help) }
+                }
+                if !summary.isEmpty {
+                    Text(summary)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let note {
                     Text(note)
                         .font(.callout)
@@ -108,7 +119,7 @@ struct WriteSheet<Payload: ReportPayload, Fields: View, Extra: View>: View {
                 extra(response)
             }
         case .applying:
-            InlineProgress(text: "Making the changes… Keep Cursor and Claude Code closed until this is done.")
+            InlineProgress(text: applyingText ?? "Making the changes… Keep Cursor and Claude Code closed until this is done.")
         case .applied(let response):
             VStack(alignment: .leading, spacing: 14) {
                 ReportList(response: response, heading: "Done")
