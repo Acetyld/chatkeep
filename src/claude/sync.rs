@@ -869,6 +869,18 @@ struct Seen {
     source: Option<(PathBuf, Value)>,
 }
 
+/// How `claude sync decide` finds what an ID, KEY or ACCOUNT names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Matching {
+    /// The whole key, or else the start of one; an account as `account/organization`, or the
+    /// start of an account id.
+    #[default]
+    Start,
+    /// Only the whole key, and an account only as `account/organization` or its whole id: a
+    /// key that went stale is an error, never the start of another one.
+    Exact,
+}
+
 /// What the user wants for a chat that one account deleted and another still lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Choice {
@@ -2296,14 +2308,15 @@ fn per_account(chat: &Pending) -> Vec<&String> {
     found
 }
 
-/// The one of `items` that `spec` names: its key, or the start of it.
+/// The one of `items` that `spec` names: its key, or with [`Matching::Start`] the start of it.
 fn named<'a, T>(
     items: &'a [T],
     key: impl Fn(&T) -> &str,
     spec: &str,
+    matching: Matching,
 ) -> std::result::Result<&'a T, usize> {
     let exact: Vec<&T> = items.iter().filter(|item| key(item) == spec).collect();
-    let matches = if exact.is_empty() && !spec.is_empty() {
+    let matches = if exact.is_empty() && !spec.is_empty() && matching == Matching::Start {
         items
             .iter()
             .filter(|item| key(item).starts_with(spec))
@@ -2327,6 +2340,18 @@ pub fn decide_with(
     choices: &[(String, Choice)],
     resolutions: &[(String, Resolution)],
 ) -> Result<Report> {
+    decide_matching(rt, name, choices, resolutions, Matching::Start)
+}
+
+/// [`decide_with`], finding what each choice and resolution names as `matching` says. Any
+/// of them that names nothing is an error before anything changes.
+pub fn decide_matching(
+    rt: &Runtime,
+    name: &str,
+    choices: &[(String, Choice)],
+    resolutions: &[(String, Resolution)],
+    matching: Matching,
+) -> Result<Report> {
     let home = &rt.layout.chatkeep_home;
     let config = load(home)?;
     let profile = selected(&config, Some(name))?.remove(0).1;
@@ -2335,7 +2360,7 @@ pub fn decide_with(
     let see_pending = || format!("Run chatkeep claude sync pending {name} to see what waits.");
     let mut chosen: BTreeMap<String, Choice> = BTreeMap::new();
     for (spec, choice) in choices {
-        let found = named(&pending, |chat| chat.chat.as_str(), spec).map_err(|matches| {
+        let found = named(&pending, |chat| chat.chat.as_str(), spec, matching).map_err(|matches| {
             ui::hinted(
                 if matches == 0 {
                     format!(
@@ -2359,7 +2384,7 @@ pub fn decide_with(
     let mut picked: BTreeMap<String, Picked> = BTreeMap::new();
     for (spec, resolution) in resolutions {
         let found =
-            named(&before.conflicts, |conflict| conflict.key.as_str(), spec).map_err(|matches| {
+            named(&before.conflicts, |conflict| conflict.key.as_str(), spec, matching).map_err(|matches| {
                 ui::hinted(
                     if matches == 0 {
                         format!(
@@ -2374,7 +2399,7 @@ pub fn decide_with(
                 )
             })?;
         let choice = match resolution {
-            Resolution::Use(account) => Picked::Use(found.version_of(account)?),
+            Resolution::Use(account) => Picked::Use(found.version_of(account, matching)?),
             Resolution::KeepApart => Picked::Apart,
         };
         // Removing it everywhere leaves no version to pick or keep apart.

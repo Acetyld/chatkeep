@@ -823,6 +823,22 @@ fn claude_sync_pending_and_decide_answer_in_json() {
     );
     assert_eq!(body["command"], "claude sync decide");
     assert_eq!(body["dry_run"], true);
+    // With --exact the start of the id names nothing: an error, and nothing changes.
+    let start = &claude_home::SESSION[..8];
+    let (body, code) = failed(
+        &tools,
+        &[
+            "claude", "sync", "decide", "work", "--exact", "--keep", start, "--json", "-y",
+        ],
+    );
+    assert_eq!(code, 1);
+    assert_eq!(body["error"]["kind"], "failed");
+    assert_eq!(
+        body["error"]["message"],
+        format!(
+            "no chat, scheduled task or environment {start:?} waits for a decision in profile work"
+        )
+    );
     let body = ok(&tools, &["claude", "sync", "pending", "--json"]);
     assert_eq!(
         body["results"][0]["data"]["profiles"][0]["chats"]

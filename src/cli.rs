@@ -223,6 +223,10 @@ pub struct SyncDecideArgs {
     /// of them changes.
     #[arg(long, value_name = "KEY", value_hint = ValueHint::Other)]
     pub keep_apart: Vec<String>,
+    /// Take every ID and KEY only in full, and ACCOUNT only as account/organization or a
+    /// whole account id. One that matches nothing is an error, and nothing changes.
+    #[arg(long)]
+    pub exact: bool,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -2729,6 +2733,7 @@ pub fn command_args(command: &Command) -> Vec<String> {
                             .iter()
                             .flat_map(|key| ["--keep-apart".to_string(), key.clone()]),
                     )
+                    .chain(args.exact.then(|| "--exact".to_string()))
                     .collect(),
                 Some(SyncAction::RestoreEnvironments(_)) => vec!["restore-environments".into()],
                 Some(SyncAction::Auto(args)) => vec![

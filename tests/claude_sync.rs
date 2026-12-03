@@ -3832,6 +3832,160 @@ mod environments {
         );
     }
 
+    /// A and B hold `Api` alike, and `Api tests` too unless the two folders differ.
+    fn api_and_api_tests(home: &Home, tests_a: &str, tests_b: &str) {
+        setup(
+            home,
+            vec![
+                api("a1", "/work/api", 2000),
+                page::local("a2", "Api tests", tests_a, 3000),
+            ],
+            vec![
+                api("b1", "/work/api", 2000),
+                page::local("b2", "Api tests", tests_b, 2000),
+            ],
+        );
+        run(home, false);
+    }
+
+    /// `Api tests` was deleted in A and waits for a decision; `env:api` waits for none, as a
+    /// key that went stale would.
+    fn api_tests_deleted_in_a(home: &Home) {
+        api_and_api_tests(home, "/work/tests", "/work/tests");
+        page::delete(home, A, "Api tests");
+        let waiting: Vec<String> = planned(home)
+            .pending()
+            .iter()
+            .map(|chat| chat.chat.clone())
+            .collect();
+        assert_eq!(waiting, ["env:api tests"]);
+    }
+
+    #[test]
+    fn a_stale_key_to_remove_matches_the_start_of_another_without_exact() {
+        let home = Home::new();
+        api_tests_deleted_in_a(&home);
+        cli(
+            &home,
+            &[
+                "claude", "sync", "decide", "work", "--remove", "env:api", "-y",
+            ],
+        )
+        .unwrap();
+        assert_eq!(page::names(&home, B), ["Api"]);
+    }
+
+    #[test]
+    fn with_exact_a_stale_key_to_remove_is_an_error_that_changes_nothing() {
+        let home = Home::new();
+        api_tests_deleted_in_a(&home);
+        let before = (records(&home), log_text(&home));
+        let err = cli(
+            &home,
+            &[
+                "claude", "sync", "decide", "work", "--exact", "--remove", "env:api", "-y",
+            ],
+        )
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains(
+                "no chat, scheduled task or environment \"env:api\" waits for a decision"
+            ),
+            "{err:#}"
+        );
+        assert_eq!(page::names(&home, B), ["Api", "Api tests"]);
+        assert_eq!((records(&home), log_text(&home)), before);
+        assert_eq!(planned(&home).pending().len(), 1);
+
+        // Its full key matches.
+        cli(
+            &home,
+            &[
+                "claude",
+                "sync",
+                "decide",
+                "work",
+                "--exact",
+                "--remove",
+                "env:api tests",
+                "-y",
+            ],
+        )
+        .unwrap();
+        assert_eq!(page::names(&home, B), ["Api"]);
+    }
+
+    #[test]
+    fn a_stale_key_to_use_matches_the_start_of_another_without_exact() {
+        let home = Home::new();
+        api_and_api_tests(&home, "/work/a", "/work/b");
+        let keys: Vec<String> = planned(&home)
+            .conflicts
+            .iter()
+            .map(|conflict| conflict.key.clone())
+            .collect();
+        assert_eq!(keys, ["env:api tests"]);
+        cli(
+            &home,
+            &[
+                "claude",
+                "sync",
+                "decide",
+                "work",
+                "--use",
+                "env:api=aaaa",
+                "-y",
+            ],
+        )
+        .unwrap();
+        assert_eq!(cwd(&home, B, "Api tests"), json!("/work/a"));
+    }
+
+    #[test]
+    fn with_exact_a_stale_key_or_the_start_of_an_account_to_use_is_an_error_that_changes_nothing() {
+        let home = Home::new();
+        api_and_api_tests(&home, "/work/a", "/work/b");
+        let before = (records(&home), log_text(&home));
+        for pick in [
+            format!("env:api={A_ORG}"),
+            // The key is exact, the account only the start of an id.
+            "env:api tests=aaaa".to_string(),
+        ] {
+            let err = cli(
+                &home,
+                &[
+                    "claude", "sync", "decide", "work", "--exact", "--use", &pick, "-y",
+                ],
+            )
+            .unwrap_err();
+            let said = format!("{err:#}");
+            assert!(
+                said.contains("no environment \"env:api\" differs")
+                    || said.contains("no account aaaa holds a version of environment Api tests"),
+                "{pick}: {said}"
+            );
+            assert_eq!(cwd(&home, B, "Api tests"), json!("/work/b"), "{pick}");
+            assert_eq!((records(&home), log_text(&home)), before, "{pick}");
+        }
+
+        // The full key with a full account/organization, or a full account id, matches.
+        cli(
+            &home,
+            &[
+                "claude",
+                "sync",
+                "decide",
+                "work",
+                "--exact",
+                "--use",
+                &format!("env:api tests={A}"),
+                "-y",
+            ],
+        )
+        .unwrap();
+        assert_eq!(cwd(&home, B, "Api tests"), json!("/work/a"));
+    }
+
     #[test]
     fn the_words_of_the_sync_commands_cover_environments() {
         use clap::CommandFactory;

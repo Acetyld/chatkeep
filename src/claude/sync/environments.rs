@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use super::{Action, Holding, Item, ItemAccount, Kind, Step, differing, short};
+use super::{Action, Holding, Item, ItemAccount, Kind, Matching, Step, differing, short};
 use crate::claude::Runtime;
 use crate::claude::environments::{
     self as page, AccountChange, AppCheck, Lookup, MAX_PRESETS, PlaceDefaults, Refusal, StoreRead,
@@ -204,8 +204,8 @@ pub struct Conflict {
 
 impl Conflict {
     /// The version `account` holds: an `account/organization` of the versions, an account id,
-    /// or the start of one.
-    pub fn version_of(&self, account: &str) -> Result<usize> {
+    /// or with [`Matching::Start`] the start of one.
+    pub fn version_of(&self, account: &str, matching: Matching) -> Result<usize> {
         let wanted = account.trim();
         if wanted.is_empty() {
             bail!("name the account whose version of {} to use", self.title);
@@ -225,7 +225,10 @@ impl Conflict {
                 version
                     .ids
                     .iter()
-                    .filter(|id| id.starts_with(wanted))
+                    .filter(|id| match matching {
+                        Matching::Start => id.starts_with(wanted),
+                        Matching::Exact => id.as_str() == wanted,
+                    })
                     .map(move |id| (at, id))
             })
             .collect();

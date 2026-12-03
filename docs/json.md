@@ -1333,7 +1333,7 @@ line above the tables.
 
 ### `claude sync decide`
 
-`chatkeep claude sync decide --json NAME [--remove ID]... [--keep ID]... [--restore ID]... [--use KEY=ACCOUNT]... [--keep-apart KEY]... -y|-n`
+`chatkeep claude sync decide --json NAME [--remove ID]... [--keep ID]... [--restore ID]... [--use KEY=ACCOUNT]... [--keep-apart KEY]... [--exact] -y|-n`
 
 A write: it answers with a report like `claude sync`. `--remove` takes the chat, scheduled task
 or environment out of the accounts that still list it, `--keep` leaves it there and stops
@@ -1346,6 +1346,13 @@ holds, except an account that deleted the environment. KEY is the `key` of the c
 start of it; ACCOUNT is an `account/organization` from `versions[].accounts`, the account id, or
 the start of that id. `--keep-apart KEY` leaves every version where it is and stops asking; when
 one of those versions changes later, the environment is in `conflicts` again.
+
+**`--exact`.** Without it, an ID or KEY that matches no key in full is taken as the start of
+one, so a key that went stale (`env:api`, after that environment was decided elsewhere) can
+name another item (`env:api tests`). With `--exact` every ID and KEY must be a whole `chat` or
+`key`, and ACCOUNT a whole `account/organization` or account id. One that matches nothing fails
+with `failed` and changes nothing, also when the other decisions of the same run would match.
+An app that passes the keys it was shown should always give `--exact`.
 
 A picked version brings its model, effort and fast mode to its folder in every account that gets
 it, and so to every other environment of that account that starts in the same folder

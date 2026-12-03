@@ -1115,10 +1115,16 @@ fn decide_sync(rt: &claude::Runtime, args: cli::SyncDecideArgs) -> Result<Outcom
             ),
         ));
     }
+    let matching = if args.exact {
+        sync::Matching::Exact
+    } else {
+        sync::Matching::Start
+    };
     if !rt.dry_run && !rt.yes {
         let mut preview = rt.clone();
         preview.dry_run = true;
-        let planned = sync::decide_with(&preview, &args.name, &choices, &resolutions)?;
+        let planned =
+            sync::decide_matching(&preview, &args.name, &choices, &resolutions, matching)?;
         if !rt.quiet {
             for line in planned.applied.iter().chain(&planned.warnings) {
                 println!("{}", ui::info_line(Theme::stdout(), line));
@@ -1128,7 +1134,7 @@ fn decide_sync(rt: &claude::Runtime, args: cli::SyncDecideArgs) -> Result<Outcom
             bail!("aborted");
         }
     }
-    let report = sync::decide_with(rt, &args.name, &choices, &resolutions)?;
+    let report = sync::decide_matching(rt, &args.name, &choices, &resolutions, matching)?;
     Ok(finished(rt, "Sync decisions (Claude Code)", report))
 }
 
