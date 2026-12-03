@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::claude;
+use crate::claude::connectors::args::{ConnectorsArgs, PluginsArgs};
 use crate::config;
 use crate::cursor::install::{self, DEFAULT};
 use crate::cursor::process::NativeProcesses;
@@ -128,6 +129,10 @@ pub enum ClaudeCommand {
     Accounts(AccountsArgs),
     /// Inspect or clear the index of what every transcript says.
     Cache(ClaudeCacheArgs),
+    /// The connectors of every desktop app account, and the servers local on this machine.
+    Connectors(ConnectorsArgs),
+    /// The plugins of every desktop app account, and the ones installed on this machine.
+    Plugins(PluginsArgs),
     /// Keep the chats, scheduled tasks and environments of several desktop app accounts the
     /// same.
     Sync(SyncArgs),
@@ -2323,6 +2328,14 @@ pub fn common_of(command: &Command) -> CommonArgs {
                 ClaudeCacheAction::Clear(flags) => flags_only(flags.dry_run, flags.yes),
                 ClaudeCacheAction::Stats => flags_only(false, false),
             },
+            ClaudeCommand::Connectors(args) => {
+                let (dry_run, yes) = args.action().flags();
+                flags_only(dry_run, yes)
+            }
+            ClaudeCommand::Plugins(args) => {
+                let (dry_run, yes) = args.action().flags();
+                flags_only(dry_run, yes)
+            }
             ClaudeCommand::Sync(args) => match &args.action {
                 None => flags_only(args.flags.dry_run, args.flags.yes),
                 Some(SyncAction::Set(args) | SyncAction::Add(args)) => {
@@ -2552,6 +2565,8 @@ pub fn command_name(command: &Command) -> &'static str {
         Command::Claude(args) => match &args.command {
             ClaudeCommand::Accounts(_) => "claude accounts",
             ClaudeCommand::Cache(_) => "claude cache",
+            ClaudeCommand::Connectors(_) => "claude connectors",
+            ClaudeCommand::Plugins(_) => "claude plugins",
             ClaudeCommand::Sync(_) => "claude sync",
         },
         Command::RefreshIndex => index::REFRESH_COMMAND,
@@ -2620,6 +2635,8 @@ pub fn command_args(command: &Command) -> Vec<String> {
                 ClaudeCacheAction::Clear(_) => "clear".into(),
                 ClaudeCacheAction::Stats => "stats".into(),
             }],
+            ClaudeCommand::Connectors(args) => args.action().history(),
+            ClaudeCommand::Plugins(args) => args.action().history(),
             ClaudeCommand::Sync(args) => match &args.action {
                 None => vec![args.profile.clone().unwrap_or_default()],
                 Some(SyncAction::Profiles) => vec!["profiles".into()],

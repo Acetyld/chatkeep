@@ -1,0 +1,87 @@
+{
+  "ok": true,
+  "command": "claude connectors todo",
+  "dry_run": false,
+  "results": [
+    {
+      "tool": "claude",
+      "data": {
+        "accounts": [
+          {
+            "account": "310c27f1-df40-42ae-b1c7-e12574811802",
+            "organization": "d68212da-94ca-4311-9743-1c72b0f9362b",
+            "member": "310c27f1-df40-42ae-b1c7-e12574811802/d68212da-94ca-4311-9743-1c72b0f9362b",
+            "label": "Work",
+            "signed_in": true,
+            "items": [
+              {
+                "action": "add",
+                "kind": "connector",
+                "name": "Hooks",
+                "url": "https://hooks.example.com/mcp?...",
+                "url_masked": true,
+                "reason": "These accounts have it: Home.",
+                "steps": "Customize, Connectors, Add connector, Add custom connector. Fill in the name and the address, then connect.",
+                "web_url": "https://claude.ai/customize/connectors",
+                "app_url": "claude://claude.ai/customize/connectors"
+              },
+              {
+                "action": "remove",
+                "kind": "connector",
+                "name": "Tracker",
+                "url": "https://tracker.example.com/api/mcp",
+                "url_masked": false,
+                "reason": "Also local on this machine as tracker, so the Code tab may list its tools twice. Chat and Cowork lose it when it is removed here.",
+                "steps": "Customize, Connectors, open Tracker, then remove it from its menu.",
+                "web_url": "https://claude.ai/customize/connectors?connector=5d0c6f2e-0d57-4a8e-9a55-2f1c0a6b7e11",
+                "app_url": "claude://claude.ai/customize/connectors"
+              }
+            ]
+          },
+          {
+            "account": "9efbfc68-3574-4c71-94bc-b94c905d05d0",
+            "organization": "3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+            "member": "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+            "label": "Home",
+            "signed_in": false,
+            "items": [
+              {
+                "action": "add",
+                "kind": "connector",
+                "name": "Staff MCP",
+                "url": "https://staff-mcp.example.com/mcp",
+                "url_masked": false,
+                "reason": "These accounts have it: Work.",
+                "steps": "Customize, Connectors, Add connector, Add custom connector. Fill in the name and the address, then connect.",
+                "web_url": "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Staff%20MCP&connectorUrl=https%3A%2F%2Fstaff-mcp.example.com%2Fmcp",
+                "app_url": "claude://claude.ai/customize/connectors"
+              },
+              {
+                "action": "add",
+                "kind": "connector",
+                "name": "Tracker",
+                "url": "https://tracker.example.com/api/mcp",
+                "url_masked": false,
+                "reason": "Local on this machine as tracker, so Claude Code has it already. Add it here only to use it in Chat and Cowork too.",
+                "steps": "Customize, Connectors, Add connector, Add custom connector. Fill in the name and the address, then connect.",
+                "web_url": "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Tracker&connectorUrl=https%3A%2F%2Ftracker.example.com%2Fapi%2Fmcp",
+                "app_url": "claude://claude.ai/customize/connectors"
+              }
+            ]
+          },
+          {
+            "account": "c051b75b-a5b7-4612-b2d0-f33553cc774f",
+            "organization": "3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+            "member": "c051b75b-a5b7-4612-b2d0-f33553cc774f/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+            "label": "c051b75b",
+            "signed_in": false,
+            "items": []
+          }
+        ],
+        "unknown_accounts": [
+          "c051b75b-a5b7-4612-b2d0-f33553cc774f/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d"
+        ]
+      }
+    }
+  ]
+}

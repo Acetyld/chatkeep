@@ -30,6 +30,7 @@ Repo: [github.com/SherinBloemendaal/chatkeep](https://github.com/SherinBloemenda
 - **Safe writes.** Refuses while the tool still uses the chats, writes with an undo journal, and `-n` previews first.
 - **Scheduled tasks follow you.** A scheduled task of the Claude desktop app shows up under every account of a sync profile, so it keeps running whichever account you are signed in with.
 - **Environments follow you.** A saved environment of the Code tab of the Claude desktop app (a folder with its model, effort and worktree settings) shows up under every account of a sync profile. When two accounts changed the same one, you choose.
+- **Connectors and plugins, once for every account.** `chatkeep claude connectors` shows which account has which connector and plugin and what is missing where; `make-local` adds one to Claude Code so every account on this Mac has it.
 - **Accounts stay in step.** `chatkeep claude sync auto on` keeps the chat lists, scheduled tasks and environments of your Claude desktop accounts the same in the background: new chats, new titles, task changes and environment changes show up under every account of a sync profile.
 - **Queue for later.** Blocked commands go into a queue that runs once the tool is closed.
 - **Every installation.** Sees each Cursor profile, including windows started with `--user-data-dir`, and every account of the Claude desktop app.
@@ -179,6 +180,14 @@ Without `--tool`, a command that names a project runs for every tool that has it
 | `chatkeep claude accounts name [ACCOUNT] [NAME]` | Give an account a name to show and type instead of its id.             |
 | `chatkeep claude accounts doctor`                | Show which account the desktop app, a session, and the last login use. |
 | `chatkeep claude accounts prune`                 | Remove what `.claude.json` caches for accounts no longer in use.       |
+| `chatkeep claude connectors [ls]`                | The connectors of every account, and the servers local on this Mac.    |
+| `chatkeep claude connectors make-local [NAME]`   | Add a connector to Claude Code, for every account at once.             |
+| `chatkeep claude connectors remove-local [NAME]` | Take such a local server out of Claude Code again.                     |
+| `chatkeep claude connectors todo`                | What to add or remove in Claude itself, per account, with the page.    |
+| `chatkeep claude plugins [ls]`                   | The plugins of every account, and the ones installed on this Mac.      |
+| `chatkeep claude plugins make-local [NAME]`      | Install an account's plugin in Claude Code, for every account.         |
+| `chatkeep claude plugins remove-local [NAME]`    | Uninstall such a plugin again.                                         |
+| `chatkeep claude plugins todo`                   | What to add or remove in Claude itself, per account, with the page.    |
 | `chatkeep claude sync [PROFILE]`                 | Bring the accounts of a sync profile in step, in both directions.      |
 | `chatkeep claude sync set NAME [ACCOUNT...]`     | Create or replace a sync profile; without accounts, pick them.         |
 | `chatkeep claude sync add NAME [ACCOUNT...]`     | Add accounts to a sync profile; without accounts, pick them.           |
@@ -452,6 +461,30 @@ What chatkeep records about environments is in `~/.chatkeep/sync-environments.js
 
 > [!IMPORTANT]
 > chatkeep refuses to touch a Claude Code project while a session runs in it (it reads `~/.claude/sessions/` and checks each process), and refuses to change entries the desktop app lists while the app is open, because the app would write its own copy back. Adding new entries is safe while it runs. Every change goes through the same undo journal in `~/.chatkeep/backups`, so a failure halfway puts every file back.
+
+### Connectors and plugins across accounts
+
+Two kinds of things give Claude tools, and they follow different rules.
+
+- **Local** ones belong to this machine and work under every account: the servers of Claude Code (`mcpServers` in `~/.claude.json`), its plugins and the skills in `~/.claude/skills`, and the servers and extensions of the desktop app itself. The Code tab of the desktop app starts Claude Code with your user settings, so it has them under every account. Chat and Cowork do not read them.
+- **Account** ones live on Anthropic's side, per account and organization: the claude.ai connectors and the account plugins. No file on this machine changes them.
+
+```bash
+chatkeep claude connectors            # every connector: which accounts have it, what is local
+chatkeep claude plugins               # the same for plugins
+chatkeep claude connectors make-local Plane   # add it to Claude Code, for every account at once
+chatkeep claude plugins make-local spark      # install an account's plugin for every account
+chatkeep claude connectors remove-local plane # take it out again
+chatkeep claude connectors todo       # what to change in Claude itself, per account
+```
+
+The overview shows what the desktop app last saved on this machine: the connectors in the newest chat record of each account, and the plugin lists it caches. That can be a little old; the footer says how old. An account without such a list shows as unknown, not as missing everything.
+
+`make-local` adds a connector as a server of Claude Code for your user (`http`, or `sse` for an address that ends in `/sse`; `--transport` decides otherwise), so it is ready under every account and you sign in once, with `/mcp` in Claude Code. A plugin is installed from its marketplace, or from the copy the desktop app keeps when it was uploaded (`--from upstream|cached` chooses). Before it writes, chatkeep lists the accounts it reaches and asks: a local server is used under every account on this machine, also accounts of another organization, whose rules may not allow it. An account that keeps its own connector for the same server gets it twice: Claude Code in a terminal then uses the local one only, the Code tab of the desktop app may list its tools twice. `todo` names those accounts.
+
+chatkeep changes Claude Code's settings only through Claude Code's own command (`claude mcp add`, `claude mcp remove`, `claude plugin install`, `claude plugin uninstall`), because Claude Code rewrites `.claude.json` while it runs, and checks afterwards that the change is really there. It finds `claude` on your `PATH`, or the copy the desktop app keeps; `CHATKEEP_CLAUDE_BIN` names another one. It never reads, copies or writes a token, a cookie or a Keychain entry, and never writes managed or policy settings. An address that could hold a secret (a query string, sign-in data, a long key in the path) is shown with that part left out, and is only made local when you type it yourself with `--url`.
+
+What lives in an account, chatkeep cannot change. `chatkeep claude connectors todo` and `chatkeep claude plugins todo` list it per account: what to add or remove, the name and address to paste, where to click, and the page to open on claude.ai or in the desktop app. Those pages show the account that is signed in, so sign in with the account first.
 
 ## 💾 Where Cursor stores it
 

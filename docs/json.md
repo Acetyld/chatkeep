@@ -133,7 +133,10 @@ already queued.
 `claude cache stats`, `claude sync` (running a sync), `claude sync profiles`, `claude sync set`,
 `claude sync add`, `claude sync rm`, `claude sync log`, `claude sync pending`,
 `claude sync decide`, `claude sync restore-environments`, `claude sync auto on`,
-`claude sync auto off`, `claude sync auto status`, and `version`.
+`claude sync auto off`, `claude sync auto status`, `claude connectors ls`,
+`claude connectors make-local`, `claude connectors remove-local`, `claude connectors todo`,
+`claude plugins ls`, `claude plugins make-local`, `claude plugins remove-local`,
+`claude plugins todo`, and `version`.
 
 ## Values
 
@@ -1260,6 +1263,613 @@ but not running; `off`), `installed`, `running`, and `log_path`.
 }
 ```
 
+### `claude connectors ls`
+
+`chatkeep claude connectors ls --json` (also `claude connectors`)
+
+One result, `tool: "claude"`. It reads only: the connectors each desktop app account has on
+Anthropic's side, as the newest chat record of that account wrote them down, next to the servers
+that are local on this machine. chatkeep reads no token, cookie or Keychain entry for it. `data`:
+
+| Field            | Type           | Meaning                                                                       |
+| ---------------- | -------------- | ----------------------------------------------------------------------------- |
+| `accounts`       | array          | One [connector account](#connector-account) per organization of each account. |
+| `connectors`     | array          | One row per server, see below.                                                |
+| `claude_command` | string or null | The `claude` command the writes go through; `null` when none was found.       |
+
+#### Connector account
+
+| Field          | Type           | Meaning                                                                             |
+| -------------- | -------------- | ----------------------------------------------------------------------------------- |
+| `account`      | string         | Account id.                                                                         |
+| `organization` | string         | Organization id.                                                                    |
+| `member`       | string         | `account/organization`.                                                             |
+| `label`        | string         | How chatkeep shows it; with `(org ...)` when the account has several organizations. |
+| `name`         | string or null | The name given with `claude accounts name`.                                         |
+| `email`        | string or null | Its e-mail address, when a login showed it.                                         |
+| `signed_in`    | bool           | The app is signed in with this account.                                             |
+| `known`        | bool           | A list was found for it. `false`: nothing is known, so it is in no `missing_in`.    |
+| `seen_at`      | time or null   | When the app saved that list. The list can be out of date; this says how old it is. |
+
+A connector row. Entries with the same address are one row, whatever each account calls it:
+
+| Field                  | Type           | Meaning                                                                                                                             |
+| ---------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `key`                  | string         | What identifies the row: the address without query, or `local:SOURCE:NAME` for a local server without one. Accepted by the writes.  |
+| `name`                 | string         | The name most accounts use, or the local name.                                                                                      |
+| `url`                  | string or null | The address without sign-in data, without its query, and with path parts that look like a key replaced by `...`.                    |
+| `url_masked`           | bool           | `url` leaves something out, so it is not the address to connect to.                                                                 |
+| `built_in`             | bool           | Anthropic runs it; it comes with the account and cannot be made local.                                                              |
+| `accounts`             | array          | `member`, `name` (as that account calls it) and `uuid` per account that has it.                                                     |
+| `missing_in`           | array          | The `member` of each account whose list is known and lacks it. Empty for a `built_in` row and for a row no account has.             |
+| `duplicate_in`         | array          | The accounts that have it while it is also local in Claude Code: there the Code tab may list its tools twice.                       |
+| `local`                | array          | `name`, `source` (`claude_code`, `desktop_config`, `extension`), `transport` (`http`, `sse`, `stdio`), `removable` per local entry. |
+| `suggested_name`       | string         | The local name `make-local` gives it by default.                                                                                    |
+| `can_make_local`       | bool           | `make-local` can run for it.                                                                                                        |
+| `make_local_blocked`   | string or null | Why not, in a sentence.                                                                                                             |
+| `needs_url`            | bool           | `make-local` needs `--url`: the known address is masked.                                                                            |
+| `can_remove_local`     | bool           | `remove-local` can run for it: Claude Code has it at user scope.                                                                    |
+| `remove_local_blocked` | string or null | Why not, in a sentence.                                                                                                             |
+
+```json
+{
+  "ok": true,
+  "command": "claude connectors ls",
+  "dry_run": false,
+  "results": [
+    {
+      "tool": "claude",
+      "data": {
+        "accounts": [
+          {
+            "account": "310c27f1-df40-42ae-b1c7-e12574811802",
+            "organization": "d68212da-94ca-4311-9743-1c72b0f9362b",
+            "member": "310c27f1-df40-42ae-b1c7-e12574811802/d68212da-94ca-4311-9743-1c72b0f9362b",
+            "label": "Work",
+            "name": "Work",
+            "email": null,
+            "signed_in": true,
+            "known": true,
+            "seen_at": "2026-12-02T17:00:00Z"
+          },
+          {
+            "account": "9efbfc68-3574-4c71-94bc-b94c905d05d0",
+            "organization": "3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+            "member": "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+            "label": "Home",
+            "name": "Home",
+            "email": null,
+            "signed_in": false,
+            "known": true,
+            "seen_at": "2026-12-01T17:00:00Z"
+          },
+          {
+            "account": "c051b75b-a5b7-4612-b2d0-f33553cc774f",
+            "organization": "3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+            "member": "c051b75b-a5b7-4612-b2d0-f33553cc774f/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+            "label": "c051b75b",
+            "name": null,
+            "email": null,
+            "signed_in": false,
+            "known": false,
+            "seen_at": null
+          }
+        ],
+        "connectors": [
+          {
+            "key": "local:desktop_config:Books",
+            "name": "Books",
+            "url": null,
+            "url_masked": false,
+            "built_in": false,
+            "accounts": [],
+            "missing_in": [],
+            "duplicate_in": [],
+            "local": [
+              {
+                "name": "Books",
+                "source": "desktop_config",
+                "transport": "stdio",
+                "removable": false
+              }
+            ],
+            "suggested_name": "books",
+            "can_make_local": false,
+            "make_local_blocked": "No account has this as a connector.",
+            "needs_url": false,
+            "can_remove_local": false,
+            "remove_local_blocked": "Set up in the desktop app settings. Remove it in the Claude app."
+          },
+          {
+            "key": "https://hooks.example.com/mcp",
+            "name": "Hooks",
+            "url": "https://hooks.example.com/mcp?...",
+            "url_masked": true,
+            "built_in": false,
+            "accounts": [
+              {
+                "member": "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+                "name": "Hooks",
+                "uuid": "9c1d2b7a-3f64-4e0b-8a43-6d1f0c2e5b90"
+              }
+            ],
+            "missing_in": [
+              "310c27f1-df40-42ae-b1c7-e12574811802/d68212da-94ca-4311-9743-1c72b0f9362b"
+            ],
+            "duplicate_in": [],
+            "local": [],
+            "suggested_name": "hooks",
+            "can_make_local": true,
+            "make_local_blocked": null,
+            "needs_url": true,
+            "can_remove_local": false,
+            "remove_local_blocked": "Not local on this machine."
+          },
+          {
+            "key": "local:claude_code:notes",
+            "name": "notes",
+            "url": null,
+            "url_masked": false,
+            "built_in": false,
+            "accounts": [],
+            "missing_in": [],
+            "duplicate_in": [],
+            "local": [
+              {
+                "name": "notes",
+                "source": "claude_code",
+                "transport": "stdio",
+                "removable": true
+              }
+            ],
+            "suggested_name": "notes",
+            "can_make_local": false,
+            "make_local_blocked": "Already local as notes.",
+            "needs_url": false,
+            "can_remove_local": true,
+            "remove_local_blocked": null
+          },
+          {
+            "key": "https://mcp.plane.so/http/mcp",
+            "name": "Plane",
+            "url": "https://mcp.plane.so/http/mcp",
+            "url_masked": false,
+            "built_in": false,
+            "accounts": [
+              {
+                "member": "310c27f1-df40-42ae-b1c7-e12574811802/d68212da-94ca-4311-9743-1c72b0f9362b",
+                "name": "Plane",
+                "uuid": "830053a4-72e6-4470-a7de-8aed4521eb48"
+              },
+              {
+                "member": "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+                "name": "Plane",
+                "uuid": "e7ffc820-a150-47ef-977c-cb5089a0b3ea"
+              }
+            ],
+            "missing_in": [],
+            "duplicate_in": [],
+            "local": [],
+            "suggested_name": "plane",
+            "can_make_local": true,
+            "make_local_blocked": null,
+            "needs_url": false,
+            "can_remove_local": false,
+            "remove_local_blocked": "Not local on this machine."
+          },
+          {
+            "key": "https://staff-mcp.example.com/mcp",
+            "name": "Staff MCP",
+            "url": "https://staff-mcp.example.com/mcp",
+            "url_masked": false,
+            "built_in": false,
+            "accounts": [
+              {
+                "member": "310c27f1-df40-42ae-b1c7-e12574811802/d68212da-94ca-4311-9743-1c72b0f9362b",
+                "name": "Staff MCP",
+                "uuid": "04db0fc3-fa77-4039-a883-4ce0aac55f92"
+              }
+            ],
+            "missing_in": [
+              "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d"
+            ],
+            "duplicate_in": [],
+            "local": [],
+            "suggested_name": "staff-mcp",
+            "can_make_local": true,
+            "make_local_blocked": null,
+            "needs_url": false,
+            "can_remove_local": false,
+            "remove_local_blocked": "Not local on this machine."
+          },
+          {
+            "key": "https://tracker.example.com/api/mcp",
+            "name": "Tracker",
+            "url": "https://tracker.example.com/api/mcp",
+            "url_masked": false,
+            "built_in": false,
+            "accounts": [
+              {
+                "member": "310c27f1-df40-42ae-b1c7-e12574811802/d68212da-94ca-4311-9743-1c72b0f9362b",
+                "name": "Tracker",
+                "uuid": "5d0c6f2e-0d57-4a8e-9a55-2f1c0a6b7e11"
+              }
+            ],
+            "missing_in": [
+              "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d"
+            ],
+            "duplicate_in": [
+              "310c27f1-df40-42ae-b1c7-e12574811802/d68212da-94ca-4311-9743-1c72b0f9362b"
+            ],
+            "local": [
+              {
+                "name": "tracker",
+                "source": "claude_code",
+                "transport": "http",
+                "removable": true
+              }
+            ],
+            "suggested_name": "tracker",
+            "can_make_local": false,
+            "make_local_blocked": "Already local as tracker.",
+            "needs_url": false,
+            "can_remove_local": true,
+            "remove_local_blocked": null
+          },
+          {
+            "key": "https://api.anthropic.com/v1/pages/mcp",
+            "name": "Claude Docs",
+            "url": "https://api.anthropic.com/v1/pages/mcp",
+            "url_masked": false,
+            "built_in": true,
+            "accounts": [
+              {
+                "member": "310c27f1-df40-42ae-b1c7-e12574811802/d68212da-94ca-4311-9743-1c72b0f9362b",
+                "name": "Claude Docs",
+                "uuid": "1a59c906-04da-521d-bda7-7f71b9f9e01c"
+              },
+              {
+                "member": "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+                "name": "Claude Docs",
+                "uuid": "1a59c906-04da-521d-bda7-7f71b9f9e01c"
+              }
+            ],
+            "missing_in": [],
+            "duplicate_in": [],
+            "local": [],
+            "suggested_name": "claude-docs",
+            "can_make_local": false,
+            "make_local_blocked": "Anthropic runs this connector itself. It comes with the account.",
+            "needs_url": false,
+            "can_remove_local": false,
+            "remove_local_blocked": "Not local on this machine."
+          }
+        ],
+        "claude_command": "/Users/me/bin/claude"
+      }
+    }
+  ]
+}
+```
+
+### `claude plugins ls`
+
+`chatkeep claude plugins ls --json` (also `claude plugins`)
+
+One result, `tool: "claude"`. The plugins each account has, from the caches the desktop app keeps
+(`rpm/manifest.json` and `plugin-list`), next to the plugins Claude Code installed at user scope.
+`data`: `accounts` ([connector accounts](#connector-account); `seen_at` is when the app last
+refreshed the account's plugins), `claude_command`, `skills` and `plugins`.
+
+`skills` is `local` (skills in `~/.claude/skills`, for every account) and `accounts`: per account
+with a skills cache its `member`, `total`, and `own` (the names of the ones not made by Anthropic).
+
+A plugin row:
+
+| Field                  | Type           | Meaning                                                                                                     |
+| ---------------------- | -------------- | ----------------------------------------------------------------------------------------------------------- |
+| `key`                  | string         | `NAME@MARKETPLACE`. Accepted by the writes.                                                                 |
+| `name`                 | string         | The name the account's list gives it; for a plugin from a catalog that can be an id.                        |
+| `install_name`         | string or null | The name it gets in Claude Code: the one its own manifest declares. `null`: chatkeep cannot tell.           |
+| `title`                | string         | The name to show.                                                                                           |
+| `marketplace`          | string or null | The marketplace the account got it from.                                                                    |
+| `kind`                 | string or null | How the account got it, in the app's word: `anthropic_catalog`, `other_catalog`, `account_uploads`.         |
+| `upstream_url`         | string or null | The repository of its marketplace.                                                                          |
+| `accounts`             | array          | `member`, `enabled` (bool or null) and `cached` (the app keeps a copy on this machine) per account.         |
+| `missing_in`           | array          | The `member` of each account whose plugins are known and that lacks it.                                     |
+| `local`                | object or null | The plugin in Claude Code: `id` (`NAME@MARKETPLACE`), `marketplace`, `version` (or null), `enabled`.        |
+| `sources`              | array          | Where it can be installed from, the default first: `upstream` (its marketplace), `cached` (the app's copy). |
+| `can_make_local`       | bool           | `make-local` can run for it.                                                                                |
+| `make_local_blocked`   | string or null | Why not, in a sentence.                                                                                     |
+| `can_remove_local`     | bool           | `remove-local` can run for it.                                                                              |
+| `remove_local_blocked` | string or null | Why not, in a sentence.                                                                                     |
+
+```json
+{
+  "ok": true,
+  "command": "claude plugins ls",
+  "dry_run": false,
+  "results": [
+    {
+      "tool": "claude",
+      "data": {
+        "accounts": [
+          {
+            "account": "310c27f1-df40-42ae-b1c7-e12574811802",
+            "organization": "d68212da-94ca-4311-9743-1c72b0f9362b",
+            "member": "310c27f1-df40-42ae-b1c7-e12574811802/d68212da-94ca-4311-9743-1c72b0f9362b",
+            "label": "Work",
+            "name": "Work",
+            "email": null,
+            "signed_in": true,
+            "known": true,
+            "seen_at": "2026-12-01T10:13:28Z"
+          },
+          {
+            "account": "9efbfc68-3574-4c71-94bc-b94c905d05d0",
+            "organization": "3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+            "member": "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+            "label": "Home",
+            "name": "Home",
+            "email": null,
+            "signed_in": false,
+            "known": true,
+            "seen_at": "2026-12-02T17:42:29Z"
+          },
+          {
+            "account": "c051b75b-a5b7-4612-b2d0-f33553cc774f",
+            "organization": "3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+            "member": "c051b75b-a5b7-4612-b2d0-f33553cc774f/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+            "label": "c051b75b",
+            "name": null,
+            "email": null,
+            "signed_in": false,
+            "known": false,
+            "seen_at": null
+          }
+        ],
+        "plugins": [
+          {
+            "key": "engineering@knowledge-work-plugins",
+            "name": "engineering",
+            "install_name": "engineering",
+            "title": "Engineering",
+            "marketplace": "knowledge-work-plugins",
+            "kind": "anthropic_catalog",
+            "upstream_url": "https://github.com/anthropics/knowledge-work-plugins",
+            "accounts": [
+              {
+                "member": "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+                "enabled": null,
+                "cached": true
+              }
+            ],
+            "missing_in": [
+              "310c27f1-df40-42ae-b1c7-e12574811802/d68212da-94ca-4311-9743-1c72b0f9362b"
+            ],
+            "local": {
+              "id": "engineering@knowledge-work-plugins",
+              "marketplace": "knowledge-work-plugins",
+              "version": "1.2.0",
+              "enabled": true
+            },
+            "sources": ["upstream", "cached"],
+            "can_make_local": false,
+            "make_local_blocked": "Already local as engineering@knowledge-work-plugins.",
+            "can_remove_local": true,
+            "remove_local_blocked": null
+          },
+          {
+            "key": "spark@My Uploads",
+            "name": "spark",
+            "install_name": "spark",
+            "title": "Spark",
+            "marketplace": "My Uploads",
+            "kind": "account_uploads",
+            "upstream_url": null,
+            "accounts": [
+              {
+                "member": "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+                "enabled": null,
+                "cached": true
+              }
+            ],
+            "missing_in": [
+              "310c27f1-df40-42ae-b1c7-e12574811802/d68212da-94ca-4311-9743-1c72b0f9362b"
+            ],
+            "local": null,
+            "sources": ["cached"],
+            "can_make_local": true,
+            "make_local_blocked": null,
+            "can_remove_local": false,
+            "remove_local_blocked": "Not installed on this machine."
+          }
+        ],
+        "skills": {
+          "local": 1,
+          "accounts": [
+            {
+              "member": "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+              "total": 2,
+              "own": ["house-style"]
+            }
+          ]
+        },
+        "claude_command": "/Users/me/bin/claude"
+      }
+    }
+  ]
+}
+```
+
+### `claude connectors todo` and `claude plugins todo`
+
+`chatkeep claude connectors todo --json [--account ACCOUNT]`
+`chatkeep claude plugins todo --json [--account ACCOUNT]`
+
+One result, `tool: "claude"`. What only the user can change, in Claude itself: connectors and
+account plugins live on Anthropic's side, per account. `data` is `accounts` and
+`unknown_accounts` (the `member` of each account no list was found for; nothing is asked of
+those). Each account has `account`, `organization`, `member`, `label`, `signed_in` and `items`:
+
+| Field        | Type           | Meaning                                                                                                                                 |
+| ------------ | -------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `action`     | string         | `add`: another account has it and this one lacks it. `remove`: it is local on this machine too, so this account's own copy is a double. |
+| `kind`       | string         | `connector` or `plugin`.                                                                                                                |
+| `name`       | string         | The name to type or look for.                                                                                                           |
+| `url`        | string or null | The address to paste: of the connector, or of the plugin's marketplace.                                                                 |
+| `url_masked` | bool           | `url` leaves a part out; it cannot be pasted as it is.                                                                                  |
+| `reason`     | string         | Why, in a sentence.                                                                                                                     |
+| `steps`      | string         | Where to click once the page is open.                                                                                                   |
+| `web_url`    | string         | The page on claude.ai. For adding a connector with a whole address it opens the dialog with name and address filled in.                 |
+| `app_url`    | string         | The same section in the desktop app (`claude://claude.ai/...`).                                                                         |
+
+Both links open for the account that is signed in there, so `signed_in: false` means: sign in
+with that account first.
+
+```json
+{
+  "ok": true,
+  "command": "claude connectors todo",
+  "dry_run": false,
+  "results": [
+    {
+      "tool": "claude",
+      "data": {
+        "accounts": [
+          {
+            "account": "310c27f1-df40-42ae-b1c7-e12574811802",
+            "organization": "d68212da-94ca-4311-9743-1c72b0f9362b",
+            "member": "310c27f1-df40-42ae-b1c7-e12574811802/d68212da-94ca-4311-9743-1c72b0f9362b",
+            "label": "Work",
+            "signed_in": true,
+            "items": [
+              {
+                "action": "add",
+                "kind": "connector",
+                "name": "Hooks",
+                "url": "https://hooks.example.com/mcp?...",
+                "url_masked": true,
+                "reason": "These accounts have it: Home.",
+                "steps": "Customize, Connectors, Add connector, Add custom connector. Fill in the name and the address, then connect.",
+                "web_url": "https://claude.ai/customize/connectors",
+                "app_url": "claude://claude.ai/customize/connectors"
+              },
+              {
+                "action": "remove",
+                "kind": "connector",
+                "name": "Tracker",
+                "url": "https://tracker.example.com/api/mcp",
+                "url_masked": false,
+                "reason": "Also local on this machine as tracker, so the Code tab may list its tools twice. Chat and Cowork lose it when it is removed here.",
+                "steps": "Customize, Connectors, open Tracker, then remove it from its menu.",
+                "web_url": "https://claude.ai/customize/connectors?connector=5d0c6f2e-0d57-4a8e-9a55-2f1c0a6b7e11",
+                "app_url": "claude://claude.ai/customize/connectors"
+              }
+            ]
+          },
+          {
+            "account": "9efbfc68-3574-4c71-94bc-b94c905d05d0",
+            "organization": "3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+            "member": "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+            "label": "Home",
+            "signed_in": false,
+            "items": [
+              {
+                "action": "add",
+                "kind": "connector",
+                "name": "Staff MCP",
+                "url": "https://staff-mcp.example.com/mcp",
+                "url_masked": false,
+                "reason": "These accounts have it: Work.",
+                "steps": "Customize, Connectors, Add connector, Add custom connector. Fill in the name and the address, then connect.",
+                "web_url": "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Staff%20MCP&connectorUrl=https%3A%2F%2Fstaff-mcp.example.com%2Fmcp",
+                "app_url": "claude://claude.ai/customize/connectors"
+              },
+              {
+                "action": "add",
+                "kind": "connector",
+                "name": "Tracker",
+                "url": "https://tracker.example.com/api/mcp",
+                "url_masked": false,
+                "reason": "Local on this machine as tracker, so Claude Code has it already. Add it here only to use it in Chat and Cowork too.",
+                "steps": "Customize, Connectors, Add connector, Add custom connector. Fill in the name and the address, then connect.",
+                "web_url": "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Tracker&connectorUrl=https%3A%2F%2Ftracker.example.com%2Fapi%2Fmcp",
+                "app_url": "claude://claude.ai/customize/connectors"
+              }
+            ]
+          },
+          {
+            "account": "c051b75b-a5b7-4612-b2d0-f33553cc774f",
+            "organization": "3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+            "member": "c051b75b-a5b7-4612-b2d0-f33553cc774f/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+            "label": "c051b75b",
+            "signed_in": false,
+            "items": []
+          }
+        ],
+        "unknown_accounts": [
+          "c051b75b-a5b7-4612-b2d0-f33553cc774f/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d"
+        ]
+      }
+    }
+  ]
+}
+```
+
+`claude plugins todo --account Work`:
+
+```json
+{
+  "ok": true,
+  "command": "claude plugins todo",
+  "dry_run": false,
+  "results": [
+    {
+      "tool": "claude",
+      "data": {
+        "accounts": [
+          {
+            "account": "310c27f1-df40-42ae-b1c7-e12574811802",
+            "organization": "d68212da-94ca-4311-9743-1c72b0f9362b",
+            "member": "310c27f1-df40-42ae-b1c7-e12574811802/d68212da-94ca-4311-9743-1c72b0f9362b",
+            "label": "Work",
+            "signed_in": true,
+            "items": [
+              {
+                "action": "add",
+                "kind": "plugin",
+                "name": "Engineering",
+                "url": "https://github.com/anthropics/knowledge-work-plugins",
+                "url_masked": false,
+                "reason": "Local on this machine as engineering@knowledge-work-plugins, so Claude Code has it already. Add it here only to use it in Chat and Cowork too.",
+                "steps": "Customize, Plugins, Browse plugins. Look for Engineering and install it.",
+                "web_url": "https://claude.ai/customize/plugins",
+                "app_url": "claude://claude.ai/customize/plugins"
+              },
+              {
+                "action": "add",
+                "kind": "plugin",
+                "name": "Spark",
+                "url": null,
+                "url_masked": false,
+                "reason": "These accounts have it: Home.",
+                "steps": "Customize, Plugins, Add plugin, Upload plugin. Upload the same file of Spark the other account got.",
+                "web_url": "https://claude.ai/customize/plugins",
+                "app_url": "claude://claude.ai/customize/plugins"
+              }
+            ]
+          }
+        ],
+        "unknown_accounts": [
+          "c051b75b-a5b7-4612-b2d0-f33553cc774f/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d"
+        ]
+      }
+    }
+  ]
+}
+```
+
 ### `--version`
 
 `chatkeep --json --version`
@@ -1282,7 +1892,8 @@ nothing) or `-y` (run), or fails with `needs_confirmation`:
 `cursor cache clear`, `queue rm`, `queue clear`, `queue retry`, `queue execute`,
 `claude accounts cp`, `claude accounts prune`, `claude cache clear`, `claude sync` (running a
 sync), `claude sync set`, `claude sync add`, `claude sync rm`, `claude sync decide`,
-`claude sync restore-environments`.
+`claude sync restore-environments`, `claude connectors make-local`,
+`claude connectors remove-local`, `claude plugins make-local`, `claude plugins remove-local`.
 
 These write without asking and take neither flag, as without `--json`: `claude accounts name`,
 `claude sync auto on`, `claude sync auto off`, `queue add`.
@@ -1357,6 +1968,8 @@ Example (`chatkeep mv -n --json --profile default ~/projects/auth /tmp/new`):
 | `claude sync decide`                                                                                                                                               | `claude`             | Report                                                               |
 | `claude sync restore-environments`                                                                                                                                 | `claude`             | Report plus `backup`, see [there](#claude-sync-restore-environments) |
 | `claude sync auto on`, `claude sync auto off`                                                                                                                      | `claude`             | Report plus `auto` (the status afterwards)                           |
+| `claude connectors make-local`, `claude connectors remove-local`                                                                                                   | `claude`             | Report plus fields, see [there](#claude-connectors-make-local)       |
+| `claude plugins make-local`, `claude plugins remove-local`                                                                                                         | `claude`             | Report plus fields, see [there](#claude-plugins-make-local)          |
 | `queue rm`, `queue clear`, `queue retry`                                                                                                                           | `null`               | Report: one `applied` line per entry, `"<verb> <id> <command>"`      |
 | `queue execute`                                                                                                                                                    | `null`               | Report plus `entries`, see [queue execute](#queue-execute)           |
 
@@ -1376,6 +1989,121 @@ Notes:
   caught half written. The chats and scheduled tasks of that run are written all the same.
 - `queue rm` and `queue retry` fail with `failed` for an unknown id, also in a dry run, as the
   real run would.
+
+### `claude connectors make-local`
+
+`chatkeep claude connectors make-local --json (-n | -y) CONNECTOR [--name NAME] [--url URL] [--transport http|sse]`
+`chatkeep claude connectors remove-local --json (-n | -y) NAME`
+
+`make-local` adds a connector of an account to Claude Code at user scope, so it is there under
+every account on this machine; `remove-local` takes such a server out again. `CONNECTOR` and
+`NAME` are a row's `key`, its name, or its address.
+
+Both change Claude Code's settings only through Claude Code's own command
+(`claude mcp add --transport ... --scope user NAME URL`, `claude mcp remove --scope user NAME`),
+because Claude Code rewrites `.claude.json` while it runs. chatkeep then reads the settings back:
+the run fails when the server is not there (or still there). It copies no sign-in: the user
+connects once in Claude Code afterwards. They never wait for Claude Code to be closed, so they
+give no `tool_running`. `-n` runs nothing.
+
+A connector whose `needs_url` is `true` fails with `missing_argument` without `--url`: the address
+chatkeep knows is masked, so the user types it. A typed address is never echoed whole: not in
+`command`, not in the report, not in an error, and not in the history.
+
+`data` is the [Report](#report) plus:
+
+| Field               | Type           | Meaning                                                                            |
+| ------------------- | -------------- | ---------------------------------------------------------------------------------- |
+| `local_name`        | string         | The name of the server in Claude Code.                                             |
+| `command`           | string or null | What Claude Code is asked to run, for display. `null` when there is nothing to do. |
+| `affected_accounts` | array          | The label of every account on this machine: the change reaches all of them.        |
+| `next_step`         | string or null | What the user does after `make-local`: connect once.                               |
+
+`warnings` always says under which accounts it will be used, and that the rules of one of their
+organizations may not allow it; show it before the user confirms. It also names the accounts that
+keep their own connector for the same server.
+
+```json
+{
+  "ok": true,
+  "command": "claude connectors make-local",
+  "dry_run": true,
+  "results": [
+    {
+      "tool": "claude",
+      "data": {
+        "title": "Make connector local",
+        "warnings": [
+          "It will be used under every account on this machine: Home, Work, c051b75b. They belong to 2 organizations, and the rules of one of them may not allow it.",
+          "These accounts keep their own connector for it: Work, Home. Claude Code in a terminal then shows the local one only; the Code tab of the desktop app may list its tools twice."
+        ],
+        "skipped": [],
+        "applied": [
+          "add Plane as local server plane (http, https://mcp.plane.so/http/mcp)"
+        ],
+        "rewritten_keys": [],
+        "local_name": "plane",
+        "command": "claude mcp add --transport http --scope user plane https://mcp.plane.so/http/mcp",
+        "affected_accounts": ["Work", "Home", "c051b75b"],
+        "next_step": "Sign in once: type /mcp in Claude Code, pick plane and connect. That sign-in is kept for every account."
+      }
+    }
+  ]
+}
+```
+
+### `claude plugins make-local`
+
+`chatkeep claude plugins make-local --json (-n | -y) PLUGIN [--from upstream|cached]`
+`chatkeep claude plugins remove-local --json (-n | -y) PLUGIN`
+
+`make-local` installs a plugin of an account in Claude Code at user scope; `remove-local`
+uninstalls one. `PLUGIN` is a row's `key`, its name or title, or the local `id`.
+
+From `upstream` it runs `claude plugin install NAME --marketplace URL --scope user`. From `cached`
+(the only way for an uploaded plugin) it first copies the folder the app cached into chatkeep's
+own marketplace, `claude-plugins` in chatkeep's home, named `chatkeep-local`, and installs from
+there; Claude Code reads that folder in place. `remove-local` runs
+`claude plugin uninstall ID --scope user`, deletes such a copy, and lets Claude Code forget the
+marketplace when the last copy goes. A failed install leaves no copy behind. `-n` copies and runs
+nothing.
+
+`data` is the [Report](#report) plus `plugin` (the name in Claude Code), `commands` (what Claude
+Code is asked to run, for display), `source` (`upstream`, `cached`, or `null` for a removal or when
+there is nothing to do) and `affected_accounts`.
+
+```json
+{
+  "ok": true,
+  "command": "claude plugins make-local",
+  "dry_run": true,
+  "results": [
+    {
+      "tool": "claude",
+      "data": {
+        "title": "Make plugin local",
+        "warnings": [
+          "The copy is the version the app cached. It does not follow later uploads: remove it and make it local again to update it.",
+          "It will be used under every account on this machine: Home, Work, c051b75b. They belong to 2 organizations, and the rules of one of them may not allow it.",
+          "These accounts keep their own copy: Home. Under them its skills and tools may show twice."
+        ],
+        "skipped": [],
+        "applied": [
+          "copy Spark from the app's cache to ~/.chatkeep/claude-plugins/plugins/spark",
+          "install Spark for every account, from that copy"
+        ],
+        "rewritten_keys": [],
+        "plugin": "spark",
+        "commands": [
+          "claude plugin install spark --marketplace /Users/me/.chatkeep/claude-plugins --scope user"
+        ],
+        "source": "cached",
+        "affected_accounts": ["Work", "Home", "c051b75b"]
+      }
+    }
+  ]
+}
+```
 
 ### `split`
 

@@ -2,6 +2,7 @@
 //! chatkeep as a subprocess. docs/json.md is the contract; keep it in step with this module.
 
 mod claude;
+mod connectors;
 mod cursor;
 mod local;
 mod shape;
@@ -365,6 +366,12 @@ pub fn label(command: &Command) -> String {
                 ClaudeCacheAction::Clear(_) => &["claude", "cache", "clear"],
                 ClaudeCacheAction::Stats => &["claude", "cache", "stats"],
             },
+            ClaudeCommand::Connectors(args) => {
+                return format!("claude connectors {}", args.action().word());
+            }
+            ClaudeCommand::Plugins(args) => {
+                return format!("claude plugins {}", args.action().word());
+            }
             ClaudeCommand::Sync(args) => match &args.action {
                 None => &["claude", "sync"],
                 Some(SyncAction::Profiles) => &["claude", "sync", "profiles"],
@@ -428,6 +435,8 @@ fn confirmed_write(command: &Command) -> bool {
                 )
             }
             ClaudeCommand::Cache(args) => matches!(args.action, ClaudeCacheAction::Clear(_)),
+            ClaudeCommand::Connectors(args) => args.action().is_write(),
+            ClaudeCommand::Plugins(args) => args.action().is_write(),
             ClaudeCommand::Sync(args) => matches!(
                 args.action,
                 None | Some(
@@ -544,6 +553,8 @@ fn missing(command: &Command) -> Option<&'static str> {
             ClaudeCommand::Accounts(cli::AccountsArgs {
                 action: AccountsAction::Name(args),
             }) if args.name.is_none() && !args.clear => Some("the name, or --clear"),
+            ClaudeCommand::Connectors(args) => args.action().missing(),
+            ClaudeCommand::Plugins(args) => args.action().missing(),
             ClaudeCommand::Sync(cli::SyncArgs {
                 action: Some(SyncAction::Set(args) | SyncAction::Add(args)),
                 ..

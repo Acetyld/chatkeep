@@ -205,6 +205,20 @@ pub const GROUPS: &[Group] = &[
                 "Desktop app accounts; also doctor and prune",
             ),
             entry(
+                ("◎", "@"),
+                "claude",
+                &[],
+                "connectors ls|todo",
+                "Connectors per account; also make-local and remove-local",
+            ),
+            entry(
+                ("◰", "+"),
+                "claude",
+                &[],
+                "plugins ls|todo",
+                "Plugins per account; also make-local and remove-local",
+            ),
+            entry(
                 ("⇄", "="),
                 "claude",
                 &[],

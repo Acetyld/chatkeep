@@ -42,6 +42,8 @@ pub fn perform(rt: &claude::Runtime, command: Command) -> Result<Value> {
             ClaudeCommand::Cache(cli::ClaudeCacheArgs {
                 action: ClaudeCacheAction::Stats,
             }) => cache_stats(rt),
+            ClaudeCommand::Connectors(args) => super::connectors::connectors(rt, args),
+            ClaudeCommand::Plugins(args) => super::connectors::plugins(rt, args),
             ClaudeCommand::Sync(cli::SyncArgs {
                 action: Some(SyncAction::Profiles),
                 ..
