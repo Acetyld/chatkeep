@@ -254,7 +254,8 @@ pub struct SyncWatchArgs {
     #[arg(value_hint = ValueHint::Other)]
     pub profile: Option<String>,
     /// Seconds between two looks at the chat and task lists and the environments. While
-    /// changes wait for the desktop app, it looks at least once a second.
+    /// changes wait for the desktop app, it also checks every second whether the app quit or
+    /// switched, and syncs right then.
     #[arg(long, default_value_t = 5, value_name = "SECONDS", value_hint = ValueHint::Other)]
     pub interval: u64,
 }

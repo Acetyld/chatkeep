@@ -278,19 +278,20 @@ public struct SyncPending: Codable, Sendable, Hashable, ResultPayload {
             /// The desktop app has that account or organization open and would write its own
             /// copy back.
             case appOpen
-            /// The chat still runs in the desktop app, in an organization the app has left.
-            case chatRunning
+            /// The desktop app may still hold the chat from an organization it has left, and
+            /// would write its own copy back.
+            case chatHeld
             /// Environments are only written while the desktop app is quit.
             case environments
             /// A word this app does not know yet, as the tool wrote it.
             case unknown(String)
 
-            public static let known: [Self] = [.appOpen, .chatRunning, .environments]
+            public static let known: [Self] = [.appOpen, .chatHeld, .environments]
 
             public var rawValue: String {
                 switch self {
                 case .appOpen: "app_open"
-                case .chatRunning: "chat_running"
+                case .chatHeld: "chat_held"
                 case .environments: "environments"
                 case .unknown(let raw): raw
                 }
@@ -302,8 +303,9 @@ public struct SyncPending: Codable, Sendable, Hashable, ResultPayload {
                 switch self {
                 case .appOpen:
                     return "\(changes) until the Claude app is quit or switched to another organization"
-                case .chatRunning:
-                    return "\(changes) until the chat has stopped running in the Claude app"
+                case .chatHeld:
+                    let chats = count == 1 ? "that chat" : "those chats"
+                    return "\(changes) until the Claude app is quit: it still holds \(chats) from an organization it left"
                 case .environments:
                     let changes = count == 1 ? "1 environment change waits" : "\(count) environment changes wait"
                     return "\(changes) until the Claude app is quit"

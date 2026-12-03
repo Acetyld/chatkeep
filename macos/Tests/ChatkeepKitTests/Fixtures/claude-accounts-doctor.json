@@ -8,24 +8,24 @@
       "data": {
         "desktop_app": true,
         "desktop": {
-          "account": "447c80ba-de69-436c-8bb8-3d2ecdaa12e4",
+          "account": "44cc44dd-0000-4000-8000-000000000044",
           "label": "me@example.com",
           "name": null,
           "email": "me@example.com",
-          "organizations": ["3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d"]
+          "organizations": ["3a0a0a0a-0000-4000-8000-00000000003a"]
         },
         "session": {
-          "account": "447c80ba-de69-436c-8bb8-3d2ecdaa12e4",
+          "account": "44cc44dd-0000-4000-8000-000000000044",
           "label": "me@example.com",
           "email": "me@example.com",
-          "organization": "c4c4271d-9b29-47cf-9f31-06e3ae5600b2",
+          "organization": "c40b0b0b-0000-4000-8000-0000000000c4",
           "organization_name": null
         },
         "login": {
-          "account": "447c80ba-de69-436c-8bb8-3d2ecdaa12e4",
+          "account": "44cc44dd-0000-4000-8000-000000000044",
           "label": "me@example.com",
           "email": "me@example.com",
-          "organization": "c4c4271d-9b29-47cf-9f31-06e3ae5600b2",
+          "organization": "c40b0b0b-0000-4000-8000-0000000000c4",
           "organization_name": "Example Organization"
         },
         "claude_command": "/Users/me/.local/bin/claude",

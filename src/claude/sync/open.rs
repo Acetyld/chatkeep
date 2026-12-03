@@ -14,14 +14,21 @@
 //! and `[CCDScheduledTasks] Reset`. A log is only a trace, so it is believed only when all of
 //! it fits; on any doubt the answer is "not known", and every list of the account waits as it
 //! did before chatkeep read the log.
+//!
+//! The same lines say which lists the app opened earlier and has left since. With several
+//! accounts signed in, the app keeps a chat that was at work at a switch in memory, and goes
+//! on saving its entry in the list it left, until it opens that list again or quits. So a
+//! list that was left is not simply free: see `AppState` in the sync.
 
+use chrono::offset::LocalResult;
 use regex::bytes::Regex;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
+use std::time::SystemTime;
 
 use super::super::Layout;
 
@@ -34,8 +41,53 @@ pub(super) struct Organization {
     pub tasks: bool,
 }
 
+/// What the app's log says since the app started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Look {
+    /// When the app started, in seconds since 1970.
+    pub started: i64,
+    /// The organization it has open, when that is beyond doubt.
+    pub organization: Option<Organization>,
+    /// Every list (`account/organization`) the app opened since it started and has left, with
+    /// the second it left it last. The app may still hold chats of such a list.
+    pub left: BTreeMap<String, i64>,
+    /// The log shows everything the app did since it started. When it does not (its start has
+    /// been set aside and removed, or a line cannot be placed in time), any list may have been
+    /// opened and left.
+    pub complete: bool,
+}
+
+impl Look {
+    /// Nothing is sure: no organization is known to be open, and any list may have been left.
+    fn doubt(started: i64) -> Self {
+        Self {
+            started,
+            organization: None,
+            left: BTreeMap::new(),
+            complete: false,
+        }
+    }
+}
+
 /// An account and one of its organizations, by their ids.
 type Pair = (String, String);
+
+/// When a line was written, in seconds since 1970. The log writes the time of the clock on the
+/// wall without a zone, and in the hour a clock is set back that time occurs twice: then the
+/// line was written at one of two moments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct At {
+    early: i64,
+    late: i64,
+}
+
+impl At {
+    /// A time that cannot be placed at all.
+    const UNKNOWN: Self = Self {
+        early: i64::MIN,
+        late: i64::MAX,
+    };
+}
 
 /// One line of the log that says what the app holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,8 +104,7 @@ enum What {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Event {
-    /// Seconds since 1970.
-    at: i64,
+    at: At,
     what: What,
 }
 
@@ -65,8 +116,11 @@ struct Scan {
     read: u64,
     /// The start of the file, to notice that another file took its name.
     head: Vec<u8>,
+    /// The last bytes that were read, to notice that the file was written anew rather than
+    /// added to.
+    tail: Vec<u8>,
     /// The time of the first line.
-    first: Option<i64>,
+    first: Option<At>,
     events: Vec<Event>,
 }
 
@@ -97,15 +151,31 @@ static TASKS_OF: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"accountId: '([^']+)', orgId: '([^']+)'").expect("the pattern is valid")
 });
 
+/// The moments a clock time stands for. One that occurs twice keeps both; one the clock
+/// skipped cannot be placed.
+fn moment<Zone: chrono::TimeZone>(found: LocalResult<chrono::DateTime<Zone>>) -> At {
+    match found {
+        LocalResult::Single(at) => At {
+            early: at.timestamp(),
+            late: at.timestamp(),
+        },
+        LocalResult::Ambiguous(first, second) => At {
+            early: first.timestamp().min(second.timestamp()),
+            late: first.timestamp().max(second.timestamp()),
+        },
+        LocalResult::None => At::UNKNOWN,
+    }
+}
+
 /// The log writes local time without a zone.
-fn seconds(stamp: &[u8]) -> Option<i64> {
+fn seconds(stamp: &[u8]) -> At {
     use chrono::TimeZone;
-    let text = std::str::from_utf8(stamp).ok()?;
-    let naive = chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S").ok()?;
-    chrono::Local
-        .from_local_datetime(&naive)
-        .earliest()
-        .map(|at| at.timestamp())
+    std::str::from_utf8(stamp)
+        .ok()
+        .and_then(|text| chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S").ok())
+        .map_or(At::UNKNOWN, |naive| {
+            moment(chrono::Local.from_local_datetime(&naive))
+        })
 }
 
 fn pair(pattern: &regex::Regex, text: &str) -> Option<Pair> {
@@ -117,9 +187,7 @@ fn pair(pattern: &regex::Regex, text: &str) -> Option<Pair> {
 fn events(text: &[u8]) -> Vec<Event> {
     let mut found = Vec::new();
     for line in LINE.captures_iter(text) {
-        let Some(at) = seconds(&line[1]) else {
-            continue;
-        };
+        let at = seconds(&line[1]);
         let kind = String::from_utf8_lossy(&line[2]);
         let rest = String::from_utf8_lossy(&line[3]);
         let what = if kind.ends_with("Initialization succeeded") {
@@ -160,10 +228,18 @@ fn scan(path: &Path) -> Option<Scan> {
         .filter(|known| known.read <= len && head.starts_with(&known.head))
         .cloned();
     let mut scan = known.unwrap_or_default();
+    // Where the last look ended, the file must still hold what it held then.
+    file.seek(SeekFrom::Start(scan.read - scan.tail.len() as u64))
+        .ok()?;
+    let mut tail = vec![0u8; scan.tail.len()];
+    file.read_exact(&mut tail).ok()?;
+    if tail != scan.tail {
+        scan = Scan::default();
+        file.seek(SeekFrom::Start(0)).ok()?;
+    }
     if scan.head.len() < head.len() {
         scan.head = head;
     }
-    file.seek(SeekFrom::Start(scan.read)).ok()?;
     let mut added = Vec::new();
     file.read_to_end(&mut added).ok()?;
     // A line the app is still writing is read at the next look.
@@ -173,10 +249,13 @@ fn scan(path: &Path) -> Option<Scan> {
         .map_or(0, |at| at + 1);
     let added = &added[..whole];
     if scan.first.is_none() {
-        scan.first = STAMP.captures(added).and_then(|found| seconds(&found[1]));
+        scan.first = STAMP.captures(added).map(|found| seconds(&found[1]));
     }
     scan.events.extend(events(added));
     scan.read += whole as u64;
+    scan.tail.extend_from_slice(added);
+    let keep = scan.tail.len().min(HEAD);
+    scan.tail.drain(..scan.tail.len() - keep);
     scans.insert(path.to_path_buf(), scan.clone());
     Some(scan)
 }
@@ -198,103 +277,224 @@ fn files(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// Whether `events`, the newest part of the log, already settle both answers: what came
-/// before the last time the app started to load, or let go of, its lists changes nothing.
-fn settled(events: &[Event]) -> bool {
-    let chats = events
-        .iter()
-        .any(|event| matches!(event.what, What::Loading(..) | What::Unsettled));
-    let tasks = events
-        .iter()
-        .any(|event| matches!(event.what, What::TasksReset | What::TasksLoaded(..)));
-    chats && tasks
+/// What the app holds after a run of log lines.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Held {
+    /// The account and organization whose chat list it has loaded.
+    chats: Option<Pair>,
+    /// The same for its task list.
+    tasks: Option<Pair>,
+    /// The lists it opened and left, with the second it left each of them last.
+    left: BTreeMap<Pair, i64>,
 }
 
-/// What the app holds after `events`, oldest first: the account and organization of its chat
-/// list, and of its task list.
-fn held(events: &[Event]) -> (Option<Pair>, Option<Pair>) {
+/// What the app holds after `events`, oldest first.
+fn held(events: &[Event]) -> Held {
+    let mut found = Held::default();
+    // The list the app is in: loaded, or being loaded.
+    let mut current: Option<(Pair, i64)> = None;
     let mut loading: Option<Pair> = None;
-    let mut chats = None;
-    let mut tasks = None;
+    // The earlier of two possible moments: what was written after it may be the app's.
+    let leave = |current: &mut Option<(Pair, i64)>, left: &mut BTreeMap<Pair, i64>, at: At| {
+        if let Some((list, _)) = current.take() {
+            left.insert(list, at.early);
+        }
+    };
     for event in events {
         match &event.what {
             What::Loading(account, organization) => {
-                loading = Some((account.clone(), organization.clone()));
-                chats = None;
+                let list = (account.clone(), organization.clone());
+                if current.as_ref().is_none_or(|(now, _)| *now != list) {
+                    leave(&mut current, &mut found.left, event.at);
+                    current = Some((list.clone(), event.at.early));
+                }
+                // Back in a list it left: the chats it kept from it are ordinary chats again.
+                found.left.remove(&list);
+                loading = Some(list);
+                found.chats = None;
             }
             What::Loaded(account, organization) => {
                 let same = loading
                     .as_ref()
                     .is_some_and(|(a, o)| a == account && o == organization);
                 if same {
-                    chats = loading.clone();
+                    found.chats = loading.clone();
                 } else {
+                    leave(&mut current, &mut found.left, event.at);
                     loading = None;
-                    chats = None;
+                    found.chats = None;
                 }
             }
             What::Unsettled => {
+                leave(&mut current, &mut found.left, event.at);
                 loading = None;
-                chats = None;
+                found.chats = None;
             }
-            What::TasksReset => tasks = None,
+            What::TasksReset => found.tasks = None,
             What::TasksLoaded(account, organization) => {
-                tasks = Some((account.clone(), organization.clone()));
+                found.tasks = Some((account.clone(), organization.clone()));
             }
         }
     }
-    (chats, tasks)
+    // A list whose load has not finished is not known to be open, so it counts as left.
+    if found.chats.is_none()
+        && let Some((list, at)) = current
+    {
+        found.left.insert(list, at);
+    }
+    found
 }
 
-/// When the running app started, in seconds since 1970, from the note it keeps in its
-/// settings while it runs. None when that note is not of a process in `app_pids`: then the
-/// app that runs is not the one the note is about, and nothing is known.
-fn started(layout: &Layout, app_pids: &[u32]) -> Option<i64> {
-    let file = layout.desktop_dir.as_ref()?.join("config.json");
-    let json: Value = serde_json::from_str(&fs::read_to_string(file).ok()?).ok()?;
-    let instance = json.get("updaterRunningInstance")?;
-    let pid = u32::try_from(instance.get("pid")?.as_u64()?).ok()?;
-    if !app_pids.contains(&pid) {
+/// What the app's settings say about the app that runs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Settings {
+    /// The account the app was last signed in with.
+    pub signed_in: Option<String>,
+    /// The process that noted its start, and when it started, in seconds since 1970.
+    instance: Option<(u32, i64)>,
+}
+
+impl Settings {
+    /// The process the settings name as the running app.
+    pub fn pid(&self) -> Option<u32> {
+        self.instance.map(|(pid, _)| pid)
+    }
+
+    /// When the running app started. None when the note about the start is not of a process
+    /// in `app_pids`: then the app that runs is not the one the note is about, and the lines
+    /// after it may be of an earlier run.
+    fn started(&self, app_pids: &[u32]) -> Option<i64> {
+        self.instance
+            .filter(|(pid, _)| app_pids.contains(pid))
+            .map(|(_, started)| started)
+    }
+}
+
+/// The settings file as it was read last, with its size and time: the app saves it for many
+/// reasons, and a file that did not change says the same.
+type ReadSettings = (PathBuf, u64, Option<SystemTime>, Settings);
+static SETTINGS: LazyLock<Mutex<Option<ReadSettings>>> = LazyLock::new(|| Mutex::new(None));
+
+/// What the app's `config.json` says. Nothing when it cannot be read: the app may be writing
+/// it.
+pub(super) fn settings(layout: &Layout) -> Settings {
+    let Some(file) = layout
+        .desktop_dir
+        .as_ref()
+        .map(|dir| dir.join("config.json"))
+    else {
+        return Settings::default();
+    };
+    let Ok(meta) = fs::metadata(&file) else {
+        return Settings::default();
+    };
+    let stamp = (meta.len(), meta.modified().ok());
+    if let Ok(known) = SETTINGS.lock()
+        && let Some((path, len, modified, settings)) = known.as_ref()
+        && *path == file
+        && (*len, *modified) == stamp
+    {
+        return settings.clone();
+    }
+    let Some(json) = fs::read_to_string(&file)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+    else {
+        return Settings::default();
+    };
+    let instance = json.get("updaterRunningInstance").and_then(|instance| {
+        let pid = u32::try_from(instance.get("pid")?.as_u64()?).ok()?;
+        Some((pid, instance.get("launchedEpochMs")?.as_i64()? / 1000))
+    });
+    let settings = Settings {
+        signed_in: json
+            .get("lastKnownAccountUuid")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        instance,
+    };
+    if let Ok(mut known) = SETTINGS.lock() {
+        *known = Some((file, stamp.0, stamp.1, settings.clone()));
+    }
+    settings
+}
+
+/// The lines of `events` written since the app started at `since`. None when one of them was
+/// written either before or after the start and there is no telling which: leaving it out
+/// could hide a switch, and keeping it could bring back a line of an earlier run.
+fn written_since(events: Vec<Event>, since: i64) -> Option<Vec<Event>> {
+    let mut fresh = Vec::new();
+    for event in events {
+        if event.at.late < since {
+            continue;
+        }
+        if event.at.early < since {
+            return None;
+        }
+        fresh.push(event);
+    }
+    Some(fresh)
+}
+
+/// What the log says since the app started, of the app that runs as one of `app_pids`. None
+/// when there is nothing to go by: no note of the start of that app, or no log. Where the log
+/// leaves a doubt (a file that cannot be read, a line that cannot be placed in time, a load
+/// that has not finished, a switch that is under way, another account than the settings
+/// name), no organization counts as open.
+pub(super) fn look(layout: &Layout, settings: &Settings, app_pids: &[u32]) -> Option<Look> {
+    let since = settings.started(app_pids)?;
+    let files = files(layout.desktop_logs_dir.as_ref()?);
+    if files.is_empty() {
         return None;
     }
-    Some(instance.get("launchedEpochMs")?.as_i64()? / 1000)
-}
-
-/// The organization of `signed_in` the app has open, or None when its log does not say so
-/// beyond doubt: no log, no line since the app started, a load that has not finished, a
-/// switch that is under way, or another account than the one its settings name.
-pub(super) fn organization(
-    layout: &Layout,
-    signed_in: &str,
-    app_pids: &[u32],
-) -> Option<Organization> {
-    let since = started(layout, app_pids)?;
-    let dir = layout.desktop_logs_dir.as_ref()?;
-    // Newest file first, and only as far back as needed: the answer is in the last lines.
+    // Newest file first, back to the one that begins before the app started.
     let mut parts: Vec<Vec<Event>> = Vec::new();
-    for file in files(dir) {
+    let mut complete = false;
+    for file in files {
         // A log that is there and cannot be read may hold the line that matters.
-        let scan = scan(&file)?;
-        let fresh: Vec<Event> = scan
-            .events
-            .into_iter()
-            .filter(|event| event.at >= since)
-            .collect();
-        let found = settled(&fresh);
+        let Some(scan) = scan(&file) else {
+            return Some(Look::doubt(since));
+        };
+        let Some(fresh) = written_since(scan.events, since) else {
+            return Some(Look::doubt(since));
+        };
         parts.push(fresh);
-        // A file that begins before the app started ends the search: older files are older.
-        if found || scan.first.is_some_and(|first| first < since) {
+        // Older files are older still.
+        if scan.first.is_some_and(|first| first.late < since) {
+            complete = true;
             break;
         }
     }
     let events: Vec<Event> = parts.into_iter().rev().flatten().collect();
-    let (chats, tasks) = held(&events);
-    let (account, id) = chats?;
-    if account != signed_in {
-        return None;
-    }
-    let tasks = tasks.is_some_and(|(a, o)| a == account && o == id);
-    Some(Organization { id, tasks })
+    let mut held = held(&events);
+    let organization = match held.chats.take() {
+        Some((account, id)) if settings.signed_in.as_deref() == Some(account.as_str()) => {
+            Some(Organization {
+                tasks: held
+                    .tasks
+                    .as_ref()
+                    .is_some_and(|(a, o)| *a == account && *o == id),
+                id,
+            })
+        }
+        // The log has the app in a list of another account than its settings name. Which of
+        // the two is behind is not known, so that list is not open and not free either.
+        Some(list) => {
+            held.left.insert(list, since);
+            None
+        }
+        None => None,
+    };
+    Some(Look {
+        started: since,
+        organization,
+        left: held
+            .left
+            .into_iter()
+            .map(|((account, organization), at)| (format!("{account}/{organization}"), at))
+            .collect(),
+        complete,
+    })
 }
 
 #[cfg(test)]
@@ -313,6 +513,109 @@ mod tests {
         Some((account.to_string(), organization.to_string()))
     }
 
+    /// The lists the app holds now: its chat list and its task list.
+    fn now(events: &[Event]) -> (Option<Pair>, Option<Pair>) {
+        let held = held(events);
+        (held.chats, held.tasks)
+    }
+
+    fn at(seconds: i64) -> At {
+        At {
+            early: seconds,
+            late: seconds,
+        }
+    }
+
+    fn loading(organization: &str, seconds: i64) -> Event {
+        Event {
+            at: at(seconds),
+            what: What::Loading("acct".to_string(), organization.to_string()),
+        }
+    }
+
+    fn loaded(organization: &str, seconds: i64) -> Event {
+        Event {
+            at: at(seconds),
+            what: What::Loaded("acct".to_string(), organization.to_string()),
+        }
+    }
+
+    #[test]
+    fn a_clock_time_that_occurs_twice_keeps_both_moments() {
+        use chrono::TimeZone;
+        // 02:20 on the night the clock goes back from 03:00 to 02:00: once in summer time
+        // (two hours ahead), once in winter time (one hour ahead), an hour apart.
+        let wall = chrono::NaiveDate::from_ymd_opt(2026, 10, 25)
+            .unwrap()
+            .and_hms_opt(2, 20, 0)
+            .unwrap();
+        let summer = chrono::FixedOffset::east_opt(2 * 3600).unwrap();
+        let winter = chrono::FixedOffset::east_opt(3600).unwrap();
+        let first = summer.from_local_datetime(&wall).unwrap().fixed_offset();
+        let second = winter.from_local_datetime(&wall).unwrap().fixed_offset();
+        let twice = moment(LocalResult::Ambiguous(first, second));
+        assert_eq!(twice.late - twice.early, 3600);
+        assert_eq!(twice.early, first.timestamp());
+        // Whatever order the two come in.
+        assert_eq!(moment(LocalResult::Ambiguous(second, first)), twice);
+        assert_eq!(moment(LocalResult::Single(first)), at(first.timestamp()));
+        // A time the clock skipped cannot be placed.
+        assert_eq!(
+            moment(LocalResult::<chrono::DateTime<chrono::FixedOffset>>::None),
+            At::UNKNOWN
+        );
+
+        // The app started at 02:50 summer time and switched at 02:20 winter time, half an hour
+        // later. That line may as well be from 02:20 summer time, before the start. Dropping
+        // it would leave the organization of before the switch as the open one, so nothing
+        // is believed.
+        let started = twice.early + 30 * 60;
+        let switch = Event {
+            at: twice,
+            what: What::Unsettled,
+        };
+        assert_eq!(
+            written_since(vec![loading("org-a", started + 1), switch.clone()], started),
+            None
+        );
+        // Once both moments are on one side of the start, the line is kept or dropped.
+        assert_eq!(
+            written_since(vec![switch.clone()], twice.early - 10),
+            Some(vec![switch.clone()])
+        );
+        assert_eq!(written_since(vec![switch], twice.late + 10), Some(vec![]));
+    }
+
+    #[test]
+    fn a_list_the_app_left_is_known_with_the_moment_it_left() {
+        let list = |organization: &str| ("acct".to_string(), organization.to_string());
+        let mut events = vec![loading("org-a", 10), loaded("org-a", 11)];
+        assert!(held(&events).left.is_empty());
+        // A reload of the same list leaves nothing.
+        events.extend([loading("org-a", 20), loaded("org-a", 21)]);
+        assert!(held(&events).left.is_empty());
+
+        events.extend([
+            Event {
+                at: at(30),
+                what: What::Unsettled,
+            },
+            loading("org-b", 31),
+        ]);
+        // Left when it said it would switch; the list it loads is not open yet either.
+        assert_eq!(
+            held(&events).left,
+            BTreeMap::from([(list("org-a"), 30), (list("org-b"), 31)])
+        );
+        events.push(loaded("org-b", 32));
+        assert_eq!(held(&events).left, BTreeMap::from([(list("org-a"), 30)]));
+
+        // Back in the first list: that one is open again, the other is left.
+        events.extend([loading("org-a", 40), loaded("org-a", 41)]);
+        assert_eq!(held(&events).left, BTreeMap::from([(list("org-b"), 40)]));
+        assert_eq!(held(&events).chats, Some(list("org-a")));
+    }
+
     #[test]
     fn a_finished_load_names_the_organization() {
         // The lines as the app writes them, dash and all.
@@ -324,7 +627,7 @@ mod tests {
             "Loaded 94 persisted sessions from /Users/x/Library/Application Support/Claude/claude-code-sessions/acct/org-a (91 archived deferred, 91 of them unopened; hint used)",
         ]);
         assert_eq!(
-            held(&events(&text)),
+            now(&events(&text)),
             (pair("acct", "org-a"), pair("acct", "org-a"))
         );
     }
@@ -335,7 +638,7 @@ mod tests {
             "[LocalSessionManager] Initialization succeeded \u{2014} accountId=acct, orgId=org-a, existingSessions=0",
             r"Loaded 3 persisted sessions from C:\Users\x\AppData\Roaming\Claude\claude-code-sessions\acct\org-a",
         ]);
-        assert_eq!(held(&events(&text)).0, pair("acct", "org-a"));
+        assert_eq!(now(&events(&text)).0, pair("acct", "org-a"));
     }
 
     #[test]
@@ -343,9 +646,9 @@ mod tests {
         let loading = "[LocalSessionManager] Initialization succeeded \u{2014} accountId=acct, orgId=org-b, existingSessions=4";
         let loaded = "Loaded 4 persisted sessions from /x/claude-code-sessions/acct/org-a";
         // The app said it loads org-b; the list of org-a it read before that says nothing now.
-        assert_eq!(held(&events(&log(&[loaded, loading]))).0, None);
+        assert_eq!(now(&events(&log(&[loaded, loading]))).0, None);
         // A list of another organization than the one it said it loads fits nothing.
-        assert_eq!(held(&events(&log(&[loading, loaded]))).0, None);
+        assert_eq!(now(&events(&log(&[loading, loaded]))).0, None);
     }
 
     #[test]
@@ -357,14 +660,14 @@ mod tests {
             "[LocalSessionManager] Org changed from org-a to org-b, reinitializing sessions",
             "[CCDScheduledTasks] Reset",
         ];
-        assert_eq!(held(&events(&log(&lines))), (None, None));
+        assert_eq!(now(&events(&log(&lines))), (None, None));
         lines.extend([
             "[LocalSessionManager] Initialization succeeded \u{2014} accountId=acct, orgId=org-b, existingSessions=4",
             "[CCDScheduledTasks] Initialized { accountId: 'acct', orgId: 'org-b' }",
             "Loaded 2 persisted sessions from /x/claude-code-sessions/acct/org-b",
         ]);
         assert_eq!(
-            held(&events(&log(&lines))),
+            now(&events(&log(&lines))),
             (pair("acct", "org-b"), pair("acct", "org-b"))
         );
     }
@@ -380,7 +683,7 @@ mod tests {
             "[LocalSessionManager] loadSessions failed during session reload",
         ] {
             let text = log(&[loaded[0], loaded[1], line]);
-            assert_eq!(held(&events(&text)).0, None, "{line}");
+            assert_eq!(now(&events(&text)).0, None, "{line}");
         }
     }
 
@@ -402,7 +705,19 @@ mod tests {
         grown.extend(b"sessions/acct/org-a\n");
         fs::write(&path, &grown).unwrap();
         let whole = scan(&path).unwrap();
-        assert_eq!(held(&whole.events).0, pair("acct", "org-a"));
+        assert_eq!(now(&whole.events).0, pair("acct", "org-a"));
+        // The same start and a longer file, but not the old one with lines added: read anew.
+        let mut rewritten = log(&[
+            "[LocalSessionManager] Initialization succeeded \u{2014} accountId=acct, orgId=org-a, existingSessions=0",
+            "[LocalSessionManager] Org changed from org-a to org-b, reinitializing sessions",
+        ]);
+        rewritten.extend(
+            b"2026-12-02 10:00:02 [info] something else that makes the file longer than it was\n",
+        );
+        fs::write(&path, &rewritten).unwrap();
+        let anew = scan(&path).unwrap();
+        assert_eq!(anew.events.len(), 2);
+        assert_eq!(now(&anew.events).0, None);
         // Another file under the same name is read from its start.
         fs::write(&path, log(&["[CCDScheduledTasks] Reset"])).unwrap();
         let replaced = scan(&path).unwrap();

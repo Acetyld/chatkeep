@@ -1415,8 +1415,8 @@ pub const WATCH_START: &str =
 
 /// `claude sync watch`: look at the chat and task lists and the environments every few
 /// seconds, and sync when one changed or the desktop app switched accounts or organizations.
-/// While changes wait for the app it looks about once a second, so they are made as soon as
-/// the app quits.
+/// While changes wait for the app it checks every second whether the app quit or switched,
+/// which is cheap, so they are made as soon as it does.
 /// It never asks, never removes, and never picks a version of an environment; it runs until
 /// it is stopped.
 fn watch_sync(rt: &claude::Runtime, name: Option<&str>, interval: u64) -> Result<Outcome> {
@@ -1451,8 +1451,9 @@ fn watch_sync(rt: &claude::Runtime, name: Option<&str>, interval: u64) -> Result
                 }
             }
         }
-        // While changes wait for the desktop app, the next look comes sooner.
-        std::thread::sleep(watcher.pause(pause));
+        // While changes wait for the desktop app, this looks at the app every second and
+        // ends early when it quit or switched.
+        watcher.idle(&rt, pause, std::thread::sleep);
     }
 }
 

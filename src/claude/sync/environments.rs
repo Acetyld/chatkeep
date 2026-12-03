@@ -933,7 +933,7 @@ impl Planner<'_> {
             seen: None,
             environment: Some(preset),
             waits: self.waits,
-            running: false,
+            parked: false,
             changed: Vec::new(),
         }
     }

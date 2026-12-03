@@ -29,6 +29,7 @@ use crate::engine::fsops::{exists, write_atomic};
 use crate::ui;
 
 mod environments;
+mod held;
 mod open;
 mod tasks;
 
@@ -810,9 +811,9 @@ pub struct Step {
     /// The app holds this list and would write its own copy back; this step waits. An
     /// environment waits while the app is open at all.
     pub waits: bool,
-    /// It waits because the chat still runs in the app, in a list the app has left: the
-    /// running chat keeps writing its own entry there.
-    pub running: bool,
+    /// It waits because the app may still hold the chat though it has left this list: the
+    /// chat was at work when the app left, and the app goes on writing its own entry here.
+    pub parked: bool,
     /// For an update: the fields that differ from the entry that wins.
     pub changed: Vec<String>,
 }
@@ -875,8 +876,8 @@ pub enum WaitReason {
     /// The desktop app holds the list: it is open with that organization, or with that
     /// account when the open organization is not known.
     AppOpen,
-    /// The chat still runs in the app, in a list the app has left.
-    ChatRunning,
+    /// The app may still hold the chat from a list it has left.
+    ChatHeld,
     /// Environments are only written while the app is quit.
     Environments,
 }
@@ -885,7 +886,7 @@ impl WaitReason {
     pub fn word(self) -> &'static str {
         match self {
             Self::AppOpen => "app_open",
-            Self::ChatRunning => "chat_running",
+            Self::ChatHeld => "chat_held",
             Self::Environments => "environments",
         }
     }
@@ -897,9 +898,14 @@ impl WaitReason {
                 "{} until the Claude app is quit or switched to another organization",
                 ui::plural(count, "change waits", "changes wait")
             ),
-            Self::ChatRunning => format!(
-                "{} until the chat has stopped running in the Claude app",
-                ui::plural(count, "change waits", "changes wait")
+            Self::ChatHeld => format!(
+                "{} until the Claude app is quit: it still holds {} from an organization it left",
+                ui::plural(count, "change waits", "changes wait"),
+                if count == 1 {
+                    "that chat"
+                } else {
+                    "those chats"
+                }
             ),
             Self::Environments => format!(
                 "{} until the Claude app is quit",
@@ -953,12 +959,17 @@ pub struct Plan {
     /// The other environments a picked version changes along with it.
     environment_also: Vec<environments::Also>,
     listings: Vec<(String, PathBuf)>,
+    /// The organization the app has open was known when the plan was made: a change for the
+    /// app waits for that organization, not for the whole account.
+    organization_known: bool,
+    /// The same for the organization whose task list the app holds.
+    tasks_organization_known: bool,
 }
 
 impl Step {
     /// This step, waiting when `app` holds the list it changes.
     fn held_by(mut self, app: &AppState) -> Self {
-        (self.waits, self.running) = app.blocks(&self);
+        (self.waits, self.parked) = app.blocks(&self);
         self
     }
 }
@@ -1007,7 +1018,7 @@ impl Plan {
         for step in self.steps.iter().filter(|step| step.waits) {
             let reason = match step.kind {
                 Kind::Environment => WaitReason::Environments,
-                _ if step.running => WaitReason::ChatRunning,
+                _ if step.parked => WaitReason::ChatHeld,
                 _ => WaitReason::AppOpen,
             };
             *counts.entry((step.account.as_str(), reason)).or_default() += 1;
@@ -1048,28 +1059,32 @@ fn short(account: &str) -> &str {
 
 /// What the desktop app holds right now. It reads a chat list and a task list once, when it
 /// opens their organization, and writes its own copy back over any change, so a change to a
-/// list it holds has to wait.
+/// list it holds has to wait. And it may go on holding single chats of a list it left.
 struct AppState {
     open: bool,
+    /// The process the app's settings name as the running app, when it runs.
+    pid: Option<u32>,
     /// The account the app was last signed in with.
     signed_in: Option<String>,
-    /// The organization of that account the app has open, when its log says so beyond doubt.
-    /// Without it, every list of the account counts as held.
-    organization: Option<open::Organization>,
-    /// The chats that have a running process, looked up only while `organization` is known.
+    /// What the app's log says since it started. None when there is nothing to go by.
+    look: Option<open::Look>,
+    /// The chats that have a running process, looked up only while `look` is known.
     running: HashSet<String>,
+    /// What chatkeep remembers about the lists the app has left.
+    record: held::Record,
 }
 
 impl AppState {
     fn read(rt: &Runtime) -> Result<Self> {
         let processes = rt.processes.processes()?;
         let apps = live::desktop_apps(&processes);
-        let signed_in = accounts::current(&rt.layout);
-        let organization = match &signed_in {
-            Some(account) if !apps.is_empty() => open::organization(&rt.layout, account, &apps),
-            _ => None,
+        let settings = open::settings(&rt.layout);
+        let look = if apps.is_empty() {
+            None
+        } else {
+            open::look(&rt.layout, &settings, &apps)
         };
-        let running = if organization.is_some() {
+        let running = if look.is_some() {
             live::sessions(&rt.layout, &processes)?
                 .into_iter()
                 .filter_map(|session| session.session_id)
@@ -1077,11 +1092,17 @@ impl AppState {
         } else {
             HashSet::new()
         };
+        let record = match &look {
+            Some(look) => held::Record::load(&rt.layout.chatkeep_home, look.started),
+            None => held::Record::default(),
+        };
         Ok(Self {
             open: !apps.is_empty(),
-            signed_in,
-            organization,
+            pid: settings.pid().filter(|pid| apps.contains(pid)),
+            signed_in: settings.signed_in,
+            look,
             running,
+            record,
         })
     }
 
@@ -1092,52 +1113,126 @@ impl AppState {
         self.signed_in.as_deref() == Some(id) && open.is_none_or(|open| open == organization)
     }
 
-    fn organization(&self) -> Option<&str> {
-        self.organization.as_ref().map(|open| open.id.as_str())
+    /// The organization of the signed in account the app has open, when its log says so
+    /// beyond doubt. Without it, every list of the account counts as held.
+    fn organization(&self) -> Option<&open::Organization> {
+        self.look.as_ref()?.organization.as_ref()
+    }
+
+    /// The organization whose task list the app holds, when its log says that too.
+    fn tasks_organization(&self) -> Option<&open::Organization> {
+        self.organization().filter(|open| open.tasks)
     }
 
     /// Whether the app holds the chat list of `account`.
     fn holds_chats(&self, account: &str) -> bool {
-        self.open && self.within(account, self.organization())
+        let open = self.organization().map(|open| open.id.as_str());
+        self.open && self.within(account, open)
     }
 
     /// Whether the app holds the task list of `account`. When the app is open and its
     /// settings do not say which account (it may be writing them), every list counts.
     fn holds_tasks(&self, account: &str) -> bool {
-        let open = self
-            .organization
-            .as_ref()
-            .filter(|open| open.tasks)
-            .map(|open| open.id.as_str());
+        let open = self.tasks_organization().map(|open| open.id.as_str());
         self.open && (self.signed_in.is_none() || self.within(account, open))
     }
 
-    /// Whether `chat` may still be written by the app in the list of `account`, though the
-    /// app has another organization open. With several accounts signed in, the app keeps a
-    /// chat that is at work running when it switches, and that chat goes on saving its own
-    /// entry in the list that was left. Only lists of the signed in account are judged this
-    /// way: they all waited before the open organization was known, so nothing is lost.
-    fn runs_elsewhere(&self, account: &str, chat: &str) -> bool {
-        self.open
-            && self.organization.is_some()
-            && self.within(account, None)
-            && !self.holds_chats(account)
-            && self.running.contains(chat)
+    /// The second the app left the list of `account`, when it opened that list since it
+    /// started and is not in it now. When its log does not show everything it did since it
+    /// started, every list it does not hold may have been opened and left: the start counts.
+    fn left_at(&self, account: &str) -> Option<i64> {
+        let look = self.look.as_ref().filter(|_| self.open)?;
+        if self.holds_chats(account) {
+            return None;
+        }
+        look.left
+            .get(account)
+            .copied()
+            .or((!look.complete).then_some(look.started))
     }
 
-    /// Whether `step` cannot be carried out now, and whether that is for a running chat.
+    /// Whether the app may still hold `chat` of the list of `account`, a list it has left,
+    /// and so would write its own copy of the entry `file` back.
+    ///
+    /// With several accounts signed in, the app keeps a chat that is at work in memory when
+    /// it switches to another account or organization. It goes on saving that chat's entry in
+    /// the list it left, also after the chat's process has stopped (the last save comes a few
+    /// seconds after that), until it opens that list again, the account signs out, or the app
+    /// quits. The app does not say which chats it kept, so a chat counts as kept when it has
+    /// a running process, had one at an earlier look since the app left, or has an entry that
+    /// was written since the app left by something other than chatkeep.
+    fn kept(&self, account: &str, chat: &str, file: &Path) -> bool {
+        let Some(left) = self.left_at(account) else {
+            return false;
+        };
+        if self.running.contains(chat) || self.record.seen(account, left, chat) {
+            return true;
+        }
+        let Ok(modified) = fs::metadata(file).and_then(|meta| meta.modified()) else {
+            return false;
+        };
+        let name = file
+            .file_name()
+            .map(|name| name.to_string_lossy())
+            .unwrap_or_default();
+        // The log has whole seconds: an entry written in the second the app left counts.
+        held::millis(modified) >= left.saturating_mul(1000)
+            && !self.record.ours(account, left, &name, modified)
+    }
+
+    /// Whether `step` cannot be carried out now, and whether that is for a chat the app may
+    /// have kept from a list it left.
     fn blocks(&self, step: &Step) -> (bool, bool) {
         match step.kind {
             // A new entry is a file the app does not know yet: it has no copy to write back.
             Kind::Chat if step.action == Action::Add => (false, false),
             Kind::Chat => {
-                let running = self.runs_elsewhere(&step.account, &step.chat);
-                (running || self.holds_chats(&step.account), running)
+                let kept = self.kept(&step.account, &step.chat, &step.dest);
+                (kept || self.holds_chats(&step.account), kept)
             }
             Kind::Task => (self.holds_tasks(&step.account), false),
             // The write of the environments checks for the app itself.
             Kind::Environment => (false, false),
         }
+    }
+
+    /// Put on record what this look and the writes of `wrote` say about the lists the app
+    /// has left: the chats that run now, and the entries chatkeep wrote itself, so the next
+    /// look does not take them for the app's.
+    fn remember(&mut self, rt: &Runtime, lists: &[(String, PathBuf)], wrote: &[&Step]) {
+        if self.look.is_none() {
+            // The app does not run, or nothing is known about it: what was remembered was
+            // about another run of it.
+            let _ = fs::remove_file(held::path(&rt.layout.chatkeep_home));
+            return;
+        }
+        for (account, _) in lists {
+            if let Some(left) = self.left_at(account) {
+                self.record.note_seen(account, left, &self.running);
+            }
+        }
+        let entries = wrote
+            .iter()
+            .filter(|step| step.kind == Kind::Chat && step.action != Action::Remove);
+        for step in entries {
+            let (Some(left), Some(name)) = (self.left_at(&step.account), step.dest.file_name())
+            else {
+                continue;
+            };
+            if let Ok(modified) = fs::metadata(&step.dest).and_then(|meta| meta.modified()) {
+                self.record
+                    .note_wrote(&step.account, left, &name.to_string_lossy(), modified);
+            }
+        }
+        let mut record = std::mem::take(&mut self.record);
+        // The changes are made; a note that cannot be written must not undo them. Without it
+        // chatkeep takes its own writes for the app's, and those chats wait: the safe side.
+        if let Err(err) = record.save(&rt.layout.chatkeep_home, |list| self.left_at(list)) {
+            ui::warn(&format!(
+                "what chatkeep remembers about the lists the desktop app left was not saved: {err:#}"
+            ));
+        }
+        self.record = record;
     }
 }
 
@@ -1250,7 +1345,7 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
                         dest: entry.file.clone(),
                         content: None,
                         waits: false,
-                        running: false,
+                        parked: false,
                         changed: Vec::new(),
                     }
                     .held_by(&app),
@@ -1299,7 +1394,7 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
                             dest: entry.file.clone(),
                             content: Some((merged(winner, Some(entry), &own)?, winner.modified)),
                             waits: false,
-                            running: false,
+                            parked: false,
                             changed: differing(&entry.shared(), &shared),
                         }
                         .held_by(&app),
@@ -1333,7 +1428,7 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
                         dest: dir.join(format!("{stem}.json")),
                         content: Some((merged(winner, None, &stem)?, winner.modified)),
                         waits: false,
-                        running: false,
+                        parked: false,
                         changed: Vec::new(),
                     });
                 }
@@ -1370,6 +1465,8 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
         environment_clash: saved.clash,
         environment_also: saved.also,
         listings,
+        organization_known: app.organization().is_some(),
+        tasks_organization_known: app.tasks_organization().is_some(),
     })
 }
 
@@ -1411,9 +1508,9 @@ fn carry_out(
     // desktop app may hold a list now that it did not hold then: it was opened, or switched
     // to another account or organization. A change to that list waits too.
     // An environment change is refused by the write itself when the app has started since.
-    let app = AppState::read(rt)?;
+    let mut app = AppState::read(rt)?;
     let waits = |step: &Step| step.waits || app.blocks(step).0;
-    let running = |step: &Step| step.running || app.blocks(step).1;
+    let parked = |step: &Step| step.parked || app.blocks(step).1;
     let mut run: Vec<&Step> = plan.steps.iter().filter(|step| !waits(step)).collect();
     if remove {
         run.extend(plan.removals.iter().filter(|step| !waits(step)));
@@ -1425,9 +1522,9 @@ fn carry_out(
         .chain(&plan.removals)
         .filter(|step| step.kind != Kind::Environment && waits(step))
         .collect();
-    let still_running = held_back.iter().filter(|step| running(step)).count();
-    let waiting = held_back.len() - still_running;
-    if waiting > 0 && app.organization.is_some() {
+    let kept = held_back.iter().filter(|step| parked(step)).count();
+    let waiting = held_back.len() - kept;
+    if waiting > 0 && app.organization().is_some() {
         report.warnings.push(format!(
             "{} for the organization the desktop app is open with; quit the app or switch it to another organization, and sync again",
             ui::plural(waiting, "change waits", "changes wait")
@@ -1438,14 +1535,11 @@ fn carry_out(
             ui::plural(waiting, "change waits", "changes wait")
         ));
     }
-    if still_running > 0 {
+    if kept > 0 {
         report.warnings.push(format!(
-            "skipped {} in the desktop app outside the organization it is open with: the app would write its own copy back; the change is made once the chat has stopped",
-            ui::plural(
-                still_running,
-                "change to a chat that still runs",
-                "changes to chats that still run"
-            )
+            "{}: the desktop app still holds {} from an organization it left, and would write its own copy back; quit the app and sync again",
+            ui::plural(kept, "change waits", "changes wait"),
+            if kept == 1 { "that chat" } else { "those chats" }
         ));
     }
     // Environments wait for the app as a whole, whichever account it is open with.
@@ -1512,6 +1606,7 @@ fn carry_out(
         describe(plan, &wrote.done, &mut report);
     }
     report.warnings.extend(wrote.warnings);
+    app.remember(rt, &plan.listings, &wrote.done);
     report.warnings.extend(remember(rt, plan)?);
     Ok((report, wrote.environments))
 }
@@ -1884,7 +1979,7 @@ pub fn decide_with(
         bail!("{clash}");
     }
     // A chat without a transcript here cannot be listed again. A scheduled task cannot be
-    // listed for the account the desktop app is open with, nor as a copy the app would not
+    // listed where the desktop app holds the task list, nor as a copy the app would not
     // take. An environment cannot be put back while its accounts hold different versions, or
     // while the app is open. Each of them keeps waiting.
     let mut stuck: BTreeMap<&str, usize> = BTreeMap::new();
@@ -1937,10 +2032,14 @@ pub fn decide_with(
     }
     after.profile = updated.clone();
 
+    // The app may have opened a list, or switched, since the plans were made: what it holds
+    // now waits too, as in a sync.
+    let mut app = AppState::read(rt)?;
+    let free = |step: &Step| !step.waits && !app.blocks(step).0;
     let mut run: Vec<&Step> = before
         .removals
         .iter()
-        .filter(|step| !step.waits && wants(&step.chat, Choice::Remove))
+        .filter(|step| free(step) && wants(&step.chat, Choice::Remove))
         .collect();
     // A picked version goes to every account that lists the environment, and to the ones
     // that never had it. With it go the changes it makes to other environments in the same
@@ -1952,7 +2051,7 @@ pub fn decide_with(
             .find(|also| also.key == step.chat && also.account == step.account)
     };
     run.extend(after.steps.iter().filter(|step| {
-        !step.waits
+        free(step)
             && ((step.action == Action::Add && wants(&step.chat, Choice::Restore))
                 || (step.kind == Kind::Environment && (uses(&step.chat) || along(step).is_some())))
     }));
@@ -1989,7 +2088,30 @@ pub fn decide_with(
             Kind::Environment.counted(apart.len())
         ));
     }
-    // A task that is put back, but not yet for the account the desktop app is open with.
+    // What the app holds, in the words that are true now: one organization when its log
+    // says which, else the whole account.
+    let (holder, release) = if after.organization_known {
+        (
+            "the organization the desktop app is open with",
+            "quit the app or switch it to another organization",
+        )
+    } else {
+        ("the account the desktop app is open with", "quit the app")
+    };
+    let (task_holder, task_release, task_freed) = if after.tasks_organization_known {
+        (
+            "the organization the desktop app is open with",
+            "quit the app or switch it to another organization",
+            "the app is quit or switched to another organization",
+        )
+    } else {
+        (
+            "the account the desktop app is open with",
+            "quit the app",
+            "the app is quit",
+        )
+    };
+    // A task that is put back, but not yet for the list the desktop app holds.
     let later = pending
         .iter()
         .filter(|chat| {
@@ -2004,7 +2126,7 @@ pub fn decide_with(
         .count();
     if later > 0 {
         report.warnings.push(format!(
-            "{} put back for the account the desktop app is open with once the app is quit and a sync runs",
+            "{} put back for {task_holder} once {task_freed} and a sync runs",
             ui::plural(later, "scheduled task is", "scheduled tasks are")
         ));
     }
@@ -2018,10 +2140,49 @@ pub fn decide_with(
             })
             .count()
     };
-    if waiting(false) > 0 {
+    // A removal waits for the list the app holds, or for a chat the app kept from a list it
+    // left. Tasks follow the task list, which the app may hold for the whole account still.
+    let removal_waits = |chat: &&Pending, held: bool, kind: Kind| {
+        chat.kind == kind
+            && wants(&chat.chat, Choice::Remove)
+            && before.removals.iter().any(|step| {
+                let (blocked, kept) = app.blocks(step);
+                step.chat == chat.chat && (step.waits || blocked) && (step.parked || kept) == held
+            })
+    };
+    let chats_held = pending
+        .iter()
+        .filter(|chat| removal_waits(chat, false, Kind::Chat))
+        .count();
+    let chats_kept = pending
+        .iter()
+        .filter(|chat| removal_waits(chat, true, Kind::Chat))
+        .count();
+    let tasks_held = pending
+        .iter()
+        .filter(|chat| removal_waits(chat, false, Kind::Task))
+        .count();
+    if chats_held > 0 {
         report.warnings.push(format!(
-            "{} for the account the desktop app is open with; quit the app and decide again",
-            ui::plural(waiting(false), "removal waits", "removals wait")
+            "{} for {holder}; {release} and decide again",
+            ui::plural(chats_held, "removal waits", "removals wait")
+        ));
+    }
+    if chats_kept > 0 {
+        report.warnings.push(format!(
+            "{}: the desktop app still holds {} from an organization it left, and would write its own copy back; quit the app and decide again",
+            ui::plural(chats_kept, "removal waits", "removals wait"),
+            if chats_kept == 1 { "that chat" } else { "those chats" }
+        ));
+    }
+    if tasks_held > 0 {
+        report.warnings.push(format!(
+            "{} for {task_holder}; {task_release} and decide again",
+            ui::plural(
+                tasks_held,
+                "removal of a scheduled task waits",
+                "removals of scheduled tasks wait"
+            )
         ));
     }
     if waiting(true) > 0 {
@@ -2062,8 +2223,13 @@ pub fn decide_with(
     }
     if let Some(count) = stuck.get(Kind::Task.word()) {
         report.warnings.push(format!(
-            "{} cannot be put back while the desktop app is open with that account; quit the app and decide again",
-            ui::plural(*count, "scheduled task", "scheduled tasks")
+            "{} cannot be put back while the desktop app holds the task list of {}; {task_release} and decide again",
+            ui::plural(*count, "scheduled task", "scheduled tasks"),
+            if after.tasks_organization_known {
+                "that organization"
+            } else {
+                "that account"
+            }
         ));
     }
     if !refused.is_empty() {
@@ -2112,6 +2278,7 @@ pub fn decide_with(
     }
 
     let wrote = write_steps(rt, name, seen, &run, "manual")?;
+    app.remember(rt, &before.listings, &wrote.done);
     if wrote.done.len() < run.len() {
         let keeps = report.applied.split_off(described);
         report.applied.clear();
@@ -2347,6 +2514,51 @@ fn remember(rt: &Runtime, plan: &Plan) -> Result<Option<String>> {
 /// and while that organization is known, the chats that run. The store itself is not read
 /// here: its files' names, sizes and times tell whether it changed.
 pub fn fingerprint(rt: &Runtime) -> Result<String> {
+    Ok(fingerprint_and_app(rt)?.0)
+}
+
+/// What a look at the app alone says, as one line: whether it runs, its account, and the
+/// organization it has open. The watcher compares it between two full looks.
+fn app_line(open: bool, signed_in: Option<&str>, look: Option<&open::Look>) -> String {
+    let organization = look.and_then(|look| look.organization.as_ref());
+    format!(
+        "app={open}\naccount={}\norganization={}\ntasks={}",
+        signed_in.unwrap_or_default(),
+        organization
+            .map(|open| open.id.as_str())
+            .unwrap_or_default(),
+        organization.is_some_and(|open| open.tasks)
+    )
+}
+
+/// The running app as the watcher keeps it between two full looks: its process, and what
+/// [`app_line`] said about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AppMark {
+    pid: u32,
+    line: String,
+}
+
+impl AppMark {
+    /// Whether the app quit, or switched account or organization, since this was taken.
+    /// This asks about one process and reads what the app added to its log and, when they
+    /// changed, its settings: no process table, no chat list. When it cannot tell, nothing
+    /// changed: the next full look will.
+    fn moved(&self, rt: &Runtime) -> bool {
+        let Ok(alive) = rt.processes.alive(self.pid) else {
+            return false;
+        };
+        if !alive {
+            return true;
+        }
+        let settings = open::settings(&rt.layout);
+        let look = open::look(&rt.layout, &settings, &[self.pid]);
+        app_line(true, settings.signed_in.as_deref(), look.as_ref()) != self.line
+    }
+}
+
+/// [`fingerprint`], and the running app as the watcher keeps it.
+fn fingerprint_and_app(rt: &Runtime) -> Result<(String, Option<AppMark>)> {
     let home = &rt.layout.chatkeep_home;
     let config = load(home)?;
     let all = accounts::listings(&rt.layout)?;
@@ -2392,32 +2604,23 @@ pub fn fingerprint(rt: &Runtime) -> Result<String> {
         super::environments::stamp(&rt.layout)
     ));
     let app = AppState::read(rt)?;
-    parts.push(format!("app={}", app.open));
-    parts.push(format!(
-        "account={}",
-        app.signed_in.as_deref().unwrap_or_default()
-    ));
-    // A change that waited for the organization the app had open can go once it switches,
-    // and one that waited for a running chat once that chat has stopped.
-    parts.push(format!(
-        "organization={}",
-        app.organization().unwrap_or_default()
-    ));
-    parts.push(format!(
-        "tasks={}",
-        app.organization.as_ref().is_some_and(|open| open.tasks)
-    ));
+    // A change that waited for the organization the app had open can go once it switches.
+    let line = app_line(app.open, app.signed_in.as_deref(), app.look.as_ref());
+    parts.push(line.clone());
+    // A chat that starts to run may be one the app keeps from a list it left: the next sync
+    // has to see it run and remember that.
     let running: BTreeSet<&String> = app.running.iter().collect();
     parts.push(format!(
         "running={}",
         running.into_iter().cloned().collect::<Vec<_>>().join(",")
     ));
-    Ok(parts.join("\n"))
+    let mark = app.pid.map(|pid| AppMark { pid, line });
+    Ok((parts.join("\n"), mark))
 }
 
-/// How long the watcher pauses at most while changes wait for the desktop app. Quitting the
-/// app and opening it again takes a few seconds, and the changes have to go in between.
-const WAITING_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
+/// How often the watcher looks at the app alone while changes wait for it. Quitting the app
+/// and opening it again takes a few seconds, and the changes have to go in between.
+const APP_LOOK: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// What the watcher remembers between two rounds.
 #[derive(Debug, Default)]
@@ -2426,42 +2629,71 @@ pub struct Watcher {
     last: String,
     /// Changes waited for the desktop app at the last round that ran.
     waiting: bool,
+    /// The running app at the last round.
+    app: Option<AppMark>,
 }
 
 impl Watcher {
     /// One round: [`watch_round`], remembering whether changes wait for the app.
     pub fn round(&mut self, rt: &Runtime, only: Option<&str>) -> Result<Option<Report>> {
-        let Some((report, waiting)) = round(rt, only, &mut self.last)? else {
+        let (done, app) = round(rt, only, &mut self.last)?;
+        self.app = app;
+        let Some((report, waiting)) = done else {
             return Ok(None);
         };
         self.waiting = waiting;
         Ok(Some(report))
     }
 
-    /// How long to pause before the next round, when `interval` is the usual pause: shorter
-    /// while changes wait for the app, so they are made as soon as it quits or switches.
-    pub fn pause(&self, interval: std::time::Duration) -> std::time::Duration {
-        if self.waiting {
-            interval.min(WAITING_PAUSE)
-        } else {
-            interval
+    /// Whether changes waited for the desktop app at the last round that ran.
+    pub fn waiting(&self) -> bool {
+        self.waiting
+    }
+
+    /// Pause until the next round: `interval` long, in sleeps `sleep` makes. While changes
+    /// wait for the app, the pause is cut in short sleeps with a look at the app alone after
+    /// each, and ends as soon as the app quit or switched account or organization, so the
+    /// changes are made right then. That look is cheap; the chat lists are only read again by
+    /// the next round.
+    pub fn idle(
+        &self,
+        rt: &Runtime,
+        interval: std::time::Duration,
+        mut sleep: impl FnMut(std::time::Duration),
+    ) {
+        let Some(app) = self.app.as_ref().filter(|_| self.waiting) else {
+            sleep(interval);
+            return;
+        };
+        let mut rest = interval;
+        while !rest.is_zero() {
+            let nap = rest.min(APP_LOOK);
+            sleep(nap);
+            rest -= nap;
+            if app.moved(rt) {
+                return;
+            }
         }
     }
 }
+
+/// What a round did, with whether additions or updates wait for the app; and the running app.
+type Round = (Option<(Report, bool)>, Option<AppMark>);
 
 /// One round of the watcher: sync every profile when something changed since `last`.
 /// Additions and updates only; removals always wait for a person, and so does an environment
 /// whose accounts hold different versions. Returns what it did, or `None` when nothing
 /// changed.
 pub fn watch_round(rt: &Runtime, only: Option<&str>, last: &mut String) -> Result<Option<Report>> {
-    Ok(round(rt, only, last)?.map(|(report, _)| report))
+    Ok(round(rt, only, last)?.0.map(|(report, _)| report))
 }
 
-/// [`watch_round`], and next to the report whether additions or updates wait for the app.
-fn round(rt: &Runtime, only: Option<&str>, last: &mut String) -> Result<Option<(Report, bool)>> {
-    let seen = fingerprint(rt)?;
+/// [`watch_round`], with next to the report whether additions or updates wait for the app,
+/// and the running app as the watcher keeps it.
+fn round(rt: &Runtime, only: Option<&str>, last: &mut String) -> Result<Round> {
+    let (seen, app) = fingerprint_and_app(rt)?;
     if seen == *last {
-        return Ok(None);
+        return Ok((None, app));
     }
     let config = load(&rt.layout.chatkeep_home)?;
     let mut report = Report::default();
@@ -2486,8 +2718,9 @@ fn round(rt: &Runtime, only: Option<&str>, last: &mut String) -> Result<Option<(
         }
     }
     // The sync itself changed files; what counts as "last seen" is the state after it.
-    *last = fingerprint(rt)?;
-    Ok(Some((report, waiting)))
+    let (seen, app) = fingerprint_and_app(rt)?;
+    *last = seen;
+    Ok((Some((report, waiting)), app))
 }
 
 /// What the watcher has to say about the environments of `plan`: per note, the state it

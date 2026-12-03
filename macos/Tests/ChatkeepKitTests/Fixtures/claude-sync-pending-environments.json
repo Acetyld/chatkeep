@@ -16,10 +16,10 @@
                 "chat": "704b8a53-43db-48be-87e4-41dfb6f00b48",
                 "title": "Refactor invoice export",
                 "deleted_in": [
-                  "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d"
+                  "9eee66ff-0000-4000-8000-00000000009e/3a0a0a0a-0000-4000-8000-00000000003a"
                 ],
                 "listed_in": [
-                  "1d2c3b4a-0000-4000-8000-000000000001/d68212da-94ca-4311-9743-1c72b0f9362b"
+                  "1d2c3b4a-0000-4000-8000-000000000001/d60c0c0c-0000-4000-8000-0000000000d6"
                 ],
                 "remove_waits": false,
                 "environment": null
@@ -29,10 +29,10 @@
                 "chat": "local_0c1d2e3f",
                 "title": "Trip planning notes",
                 "deleted_in": [
-                  "1d2c3b4a-0000-4000-8000-000000000001/d68212da-94ca-4311-9743-1c72b0f9362b"
+                  "1d2c3b4a-0000-4000-8000-000000000001/d60c0c0c-0000-4000-8000-0000000000d6"
                 ],
                 "listed_in": [
-                  "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d"
+                  "9eee66ff-0000-4000-8000-00000000009e/3a0a0a0a-0000-4000-8000-00000000003a"
                 ],
                 "remove_waits": false
               },
@@ -41,10 +41,10 @@
                 "chat": "task:daily-mail-round",
                 "title": "Daily mail round (12:00)",
                 "deleted_in": [
-                  "1d2c3b4a-0000-4000-8000-000000000001/d68212da-94ca-4311-9743-1c72b0f9362b"
+                  "1d2c3b4a-0000-4000-8000-000000000001/d60c0c0c-0000-4000-8000-0000000000d6"
                 ],
                 "listed_in": [
-                  "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d"
+                  "9eee66ff-0000-4000-8000-00000000009e/3a0a0a0a-0000-4000-8000-00000000003a"
                 ],
                 "remove_waits": true,
                 "environment": null
@@ -54,10 +54,10 @@
                 "chat": "env:api + frontend",
                 "title": "api + frontend",
                 "deleted_in": [
-                  "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d"
+                  "9eee66ff-0000-4000-8000-00000000009e/3a0a0a0a-0000-4000-8000-00000000003a"
                 ],
                 "listed_in": [
-                  "1d2c3b4a-0000-4000-8000-000000000001/d68212da-94ca-4311-9743-1c72b0f9362b"
+                  "1d2c3b4a-0000-4000-8000-000000000001/d60c0c0c-0000-4000-8000-0000000000d6"
                 ],
                 "remove_waits": true,
                 "environment": {
@@ -86,7 +86,7 @@
                 "versions": [
                   {
                     "accounts": [
-                      "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d"
+                      "9eee66ff-0000-4000-8000-00000000009e/3a0a0a0a-0000-4000-8000-00000000003a"
                     ],
                     "environment": {
                       "name": "Infra review",
@@ -112,7 +112,7 @@
                   },
                   {
                     "accounts": [
-                      "1d2c3b4a-0000-4000-8000-000000000001/d68212da-94ca-4311-9743-1c72b0f9362b"
+                      "1d2c3b4a-0000-4000-8000-000000000001/d60c0c0c-0000-4000-8000-0000000000d6"
                     ],
                     "environment": {
                       "name": "Infra review",
@@ -132,17 +132,17 @@
             ],
             "waiting": [
               {
-                "account": "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+                "account": "9eee66ff-0000-4000-8000-00000000009e/3a0a0a0a-0000-4000-8000-00000000003a",
                 "changes": 12,
                 "reason": "app_open"
               },
               {
-                "account": "9efbfc68-3574-4c71-94bc-b94c905d05d0/d68212da-94ca-4311-9743-1c72b0f9362b",
+                "account": "9eee66ff-0000-4000-8000-00000000009e/d60c0c0c-0000-4000-8000-0000000000d6",
                 "changes": 1,
-                "reason": "chat_running"
+                "reason": "chat_held"
               },
               {
-                "account": "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+                "account": "9eee66ff-0000-4000-8000-00000000009e/3a0a0a0a-0000-4000-8000-00000000003a",
                 "changes": 2,
                 "reason": "environments"
               }
@@ -163,7 +163,7 @@
                 "versions": [
                   {
                     "accounts": [
-                      "1d2c3b4a-0000-4000-8000-000000000001/d68212da-94ca-4311-9743-1c72b0f9362b"
+                      "1d2c3b4a-0000-4000-8000-000000000001/d60c0c0c-0000-4000-8000-0000000000d6"
                     ],
                     "environment": {
                       "name": "Sandbox",
@@ -180,7 +180,7 @@
                   },
                   {
                     "accounts": [
-                      "5c91aa07-0000-4000-8000-000000000002/d68212da-94ca-4311-9743-1c72b0f9362b"
+                      "5c91aa07-0000-4000-8000-000000000002/d60c0c0c-0000-4000-8000-0000000000d6"
                     ],
                     "environment": {
                       "name": "sandbox",
@@ -200,7 +200,7 @@
             ],
             "waiting": [
               {
-                "account": "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+                "account": "9eee66ff-0000-4000-8000-00000000009e/3a0a0a0a-0000-4000-8000-00000000003a",
                 "changes": 3,
                 "reason": "a_newer_reason"
               }

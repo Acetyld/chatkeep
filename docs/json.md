@@ -823,16 +823,16 @@ desktop app account:
       "data": {
         "accounts": [
           {
-            "account": "310c27f1-df40-42ae-b1c7-e12574811802",
-            "label": "310c27f1",
+            "account": "31aa22bb-0000-4000-8000-000000000031",
+            "label": "31aa22bb",
             "name": null,
             "email": null,
-            "organization": "d68212da-94ca-4311-9743-1c72b0f9362b",
-            "member": "310c27f1-df40-42ae-b1c7-e12574811802/d68212da-94ca-4311-9743-1c72b0f9362b",
+            "organization": "d60c0c0c-0000-4000-8000-0000000000d6",
+            "member": "31aa22bb-0000-4000-8000-000000000031/d60c0c0c-0000-4000-8000-0000000000d6",
             "chats": 79,
             "on_disk": 79,
             "signed_in": false,
-            "dir": "/Users/me/Library/Application Support/Claude/claude-code-sessions/310c27f1-df40-42ae-b1c7-e12574811802/d68212da-94ca-4311-9743-1c72b0f9362b"
+            "dir": "/Users/me/Library/Application Support/Claude/claude-code-sessions/31aa22bb-0000-4000-8000-000000000031/d60c0c0c-0000-4000-8000-0000000000d6"
           }
         ]
       }
@@ -868,24 +868,24 @@ One result, `tool: "claude"`. `data`:
       "data": {
         "desktop_app": true,
         "desktop": {
-          "account": "447c80ba-de69-436c-8bb8-3d2ecdaa12e4",
+          "account": "44cc44dd-0000-4000-8000-000000000044",
           "label": "me@example.com",
           "name": null,
           "email": "me@example.com",
-          "organizations": ["3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d"]
+          "organizations": ["3a0a0a0a-0000-4000-8000-00000000003a"]
         },
         "session": {
-          "account": "447c80ba-de69-436c-8bb8-3d2ecdaa12e4",
+          "account": "44cc44dd-0000-4000-8000-000000000044",
           "label": "me@example.com",
           "email": "me@example.com",
-          "organization": "c4c4271d-9b29-47cf-9f31-06e3ae5600b2",
+          "organization": "c40b0b0b-0000-4000-8000-0000000000c4",
           "organization_name": null
         },
         "login": {
-          "account": "447c80ba-de69-436c-8bb8-3d2ecdaa12e4",
+          "account": "44cc44dd-0000-4000-8000-000000000044",
           "label": "me@example.com",
           "email": "me@example.com",
-          "organization": "c4c4271d-9b29-47cf-9f31-06e3ae5600b2",
+          "organization": "c40b0b0b-0000-4000-8000-0000000000c4",
           "organization_name": "Example Organization"
         },
         "claude_command": "/Users/me/.local/bin/claude",
@@ -931,12 +931,12 @@ One result, `tool: "claude"`. `data`:
             "name": "main",
             "accounts": [
               {
-                "account": "310c27f1-df40-42ae-b1c7-e12574811802",
-                "label": "310c27f1",
+                "account": "31aa22bb-0000-4000-8000-000000000031",
+                "label": "31aa22bb",
                 "name": null,
                 "email": null,
-                "organization": "d68212da-94ca-4311-9743-1c72b0f9362b",
-                "member": "310c27f1-df40-42ae-b1c7-e12574811802/d68212da-94ca-4311-9743-1c72b0f9362b",
+                "organization": "d60c0c0c-0000-4000-8000-0000000000d6",
+                "member": "31aa22bb-0000-4000-8000-000000000031/d60c0c0c-0000-4000-8000-0000000000d6",
                 "signed_in": false
               }
             ]
@@ -976,19 +976,22 @@ Each entry of `waiting` counts the changes for one account that wait for one rea
 are not counted here: they wait for a decision first (`remove_waits` says whether they wait for
 the app after that).
 
-| Field     | Type    | Meaning                                                                                                                        |
-| --------- | ------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `account` | string  | The `account/organization` whose lists the changes are for.                                                                    |
-| `changes` | integer | How many changes wait.                                                                                                         |
-| `reason`  | string  | `app_open`, `chat_running` or `environments`, see below. New reasons may be added: show an unknown one as waiting for the app. |
+| Field     | Type    | Meaning                                                                                                                     |
+| --------- | ------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `account` | string  | The `account/organization` whose lists the changes are for.                                                                 |
+| `changes` | integer | How many changes wait.                                                                                                      |
+| `reason`  | string  | `app_open`, `chat_held` or `environments`, see below. New reasons may be added: show an unknown one as waiting for the app. |
 
 - `app_open`: the desktop app has this organization open and would write its own copy back. The
   changes are made once the app is quit or switched to another organization. When the app's log
   does not say which organization is open, every organization of the account it is signed in
   with waits under this reason.
-- `chat_running`: the chat still runs in the desktop app, which has another organization of this
-  account open; the running chat may go on saving its own entry here. The change is made once
-  the chat has stopped.
+- `chat_held`: the desktop app may still hold this chat though it has left the organization. With
+  several accounts signed in, the app keeps a chat that is at work when it switches, and goes on
+  saving that chat's entry in the list it left. A chat counts as held when it has, or had since
+  the switch, a running process, or when its entry was written after the switch by something
+  other than chatkeep. The change is made once the app is quit. `account` may be of another
+  account than the one the app is signed in with.
 - `environments`: environment changes, which are only written while the desktop app is quit.
   `account` is the first member of the profile that belongs to the account.
 
@@ -1062,7 +1065,7 @@ itself until it is picked too, kept apart, or every account holds one version of
       "versions": [
         {
           "accounts": [
-            "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d"
+            "9eee66ff-0000-4000-8000-00000000009e/3a0a0a0a-0000-4000-8000-00000000003a"
           ],
           "environment": {
             "name": "Api",
@@ -1099,7 +1102,7 @@ itself until it is picked too, kept apart, or every account holds one version of
   ],
   "waiting": [
     {
-      "account": "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+      "account": "9eee66ff-0000-4000-8000-00000000009e/3a0a0a0a-0000-4000-8000-00000000003a",
       "changes": 12,
       "reason": "app_open"
     }
@@ -1226,7 +1229,7 @@ or was deleted once, with the environment in `chat`, and again when its versions
             "action": "update",
             "chat": "704b8a53-43db-48be-87e4-41dfb6f00b48",
             "title": "Plan the release",
-            "account": "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+            "account": "9eee66ff-0000-4000-8000-00000000009e/3a0a0a0a-0000-4000-8000-00000000003a",
             "kind": "chat",
             "source": "watch",
             "changed": ["lastActivityAt"],
@@ -1238,7 +1241,7 @@ or was deleted once, with the environment in `chat`, and again when its versions
             "action": "update",
             "chat": "env:backend",
             "title": "Backend",
-            "account": "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
+            "account": "9eee66ff-0000-4000-8000-00000000009e/3a0a0a0a-0000-4000-8000-00000000003a",
             "kind": "environment",
             "source": "manual",
             "changed": ["name"],

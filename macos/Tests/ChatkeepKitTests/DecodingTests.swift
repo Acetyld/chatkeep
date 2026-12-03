@@ -154,7 +154,7 @@ struct DecodingTests {
     @Test func accountsAndDoctor() throws {
         let accounts = try #require(try Fixture.decode("claude-accounts-ls", as: AccountList.self).data)
         let account = try #require(accounts.accounts.first)
-        #expect(account.label == "310c27f1")
+        #expect(account.label == "31aa22bb")
         #expect(account.name == nil)
         #expect(account.onDisk == 79)
         #expect(account.signedIn == false)
@@ -172,7 +172,7 @@ struct DecodingTests {
     @Test func syncProfilesLogAndAutoStatus() throws {
         let profiles = try #require(try Fixture.decode("claude-sync-profiles", as: SyncProfiles.self).data)
         #expect(profiles.profiles.map(\.name) == ["main"])
-        #expect(profiles.profiles.first?.accounts.first?.organization == "d68212da-94ca-4311-9743-1c72b0f9362b")
+        #expect(profiles.profiles.first?.accounts.first?.organization == "d60c0c0c-0000-4000-8000-0000000000d6")
         #expect(profiles.auto.state == .stopped)
 
         let log = try #require(try Fixture.decode("claude-sync-log", as: SyncLog.self).data)
@@ -211,8 +211,8 @@ struct DecodingTests {
         #expect(pending.profiles.last?.error == "sync profile broken: account 5c91aa07/org has no chat list on this machine")
         let chat = try #require(pending.profiles.first?.chats.first)
         #expect(chat.title == "Plan the release")
-        #expect(chat.deletedIn == ["9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d"])
-        #expect(chat.listedIn == ["1d2c3b4a-0000-4000-8000-000000000001/d68212da-94ca-4311-9743-1c72b0f9362b"])
+        #expect(chat.deletedIn == ["9eee66ff-0000-4000-8000-00000000009e/3a0a0a0a-0000-4000-8000-00000000003a"])
+        #expect(chat.listedIn == ["1d2c3b4a-0000-4000-8000-000000000001/d60c0c0c-0000-4000-8000-0000000000d6"])
         #expect(chat.removeWaits == false)
         #expect(pending.profiles.first?.chats[1].title == nil)
         #expect(pending.profiles.first?.chats[1].removeWaits == true)
@@ -231,12 +231,12 @@ struct DecodingTests {
 
         let everything = pending.profiles[0]
         // What waits for the desktop app needs no decision, so it is not counted as one.
-        #expect(everything.waiting.map(\.reason) == [.appOpen, .chatRunning, .environments])
+        #expect(everything.waiting.map(\.reason) == [.appOpen, .chatHeld, .environments])
         #expect(everything.waiting.map(\.changes) == [12, 1, 2])
-        #expect(everything.waiting[0].account == "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d")
+        #expect(everything.waiting[0].account == "9eee66ff-0000-4000-8000-00000000009e/3a0a0a0a-0000-4000-8000-00000000003a")
         #expect(SyncPending.waitingSentences(everything.waiting) == [
             "12 changes wait until the Claude app is quit or switched to another organization",
-            "1 change waits until the chat has stopped running in the Claude app",
+            "1 change waits until the Claude app is quit: it still holds that chat from an organization it left",
             "2 environment changes wait until the Claude app is quit",
         ])
         #expect(SyncPending.waitingSentences([everything.waiting[0], everything.waiting[0]])
@@ -279,8 +279,8 @@ struct DecodingTests {
         #expect(conflict.differences == "folders, model and folder settings")
         #expect(conflict.alsoChanges == ["infra hotfix", "Infra docs"])
         #expect(conflict.versions.map(\.accounts) == [
-            ["9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d"],
-            ["1d2c3b4a-0000-4000-8000-000000000001/d68212da-94ca-4311-9743-1c72b0f9362b"],
+            ["9eee66ff-0000-4000-8000-00000000009e/3a0a0a0a-0000-4000-8000-00000000003a"],
+            ["1d2c3b4a-0000-4000-8000-000000000001/d60c0c0c-0000-4000-8000-0000000000d6"],
         ])
         #expect(conflict.versions.map(\.environment.lastUsed) == [date("2026-11-30T09:12:00Z"), date("2026-11-09T16:40:00Z")])
         #expect(conflict.versions.map(\.environment.model) == ["claude-opus-5-5", "claude-sonnet-5-5"])

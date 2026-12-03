@@ -581,7 +581,7 @@ pub fn plan(
                     }),
                     environment: None,
                     waits: in_use(&file.account),
-                    running: false,
+                    parked: false,
                     changed: Vec::new(),
                 });
             }
@@ -755,7 +755,7 @@ pub fn plan(
                 // The app reads a list once, when it opens it, and writes its own copy back
                 // over any change, so every change to a list it holds waits.
                 waits: in_use(&file.account),
-                running: false,
+                parked: false,
                 changed,
             });
         }

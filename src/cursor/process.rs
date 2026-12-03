@@ -16,6 +16,12 @@ pub struct ProcessInfo {
 
 pub trait ProcessSource: Send + Sync {
     fn processes(&self) -> Result<Vec<ProcessInfo>>;
+
+    /// Whether a process with this id runs. Reading the whole table answers it; a source
+    /// that can ask about one process does that instead, as it is asked every second.
+    fn alive(&self, pid: u32) -> Result<bool> {
+        Ok(self.processes()?.iter().any(|process| process.pid == pid))
+    }
 }
 
 pub struct NativeProcesses;
@@ -55,6 +61,20 @@ impl ProcessSource for NativeProcesses {
             );
         }
         Ok(list)
+    }
+
+    fn alive(&self, pid: u32) -> Result<bool> {
+        if !sysinfo::IS_SUPPORTED_SYSTEM {
+            bail!("this platform has no supported process table");
+        }
+        let pid = sysinfo::Pid::from_u32(pid);
+        let mut system = System::new();
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        Ok(system.process(pid).is_some())
     }
 }
 

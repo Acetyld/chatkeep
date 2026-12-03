@@ -8,16 +8,16 @@
       "data": {
         "accounts": [
           {
-            "account": "310c27f1-df40-42ae-b1c7-e12574811802",
-            "label": "310c27f1",
+            "account": "31aa22bb-0000-4000-8000-000000000031",
+            "label": "31aa22bb",
             "name": null,
             "email": null,
-            "organization": "d68212da-94ca-4311-9743-1c72b0f9362b",
-            "member": "310c27f1-df40-42ae-b1c7-e12574811802/d68212da-94ca-4311-9743-1c72b0f9362b",
+            "organization": "d60c0c0c-0000-4000-8000-0000000000d6",
+            "member": "31aa22bb-0000-4000-8000-000000000031/d60c0c0c-0000-4000-8000-0000000000d6",
             "chats": 79,
             "on_disk": 79,
             "signed_in": false,
-            "dir": "/Users/me/Library/Application Support/Claude/claude-code-sessions/310c27f1-df40-42ae-b1c7-e12574811802/d68212da-94ca-4311-9743-1c72b0f9362b"
+            "dir": "/Users/me/Library/Application Support/Claude/claude-code-sessions/31aa22bb-0000-4000-8000-000000000031/d60c0c0c-0000-4000-8000-0000000000d6"
           }
         ]
       }

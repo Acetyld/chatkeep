@@ -286,15 +286,22 @@ impl Home {
         ]
     }
 
+    /// A line an earlier run of the app left in its log. With it the log shows everything the
+    /// app did since it started.
+    pub fn earlier_run() -> (i64, String) {
+        (APP_START - 3600, "App is quitting".to_string())
+    }
+
     /// The desktop app runs and has `organization` of `account` open: its settings and its
     /// log both say so.
     pub fn app_open_with(&mut self, account: &str, organization: &str) {
         self.app_started(7, account, APP_START);
-        let lines: Vec<(i64, String)> = self
-            .load_lines(account, organization)
-            .into_iter()
-            .map(|line| (APP_START + 1, line))
-            .collect();
+        let mut lines = vec![Self::earlier_run()];
+        lines.extend(
+            self.load_lines(account, organization)
+                .into_iter()
+                .map(|line| (APP_START + 1, line)),
+        );
         self.app_log("main.log", &lines);
     }
 

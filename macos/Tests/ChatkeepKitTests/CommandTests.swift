@@ -43,10 +43,10 @@ struct CommandTests {
     @Test func writesWithoutAPreview() {
         #expect(CLI.queueAdd(["mv", "-y", "--", "/a", "/b"]).argv
             == ["--json", "queue", "add", "--", "mv", "-y", "--", "/a", "/b"])
-        #expect(CLI.nameAccount("310c27f1", name: "work").argv
-            == ["--json", "claude", "accounts", "name", "--", "310c27f1", "work"])
-        #expect(CLI.clearAccountName("310c27f1").argv
-            == ["--json", "claude", "accounts", "name", "--clear", "--", "310c27f1"])
+        #expect(CLI.nameAccount("31aa22bb", name: "work").argv
+            == ["--json", "claude", "accounts", "name", "--", "31aa22bb", "work"])
+        #expect(CLI.clearAccountName("31aa22bb").argv
+            == ["--json", "claude", "accounts", "name", "--clear", "--", "31aa22bb"])
         #expect(CLI.decideSync("work", decisions: ["b2": .remove, "a1": .remove, "c3": .keep, "d4": .restore]).command(.preview).argv
             == ["--json", "claude", "sync", "decide", "-n", "--remove=a1", "--remove=b2", "--keep=c3", "--restore=d4", "--", "work"])
         #expect(CLI.decideSync("work", decisions: ["c3": .keep]).command(.apply).changesData)
@@ -152,10 +152,10 @@ struct CommandTests {
     }
 
     @Test func claudeCommands() {
-        #expect(CLI.copyAccountChats(from: "310c27f1").command(.preview).argv
-            == ["--json", "claude", "accounts", "cp", "-n", "--", "310c27f1"])
-        #expect(CLI.copyAccountChats(from: "310c27f1", to: "447c80ba").command(.apply).argv
-            == ["--json", "claude", "accounts", "cp", "-y", "--", "310c27f1", "447c80ba"])
+        #expect(CLI.copyAccountChats(from: "31aa22bb").command(.preview).argv
+            == ["--json", "claude", "accounts", "cp", "-n", "--", "31aa22bb"])
+        #expect(CLI.copyAccountChats(from: "31aa22bb", to: "44cc44dd").command(.apply).argv
+            == ["--json", "claude", "accounts", "cp", "-y", "--", "31aa22bb", "44cc44dd"])
         #expect(CLI.pruneAccounts().command(.preview).argv == ["--json", "claude", "accounts", "prune", "-n"])
         #expect(CLI.clearClaudeCache().command(.apply).argv == ["--json", "claude", "cache", "clear", "-y"])
         #expect(CLI.sync().command(.preview).argv == ["--json", "claude", "sync", "-n"])
