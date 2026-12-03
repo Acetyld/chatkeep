@@ -244,11 +244,11 @@ struct SyncDecisionsSheet: View {
             ForEach(chats) { chat in
                 Picker(selection: binding(for: chat)) {
                     Text("Decide later").tag(Choice.later)
-                    Text("Remove from \(app.accounts.labels(for: chat.listedIn))")
+                    Text("Remove from \(app.accounts.shortLabels(for: chat.listedIn))")
                         .tag(Choice.decided(.remove))
                         .selectionDisabled(chat.waits(for: .remove))
-                    Text("Keep in \(app.accounts.labels(for: chat.listedIn))").tag(Choice.decided(.keep))
-                    Text("Put back in \(app.accounts.labels(for: chat.deletedIn))")
+                    Text("Keep in \(app.accounts.shortLabels(for: chat.listedIn))").tag(Choice.decided(.keep))
+                    Text("Put back in \(app.accounts.shortLabels(for: chat.deletedIn))")
                         .tag(Choice.decided(.restore))
                         .selectionDisabled(chat.waits(for: .restore))
                 } label: {
@@ -262,6 +262,7 @@ struct SyncDecisionsSheet: View {
                         Text(detail(for: chat))
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .help(detail(for: chat, everyName: true))
                         if chat.waits(for: .restore) {
                             Text("The Claude app is open. Quit it to remove or put back this environment.")
                                 .font(.caption)
@@ -301,7 +302,7 @@ struct SyncDecisionsSheet: View {
                             Text("Decide later").tag(ConflictChoice.later)
                             ForEach(conflict.versions, id: \.self) { version in
                                 if let account = version.accounts.first {
-                                    Text("Use the one from \(app.accounts.labels(for: version.accounts))")
+                                    Text("Use the one from \(app.accounts.shortLabels(for: version.accounts))")
                                         .tag(ConflictChoice.decided(.use(account: account)))
                                         .selectionDisabled(conflict.waits)
                                 }
@@ -347,8 +348,10 @@ struct SyncDecisionsSheet: View {
     }
 
     /// Where it was deleted and where it is still listed; for an environment also what it holds.
-    private func detail(for chat: SyncPending.Chat) -> String {
-        let places = "Deleted in \(app.accounts.labels(for: chat.deletedIn)) · still listed in \(app.accounts.labels(for: chat.listedIn))"
+    /// Two accounts by name and the rest counted, or, for the tooltip, every account by name.
+    private func detail(for chat: SyncPending.Chat, everyName: Bool = false) -> String {
+        let names = everyName ? app.accounts.labels(for:) : app.accounts.shortLabels(for:)
+        let places = "Deleted in \(names(chat.deletedIn)) · still listed in \(names(chat.listedIn))"
         guard let brief = chat.environment?.brief, !brief.isEmpty else { return places }
         return "\(places) · \(brief)"
     }
@@ -368,7 +371,7 @@ struct SyncDecisionsSheet: View {
     private func usage(of conflict: SyncPending.Conflict) -> String? {
         guard conflict.versions.contains(where: { $0.environment.lastUsed != nil }) else { return nil }
         return conflict.versions.enumerated().map { index, version in
-            let who = app.accounts.labels(for: version.accounts)
+            let who = app.accounts.shortLabels(for: version.accounts)
             guard let used = version.environment.lastUsed else {
                 return index == 0 ? "\(who) never used it" : "\(who) never"
             }
@@ -444,6 +447,12 @@ struct SyncProfileSheet: View {
             : CLI.setSyncProfile(name, accounts: members)
     }
 
+    /// The sheet shows its Back button where the count of picked accounts stands.
+    private var isFailed: Bool {
+        if case .failed = flow.stage { return true }
+        return false
+    }
+
     var body: some View {
         WriteSheet(
             title: adding ? "Add Accounts to \(name)" : (existingName == nil ? "New Sync Profile" : "Choose Accounts for \(name)"),
@@ -465,33 +474,16 @@ struct SyncProfileSheet: View {
                     }
                 }
             }
-            Section {
-                if choices.isEmpty {
-                    Text(adding ? "Every account is already in this profile." : "The desktop app has no accounts on this Mac.")
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(choices) { account in
-                    Toggle(isOn: Binding(
-                        get: { picked.contains(account.member) },
-                        set: { if $0 { picked.insert(account.member) } else { picked.remove(account.member) } }
-                    )) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(account.label)
-                            Text([account.email, "\(account.chats) chats", account.signedIn ? "signed in" : nil].compactMap(\.self).joined(separator: ", "))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            } header: {
-                HStack(spacing: 4) {
-                    Text("Accounts")
-                    HelpTip(text: adding
-                        ? "Pick at least one. It gets the same chats, scheduled tasks and environments as the profile."
-                        : "Pick at least two. They get the same chats, scheduled tasks and environments.")
-                }
-            }
+            AccountPicker(
+                choices: choices,
+                picked: $picked,
+                help: adding
+                    ? "Pick at least one. It gets the same chats, scheduled tasks and environments as the profile."
+                    : "Pick at least two. They get the same chats, scheduled tasks and environments.",
+                emptyText: adding ? "Every account is already in this profile." : "The desktop app has no accounts on this Mac."
+            )
         }
+        .pickedCount(AccountPicking.summary(picked: picked, among: choices), hidden: isFailed)
         .task {
             if !app.accounts.list.hasLoaded { app.accounts.loadAll() }
         }
