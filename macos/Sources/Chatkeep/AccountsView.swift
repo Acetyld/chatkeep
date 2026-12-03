@@ -36,11 +36,20 @@ final class AccountsModel {
     }
 
     func loadAll() {
-        list.load(CLI.accounts(), with: runner) { $0.data }
+        loadList()
         profiles.load(CLI.syncProfiles(), with: runner) { $0.data }
         loadAuto()
         loadPending()
     }
+
+    /// The accounts and what the Claude app has open, read again so the Claude App column and the
+    /// To Do cards follow the app.
+    func loadList() {
+        list.load(CLI.accounts(), with: runner) { $0.data }
+    }
+
+    /// What the Claude app has open; `nil` until the list is read, and from an older tool.
+    var app: AccountList.App? { list.value?.app }
 
     func loadPending() {
         pending.load(CLI.syncPending(), with: runner) { $0.data }
@@ -385,11 +394,14 @@ struct AccountsView: View {
             }
             .width(min: 110, ideal: 170)
             TableColumn("Claude App") { account in
-                if account.signedIn {
-                    Pill(text: "Signed in", color: .accentColor)
-                        .help("The Claude app is signed in with this account.")
+                let presence = ClaudeAppPresence.of(account, app: model.app)
+                if presence.isHighlighted {
+                    Pill(text: presence.text, color: .accentColor)
+                        .help(presence.help)
                 } else {
-                    Text("Signed out").foregroundStyle(.secondary)
+                    Text(presence.text)
+                        .foregroundStyle(.secondary)
+                        .help(presence.help)
                 }
             }
             .width(min: 90, ideal: 130)
@@ -459,27 +471,17 @@ struct AccountsView: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
-            Button("Name", systemImage: "pencil") {
+            ToolbarIconButton("Name", systemImage: "pencil", problem: model.nameProblem) {
                 if let account = model.selectedAccount { model.startRenaming(account) }
             }
-            .disabled(model.nameProblem != nil)
-            .help(model.nameProblem ?? "Name")
-            Button("Copy Chats", systemImage: "doc.on.doc") {
+            ToolbarIconButton("Copy Chats", systemImage: "doc.on.doc", problem: model.selectedCopyChatsProblem) {
                 app.present(.copyAccountChats(from: model.selectedAccount))
             }
-            .disabled(model.selectedCopyChatsProblem != nil)
-            .help(model.selectedCopyChatsProblem ?? "Copy Chats")
-            Button("Refresh", systemImage: "arrow.clockwise") { model.loadAll() }
-                .help("Refresh")
+            ToolbarIconButton("Refresh", systemImage: "arrow.clockwise") { model.loadAll() }
         }
         ToolbarGap()
         ToolbarItem(placement: .primaryAction) {
-            Button("Sync Now", systemImage: "arrow.triangle.2.circlepath") { app.present(.syncNow(profile: nil)) }
-                .labelStyle(.iconOnly)
-                .primaryActionStyle()
-                .buttonBorderShape(.circle)
-                .disabled(model.syncNowProblem != nil)
-                .help(model.syncNowProblem ?? "Sync Now")
+            SyncNowToolbarButton(problem: model.syncNowProblem) { app.present(.syncNow(profile: nil)) }
         }
     }
 }

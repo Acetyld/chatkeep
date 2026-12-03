@@ -25,19 +25,24 @@ struct TodoInClaudeView: View {
             .pageTitle("To Do in Claude", help: "Steps that only you can take in Claude, per account")
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
-                    Button("Refresh", systemImage: "arrow.clockwise") { model.loadAll() }
-                        .help("Read connectors, plugins and the steps in Claude again")
+                    Button("Refresh", systemImage: "arrow.clockwise") {
+                        model.loadAll()
+                        // What the Claude app has open sets the state of each card.
+                        app.accounts.loadList()
+                    }
+                    .help("Read connectors, plugins, the steps in Claude and what the Claude app has open again")
                 }
             }
             .task {
                 if !model.hasLoadedTodo { model.loadTodo() }
-                // The cards show each account's e-mail address.
+                // The cards show each account's e-mail address, and whether the Claude app has it open.
                 if !app.accounts.list.hasLoaded { app.accounts.loadAll() }
             }
     }
 
     @ViewBuilder
     private func content(_ todo: TodoList) -> some View {
+        let claudeApp = app.accounts.app
         if model.isLoadingTodo, todo.count == 0 {
             LoadingView(text: "Working out what differs…")
         } else if model.hasLoadedTodo, todo.count == 0, todo.unknownAccounts.isEmpty {
@@ -53,17 +58,18 @@ struct TodoInClaudeView: View {
                         NoticeBanner(
                             kind: .wait,
                             title: Self.bannerTitle(steps: todo.count, accounts: todo.open.count),
-                            text: "Chatkeep cannot add a connector or plugin to an account. Each step opens the right page; in the browser the name and address of a connector are filled in, so you only click Connect."
+                            text: TodoBanner.text(app: claudeApp)
                         )
                     }
                     let open = todo.open
                     let folds = TodoFolding.folds(open)
-                    // The account the Claude app has open is not known yet: nil unfolds the first.
-                    let unfolded = TodoFolding.initiallyUnfolded(open, openAccount: nil)
+                    let unfolded = TodoFolding.initiallyUnfolded(open, openAccount: ClaudeAppOpen.account(claudeApp))
                     ForEach(open) { account in
                         TodoCard(
                             account: account,
                             email: email(of: account),
+                            state: TodoAccountState.of(account, app: claudeApp),
+                            claudeApp: claudeApp,
                             folding: folds ? Binding(
                                 get: { folding[account.member] ?? unfolded.contains(account.member) },
                                 set: { folding[account.member] = $0 }
@@ -104,6 +110,10 @@ struct TodoInClaudeView: View {
 struct TodoCard: View {
     let account: TodoList.Account
     let email: String?
+    /// Whether Open in Claude shows this account.
+    let state: TodoAccountState
+    /// What the Claude app has open; `nil` from an older tool.
+    let claudeApp: AccountList.App?
     /// Whether the card shows its steps; `nil` when it does not fold, with one or two accounts.
     var folding: Binding<Bool>?
 
@@ -120,7 +130,7 @@ struct TodoCard: View {
                 }
                 .buttonStyle(.plain)
                 .help(isUnfolded ? "Hide the steps of \(account.label)" : "Show the steps of \(account.label)")
-                .accessibilityLabel("\(account.label), \(account.signedIn ? "Signed in" : "Switch to this account first"), \(account.items.count) to do")
+                .accessibilityLabel("\(account.label), \(state.text), \(account.items.count) to do")
                 .accessibilityValue(isUnfolded ? "Unfolded" : "Folded")
                 .accessibilityHint(isUnfolded ? "Hides the steps" : "Shows the steps")
             } else {
@@ -129,7 +139,7 @@ struct TodoCard: View {
             if isUnfolded {
                 ForEach(Array(account.items.enumerated()), id: \.offset) { _, item in
                     Divider()
-                    TodoRow(item: item, account: account)
+                    TodoRow(item: item, account: account, opensThisAccount: state.opensThisAccount)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 9)
                 }
@@ -155,12 +165,12 @@ struct TodoCard: View {
             if let email {
                 Text(email).foregroundStyle(.secondary).lineLimit(1)
             }
-            if account.signedIn {
-                Pill(text: "Signed in", color: .accentColor)
-                    .help("The Claude app is signed in with this account, so Open in Claude shows its settings.")
+            if state.opensThisAccount {
+                Pill(text: state.text, color: .accentColor)
+                    .help(state.help(label: account.label, app: claudeApp))
             } else {
-                Pill(text: "Switch to this account first", color: Theme.warning, systemImage: "exclamationmark.triangle.fill")
-                    .help("The pages open for the account that is signed in. Switch to \(account.label) in the Claude app or in the browser first.")
+                Pill(text: state.text, color: Theme.warning, systemImage: "exclamationmark.triangle.fill")
+                    .help(state.help(label: account.label, app: claudeApp))
             }
             Spacer(minLength: 0)
             Text("\(account.items.count) to do").foregroundStyle(.secondary)
@@ -175,6 +185,8 @@ struct TodoCard: View {
 struct TodoRow: View {
     let item: TodoList.Item
     let account: TodoList.Account
+    /// Whether Open in Claude shows this account, so the tooltips need not say to switch first.
+    let opensThisAccount: Bool
 
     var body: some View {
         HStack(spacing: 12) {
@@ -208,13 +220,13 @@ struct TodoRow: View {
             }
             .secondaryActionStyle()
             .disabled(item.webLink == nil)
-            .help(item.webLink == nil ? "This step has no page on claude.ai to open." : openHelp("Opens the page on claude.ai."))
+            .help(item.webLink == nil ? "This step has no page on claude.ai to open." : openHelp("Opens the page on claude.ai.", shows: "the account the browser is signed in with"))
             Button("Open in Claude") {
                 if let link = item.appLink { NSWorkspace.shared.open(link) }
             }
             .primaryActionStyle()
             .disabled(item.appLink == nil)
-            .help(item.appLink == nil ? "This step has no page in the Claude app to open." : openHelp("Opens the page in the Claude app."))
+            .help(item.appLink == nil ? "This step has no page in the Claude app to open." : openHelp("Opens the page in the Claude app.", shows: "the account the Claude app has open"))
         }
         .controlSize(.small)
         .contextMenu {
@@ -228,7 +240,7 @@ struct TodoRow: View {
         return "Copy the address, to paste it in Claude"
     }
 
-    private func openHelp(_ what: String) -> String {
-        account.signedIn ? what : "\(what) It shows the account that is signed in, so switch to \(account.label) first."
+    private func openHelp(_ what: String, shows whose: String) -> String {
+        opensThisAccount ? what : "\(what) It shows \(whose), so switch to \(account.label) first."
     }
 }
