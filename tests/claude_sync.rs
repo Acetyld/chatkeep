@@ -2389,17 +2389,59 @@ fn a_differing_task_in_a_list_the_app_cannot_read_is_listed_as_left_alone() {
     run(&home, false);
     write_tasks(&b_dir, &[task("mail", "0 9 * * *", None), broken], 300);
     run(&home, false);
+    // The app reads B's list as empty, so what B holds is not known.
     assert_eq!(
         task_item(&home, "task:mail"),
         (
             sync::ItemStatus::LeftAlone,
-            vec![sync::Holding::Listed, sync::Holding::Differs]
+            vec![sync::Holding::Listed, sync::Holding::Unknown]
         )
     );
 }
 
 #[test]
-fn a_task_copy_that_only_ran_at_another_time_is_in_sync_where_the_sync_leaves_it_alone() {
+fn every_task_in_a_list_the_app_cannot_read_is_unknown_and_the_sync_leaves_it() {
+    let home = Home::new();
+    let mut broken = task("other", "0 1 * * *", None);
+    broken["cronExpression"] = json!(5);
+    let (a_dir, b_dir) = two_task_lists(
+        &home,
+        &[
+            task("mail", "0 12 * * *", None),
+            task("only-a", "0 3 * * *", None),
+        ],
+        &[],
+    );
+    run(&home, false);
+    let mail = read_tasks(&b_dir)["scheduledTasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|task| task["id"] == "mail")
+        .cloned()
+        .unwrap();
+    write_tasks(&b_dir, &[mail, broken], 300);
+    let a_before = fs::read(a_dir.join(TASKS)).unwrap();
+    let b_before = fs::read(b_dir.join(TASKS)).unwrap();
+    // A copy B holds alike, and a task B does not hold: B's list says nothing the app sees.
+    for key in ["task:mail", "task:only-a"] {
+        assert_eq!(
+            task_item(&home, key),
+            (
+                sync::ItemStatus::LeftAlone,
+                vec![sync::Holding::Listed, sync::Holding::Unknown]
+            ),
+            "{key}"
+        );
+    }
+    // Only the read changed: the sync still leaves both lists as they are.
+    run(&home, false);
+    assert_eq!(fs::read(a_dir.join(TASKS)).unwrap(), a_before);
+    assert_eq!(fs::read(b_dir.join(TASKS)).unwrap(), b_before);
+}
+
+#[test]
+fn a_task_copy_that_only_ran_at_another_time_is_in_sync_only_where_the_app_reads_the_list() {
     // B's list cannot be read, and B's copy only has an older last run.
     let home = Home::new();
     let mut broken = task("other", "0 1 * * *", None);
@@ -2413,11 +2455,12 @@ fn a_task_copy_that_only_ran_at_another_time_is_in_sync_where_the_sync_leaves_it
     let mut older = first_task(&b_dir);
     older["lastRunAt"] = json!("2026-11-20T11:09:30.230Z");
     write_tasks(&b_dir, &[older, broken], 300);
+    // The app reads B's list as empty, so B's copy is not known, whatever its run times.
     assert_eq!(
         task_item(&home, "task:mail"),
         (
-            sync::ItemStatus::InSync,
-            vec![sync::Holding::Listed, sync::Holding::Listed]
+            sync::ItemStatus::LeftAlone,
+            vec![sync::Holding::Listed, sync::Holding::Unknown]
         )
     );
 
@@ -3787,6 +3830,160 @@ mod environments {
             format!("{err:#}").contains("no environment \"env:api\" differs"),
             "{err:#}"
         );
+    }
+
+    /// A and B hold `Api` alike, and `Api tests` too unless the two folders differ.
+    fn api_and_api_tests(home: &Home, tests_a: &str, tests_b: &str) {
+        setup(
+            home,
+            vec![
+                api("a1", "/work/api", 2000),
+                page::local("a2", "Api tests", tests_a, 3000),
+            ],
+            vec![
+                api("b1", "/work/api", 2000),
+                page::local("b2", "Api tests", tests_b, 2000),
+            ],
+        );
+        run(home, false);
+    }
+
+    /// `Api tests` was deleted in A and waits for a decision; `env:api` waits for none, as a
+    /// key that went stale would.
+    fn api_tests_deleted_in_a(home: &Home) {
+        api_and_api_tests(home, "/work/tests", "/work/tests");
+        page::delete(home, A, "Api tests");
+        let waiting: Vec<String> = planned(home)
+            .pending()
+            .iter()
+            .map(|chat| chat.chat.clone())
+            .collect();
+        assert_eq!(waiting, ["env:api tests"]);
+    }
+
+    #[test]
+    fn a_stale_key_to_remove_matches_the_start_of_another_without_exact() {
+        let home = Home::new();
+        api_tests_deleted_in_a(&home);
+        cli(
+            &home,
+            &[
+                "claude", "sync", "decide", "work", "--remove", "env:api", "-y",
+            ],
+        )
+        .unwrap();
+        assert_eq!(page::names(&home, B), ["Api"]);
+    }
+
+    #[test]
+    fn with_exact_a_stale_key_to_remove_is_an_error_that_changes_nothing() {
+        let home = Home::new();
+        api_tests_deleted_in_a(&home);
+        let before = (records(&home), log_text(&home));
+        let err = cli(
+            &home,
+            &[
+                "claude", "sync", "decide", "work", "--exact", "--remove", "env:api", "-y",
+            ],
+        )
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains(
+                "no chat, scheduled task or environment \"env:api\" waits for a decision"
+            ),
+            "{err:#}"
+        );
+        assert_eq!(page::names(&home, B), ["Api", "Api tests"]);
+        assert_eq!((records(&home), log_text(&home)), before);
+        assert_eq!(planned(&home).pending().len(), 1);
+
+        // Its full key matches.
+        cli(
+            &home,
+            &[
+                "claude",
+                "sync",
+                "decide",
+                "work",
+                "--exact",
+                "--remove",
+                "env:api tests",
+                "-y",
+            ],
+        )
+        .unwrap();
+        assert_eq!(page::names(&home, B), ["Api"]);
+    }
+
+    #[test]
+    fn a_stale_key_to_use_matches_the_start_of_another_without_exact() {
+        let home = Home::new();
+        api_and_api_tests(&home, "/work/a", "/work/b");
+        let keys: Vec<String> = planned(&home)
+            .conflicts
+            .iter()
+            .map(|conflict| conflict.key.clone())
+            .collect();
+        assert_eq!(keys, ["env:api tests"]);
+        cli(
+            &home,
+            &[
+                "claude",
+                "sync",
+                "decide",
+                "work",
+                "--use",
+                "env:api=aaaa",
+                "-y",
+            ],
+        )
+        .unwrap();
+        assert_eq!(cwd(&home, B, "Api tests"), json!("/work/a"));
+    }
+
+    #[test]
+    fn with_exact_a_stale_key_or_the_start_of_an_account_to_use_is_an_error_that_changes_nothing() {
+        let home = Home::new();
+        api_and_api_tests(&home, "/work/a", "/work/b");
+        let before = (records(&home), log_text(&home));
+        for pick in [
+            format!("env:api={A_ORG}"),
+            // The key is exact, the account only the start of an id.
+            "env:api tests=aaaa".to_string(),
+        ] {
+            let err = cli(
+                &home,
+                &[
+                    "claude", "sync", "decide", "work", "--exact", "--use", &pick, "-y",
+                ],
+            )
+            .unwrap_err();
+            let said = format!("{err:#}");
+            assert!(
+                said.contains("no environment \"env:api\" differs")
+                    || said.contains("no account aaaa holds a version of environment Api tests"),
+                "{pick}: {said}"
+            );
+            assert_eq!(cwd(&home, B, "Api tests"), json!("/work/b"), "{pick}");
+            assert_eq!((records(&home), log_text(&home)), before, "{pick}");
+        }
+
+        // The full key with a full account/organization, or a full account id, matches.
+        cli(
+            &home,
+            &[
+                "claude",
+                "sync",
+                "decide",
+                "work",
+                "--exact",
+                "--use",
+                &format!("env:api tests={A}"),
+                "-y",
+            ],
+        )
+        .unwrap();
+        assert_eq!(cwd(&home, B, "Api tests"), json!("/work/a"));
     }
 
     #[test]

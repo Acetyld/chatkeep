@@ -65,9 +65,9 @@ pub fn perform(rt: &claude::Runtime, command: Command) -> Result<Value> {
                 ..
             }) => items(rt, args.profile.as_deref()),
             ClaudeCommand::Sync(cli::SyncArgs {
-                action: Some(SyncAction::RestoreEnvironments(_)),
+                action: Some(SyncAction::RestoreEnvironments(args)),
                 ..
-            }) => restore_environments(rt),
+            }) => restore_environments(rt, args.backup.as_deref()),
             command => finished(claude_cmd::perform(
                 rt,
                 Command::Claude(cli::ClaudeArgs { command }),
@@ -238,14 +238,25 @@ fn account_list(rt: &claude::Runtime) -> Result<Value> {
     let listings = accounts::listings(&rt.layout)?;
     let known = accounts::known_sessions(rt)?;
     let book = identity::book(rt)?;
-    let app = sync::open_app(rt)?;
-    Ok(json!({
-        "app": {
+    // The accounts are listed also when the processes cannot be looked at: then whether the
+    // app runs, and what it has open, is not known. A sync still refuses to run so.
+    let app = match sync::open_app(rt) {
+        Ok(app) => json!({
             "running": app.running,
             "open": app.open,
             // Quit means nothing is open; running without an `open` means the log does not say.
             "open_known": !app.running || app.open.is_some(),
-        },
+            "error": Value::Null,
+        }),
+        Err(err) => json!({
+            "running": Value::Null,
+            "open": Value::Null,
+            "open_known": false,
+            "error": format!("{err:#}"),
+        }),
+    };
+    Ok(json!({
+        "app": app,
         "accounts": listings.iter().map(|listing| {
             let mut value = person(&book, &listing.account);
             if let Some(object) = value.as_object_mut() {
@@ -573,13 +584,14 @@ fn items(rt: &claude::Runtime, name: Option<&str>) -> Result<Value> {
 
 /// The report of putting a backup of the app's page storage back, with the backup itself:
 /// where it is, when it was taken, and where what it replaced is kept.
-fn restore_environments(rt: &claude::Runtime) -> Result<Value> {
-    let (report, backup) = sync::restore_environments(rt)?;
+fn restore_environments(rt: &claude::Runtime, expected: Option<&str>) -> Result<Value> {
+    let (report, backup) = sync::restore_environments(rt, expected)?;
     let mut value = shape::report("Restore environments (Claude Code)", &report);
     if let Some(object) = value.as_object_mut() {
         object.insert(
             "backup".to_string(),
             json!({
+                "id": backup.id,
                 "path": shape::path(&backup.path),
                 "taken_at": backup.taken_at.and_then(|at| shape::rfc3339(&at.to_rfc3339())),
                 "kept_path": backup.kept.as_deref().map(shape::path),

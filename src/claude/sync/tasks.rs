@@ -876,7 +876,11 @@ fn items(
         let accounts = listings
             .iter()
             .map(|(account, _)| {
-                let file = file_of(account).filter(|_| !unread.contains(&account.as_str()));
+                // The app reads a list with a task it rejects as empty, so what such a list
+                // holds is not known any more than of a list that cannot be read at all.
+                let file = file_of(account)
+                    .filter(|_| !unread.contains(&account.as_str()))
+                    .filter(|file| file.broken.is_none());
                 let Some(file) = file else {
                     return ItemAccount::holding(account, Holding::Unknown);
                 };
