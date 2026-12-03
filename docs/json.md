@@ -799,8 +799,17 @@ One result, `tool: "claude"`. `data`: `enabled` (false with `CHATKEEP_NO_INDEX`)
 
 `chatkeep claude accounts ls --json`
 
-One result, `tool: "claude"`. `data` is `{"accounts": [...]}`, one row per organization of each
-desktop app account:
+One result, `tool: "claude"`. `data` is `{"app": {...}, "accounts": [...]}`. `app` says what the
+desktop app has open, by the same look at its processes, settings and log that a sync takes
+before it lets a change wait:
+
+| Field        | Type           | Meaning                                                                                                                                                                                    |
+| ------------ | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `running`    | bool           | The desktop app runs.                                                                                                                                                                      |
+| `open`       | string or null | The `account/organization` it has open, when its settings and its log say so beyond doubt. Null while it is quit, and while it runs and that is not known.                                 |
+| `open_known` | bool           | Whether `open` can be believed: true while the app is quit (nothing is open) and when `open` is set; false while it runs and its log does not say, so any list of its account may be open. |
+
+`accounts` has one row per organization of each desktop app account:
 
 | Field          | Type           | Meaning                                                                             |
 | -------------- | -------------- | ----------------------------------------------------------------------------------- |
@@ -824,6 +833,11 @@ desktop app account:
     {
       "tool": "claude",
       "data": {
+        "app": {
+          "running": true,
+          "open": "31aa22bb-0000-4000-8000-000000000031/d60c0c0c-0000-4000-8000-0000000000d6",
+          "open_known": true
+        },
         "accounts": [
           {
             "account": "31aa22bb-0000-4000-8000-000000000031",

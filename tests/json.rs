@@ -641,6 +641,73 @@ fn claude_accounts_and_sync_profiles_are_listed() {
     assert!(body["results"][0]["data"]["entries"].is_array());
 }
 
+/// The `app` part of `claude accounts ls`, as the given home is now.
+fn app_of(home: &claude_home::Home) -> Value {
+    let tools = Tools::new(None, Some(home.rt.clone()));
+    let body = ok(&tools, &["claude", "accounts", "ls", "--json"]);
+    body["results"][0]["data"]["app"].clone()
+}
+
+#[test]
+fn claude_accounts_ls_says_the_app_is_quit() {
+    let home = claude_home::Home::new();
+    two_accounts(&home);
+    let app = app_of(&home);
+    assert_eq!(app["running"], false);
+    assert!(app["open"].is_null());
+    // Nothing is open while the app is quit: that is known.
+    assert_eq!(app["open_known"], true);
+}
+
+#[test]
+fn claude_accounts_ls_names_the_list_the_app_has_open() {
+    let mut home = claude_home::Home::new();
+    two_accounts(&home);
+    home.app_open_with(ACCOUNT_B, "org-b");
+    let app = app_of(&home);
+    assert_eq!(app["running"], true);
+    assert_eq!(app["open"], format!("{ACCOUNT_B}/org-b"));
+    assert_eq!(app["open_known"], true);
+}
+
+#[test]
+fn claude_accounts_ls_says_when_the_open_list_is_not_known() {
+    // The app runs, but its log does not say which organization it loaded.
+    let mut home = claude_home::Home::new();
+    two_accounts(&home);
+    home.app_started(7, ACCOUNT_B, claude_home::APP_START);
+    home.app_log("main.log", &[claude_home::Home::earlier_run()]);
+    let app = app_of(&home);
+    assert_eq!(app["running"], true);
+    assert!(app["open"].is_null());
+    assert_eq!(app["open_known"], false);
+
+    // A log in another account than the settings name is not believed either.
+    let mut home = claude_home::Home::new();
+    two_accounts(&home);
+    home.app_started(7, ACCOUNT_B, claude_home::APP_START);
+    let mut lines = vec![claude_home::Home::earlier_run()];
+    lines.extend(
+        home.load_lines(ACCOUNT_A, "org-a")
+            .into_iter()
+            .map(|line| (claude_home::APP_START + 1, line)),
+    );
+    home.app_log("main.log", &lines);
+    let app = app_of(&home);
+    assert_eq!(app["running"], true);
+    assert!(app["open"].is_null());
+    assert_eq!(app["open_known"], false);
+
+    // A note about the start of another process: the log may be of an earlier run.
+    let mut home = claude_home::Home::new();
+    two_accounts(&home);
+    home.app_open_with(ACCOUNT_B, "org-b");
+    home.running(vec![claude_home::process(8, claude_home::DESKTOP_APP)]);
+    let app = app_of(&home);
+    assert_eq!(app["running"], true);
+    assert_eq!(app["open_known"], false);
+}
+
 #[test]
 fn claude_sync_pending_and_decide_answer_in_json() {
     let home = claude_home::Home::new();

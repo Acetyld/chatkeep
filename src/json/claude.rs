@@ -238,7 +238,14 @@ fn account_list(rt: &claude::Runtime) -> Result<Value> {
     let listings = accounts::listings(&rt.layout)?;
     let known = accounts::known_sessions(rt)?;
     let book = identity::book(rt)?;
+    let app = sync::open_app(rt)?;
     Ok(json!({
+        "app": {
+            "running": app.running,
+            "open": app.open,
+            // Quit means nothing is open; running without an `open` means the log does not say.
+            "open_known": !app.running || app.open.is_some(),
+        },
         "accounts": listings.iter().map(|listing| {
             let mut value = person(&book, &listing.account);
             if let Some(object) = value.as_object_mut() {

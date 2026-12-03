@@ -1352,7 +1352,16 @@ struct AppState {
     now: i64,
 }
 
-impl AppState {
+/// One look at the desktop app: its processes, its settings, and what its log says since it
+/// started. Both the sync and [`open_app`] start from it, so they never disagree.
+struct AppLook {
+    processes: Vec<crate::cursor::process::ProcessInfo>,
+    apps: Vec<u32>,
+    settings: open::Settings,
+    look: Option<open::Look>,
+}
+
+impl AppLook {
     fn read(rt: &Runtime) -> Result<Self> {
         let processes = rt.processes.processes()?;
         let apps = live::desktop_apps(&processes);
@@ -1362,6 +1371,53 @@ impl AppState {
         } else {
             open::look(&rt.layout, &settings, &apps)
         };
+        Ok(Self {
+            processes,
+            apps,
+            settings,
+            look,
+        })
+    }
+}
+
+/// What the desktop app has open, as the sync sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenApp {
+    /// The desktop app runs.
+    pub running: bool,
+    /// The list (`account/organization`) it has open, when its settings and its log say so
+    /// beyond doubt. None while it is quit, and while it runs and that is not known.
+    pub open: Option<String>,
+}
+
+/// Whether the desktop app runs, and which account and organization it has open. The same
+/// look the sync takes before it lets a change wait; it reads and writes nothing else.
+pub fn open_app(rt: &Runtime) -> Result<OpenApp> {
+    let AppLook {
+        apps,
+        settings,
+        look,
+        ..
+    } = AppLook::read(rt)?;
+    // The log is only believed for the account the settings name (see `open::look`).
+    let open = look
+        .and_then(|look| look.organization)
+        .zip(settings.signed_in)
+        .map(|(organization, account)| format!("{account}/{}", organization.id));
+    Ok(OpenApp {
+        running: !apps.is_empty(),
+        open,
+    })
+}
+
+impl AppState {
+    fn read(rt: &Runtime) -> Result<Self> {
+        let AppLook {
+            processes,
+            apps,
+            settings,
+            look,
+        } = AppLook::read(rt)?;
         let mut running: HashMap<String, Option<i64>> = HashMap::new();
         if look.is_some() {
             for session in live::sessions(&rt.layout, &processes)? {
