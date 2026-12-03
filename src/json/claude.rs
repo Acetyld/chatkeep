@@ -432,7 +432,7 @@ fn conflict(conflict: &sync::Conflict) -> Value {
         "waits": conflict.waits,
         "differs": conflict.differs,
         "also_changes": conflict.also_changes,
-        "fingerprint": conflict.fingerprint(),
+        "fingerprint": conflict.fingerprint,
         "versions": conflict.versions.iter().map(|version| json!({
             "accounts": version.accounts,
             "environment": environment(&version.summary),

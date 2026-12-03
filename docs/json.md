@@ -1078,17 +1078,17 @@ account.
 
 Each entry of `conflicts`:
 
-| Field           | Type            | Meaning                                                                                                                                                                                                                                                                                 |
-| --------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `key`           | string          | `env:NAME`; pass it to `claude sync decide --use` or `--keep-apart`.                                                                                                                                                                                                                    |
-| `kind`          | string          | Always `environment`.                                                                                                                                                                                                                                                                   |
-| `title`         | string          | The name of the environment, as the version used last spells it.                                                                                                                                                                                                                        |
-| `agreed_before` | bool            | The accounts held one version at an earlier sync and changed it differently since.                                                                                                                                                                                                      |
-| `waits`         | bool            | Choosing a version cannot be carried out now: the desktop app is open. Keeping them apart can.                                                                                                                                                                                          |
-| `differs`       | array of string | The fields of the [environment](#environment) that are not the same in every version: `name`, `target`, `cwd`, `folders`, `folder_settings`, `model`, `effort`, `worktree`, `fast_mode`, and `other` for a difference those fields do not show.                                         |
-| `also_changes`  | array of string | Always present. The names of other environments, in any account of the profile, whose model, effort, chip level or fast mode would change when one of the versions is picked: they start in the same folder as that version in an account that would get it. Empty when there are none. |
-| `fingerprint`   | string          | What this conflict is now, as an opaque text: pass it to `claude sync decide --expect`. Equal while the conflict is the same; see below what changes it.                                                                                                                                |
-| `versions`      | array           | The versions, the one used last first. Each is `{"accounts": [...], "environment": {...}}`: the `account/organization` of every account that holds it, and the [environment](#environment) itself.                                                                                      |
+| Field           | Type            | Meaning                                                                                                                                                                                                                                                                                                        |
+| --------------- | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `key`           | string          | `env:NAME`; pass it to `claude sync decide --use` or `--keep-apart`.                                                                                                                                                                                                                                           |
+| `kind`          | string          | Always `environment`.                                                                                                                                                                                                                                                                                          |
+| `title`         | string          | The name of the environment, as the version used last spells it.                                                                                                                                                                                                                                               |
+| `agreed_before` | bool            | The accounts held one version at an earlier sync and changed it differently since.                                                                                                                                                                                                                             |
+| `waits`         | bool            | Choosing a version cannot be carried out now: the desktop app is open. Keeping them apart can.                                                                                                                                                                                                                 |
+| `differs`       | array of string | The fields of the [environment](#environment) that are not the same in every version: `name`, `target`, `cwd`, `folders`, `folder_settings`, `model`, `effort`, `worktree`, `fast_mode`, and `other` for a difference those fields do not show.                                                                |
+| `also_changes`  | array of string | Always present. The names of other environments, in any account of the profile, whose model, effort, chip level or fast mode a pick of one of the versions changes along, as the pick would carry it out: they start in the same folder as that version in an account that gets it. Empty when there are none. |
+| `fingerprint`   | string          | What this conflict is now, as an opaque text: pass it to `claude sync decide --expect`. Equal while the conflict is the same; see below what changes it.                                                                                                                                                       |
+| `versions`      | array           | The versions, the one used last first. Each is `{"accounts": [...], "environment": {...}}`: the `account/organization` of every account that holds it, and the [environment](#environment) itself.                                                                                                             |
 
 `versions` holds one version when every account that lists the environment agrees, and it cannot
 be copied to another account: an environment there starts in the same folder with another model
@@ -1097,27 +1097,32 @@ The same goes for an environment that is in `also_changes` of another one once t
 picked: its model or effort changed along, nobody chose that for it, so it is in `conflicts`
 itself until it is picked too, kept apart, or every account holds one version of it.
 
-`fingerprint` changes whenever something changes that could change what `--use` or
-`--keep-apart` does, or what this entry shows:
+`fingerprint` is worked out by the same code a decision runs. For each version, chatkeep works
+out what `claude sync decide --use KEY=ACCOUNT` with an account of that version would do, and
+what `--keep-apart KEY` would do, without writing anything. The fingerprint is a hash of all
+of that together with what this entry shows:
 
-- any setting of any version, also one that only counts as `other` in `differs`;
-- which accounts hold which version, and the order of `versions`;
-- `differs`, `waits` and `agreed_before`;
-- `also_changes`, and for each environment it names, in each account a pick would change it,
-  the model, effort, chip level and fast mode it holds now: the values a pick overwrites;
-- how every account of the profile stands to the environment: which version it holds, whether
-  it does not hold it (so a pick gives it the version), deleted it, or cannot be read (and
-  then whether it listed it at the last sync). So an account that joins or leaves the
-  profile, an account that cannot be read and can be read since (or the other way round), and
-  another member of an account all change it, as each changes which accounts a pick writes
-  to.
+- per choice, every write to the saved environments (account, add, update or removal, the
+  environment as it is written and what it replaces), the lines the run would report, and
+  every change it would make to what chatkeep records about the environments; a choice that
+  would be refused counts with the reason;
+- what is shown: the versions in their order, every setting of each (also one that only
+  counts as `other` in `differs`), the accounts that hold each, `differs`, `waits` and
+  `agreed_before`.
 
-It does not change while none of that does: not from one run to the next, not when the app
-stores the fields of an environment in another order, and not when the accounts are listed in
-another order. A version's `last_used` counts only through the order of `versions`: a session
-started with it changes the fingerprint only when that puts another version first, as it
-changes nothing a choice does and would otherwise make every fingerprint stale as soon as the
-app is used. It is a SHA-256 in hexadecimal now, but compare it only as a whole text.
+So anything that changes what a choice does changes it: an account that joins, leaves, or
+can be read since; a keep that was recorded; a cloud environment of that name in an account a
+pick reaches; an account at the most environments the app keeps; another environment in the
+same folder that changes or gets a change of its own. It does not change for what changes
+neither: not from one run to the next, not for the id and times a new copy would get, not
+when the app stores fields in another order, and not when the profile names its accounts or
+an account's organizations in another order. A version's `last_used` counts only through the
+order of `versions`. It is a SHA-256 in hexadecimal now; compare it only as a whole text.
+
+`also_changes` comes from the same work: the other environments some pick changes along, as
+the pick would carry it out. Each `pending` read works this out once per version and once for
+keeping apart, per conflict, from what it already read: the app's store is read once, and
+each choice only plans the profile's environments again in memory.
 
 #### Environment
 
@@ -1422,10 +1427,15 @@ record, no log line, no page storage, also not for the other decisions of the sa
 `claude sync pending` again and ask again. Without `--expect` nothing is checked.
 
 A decision reads the saved environments twice: once to find the conflicts (that read is
-checked against the fingerprints), and once more to work out what to write. When anything in
-the saved environments changed between those two reads, a run with `--expect` fails the same
-way, with `conflict_changed` and no change, even when the change is not part of the conflict
-itself: the check would not hold for what is written.
+checked against the fingerprints), and once more to work out what to write. With `--expect`,
+it also works out what the decision asked for does from the first read and from the second,
+by the same code, and compares the two: the writes, the report lines and the changes to the
+records of the environments. When they differ, or when any list of the profile's accounts in
+the store changed between the two reads, the run fails the same way, with `conflict_changed`
+and no change. What remains is the short time between the second read and the write: right
+before it writes, chatkeep checks again that the lists of the profile's accounts are what the
+second read saw, but cloud environments and the folder values the app keeps outside any
+environment are not part of that last check, and nothing keeps two chatkeep runs apart.
 
 ```json
 {

@@ -1599,13 +1599,23 @@ fn set_work(home: &claude_home::Home, with_c: bool) {
 /// pick of A's Api with the one shown is refused and leaves every file as it was.
 #[cfg(unix)]
 fn shown_api_goes_stale(home: &claude_home::Home, change: impl FnOnce()) {
+    shown_pick_goes_stale(home, ACCOUNT_A, change);
+}
+
+/// After `change`, the fingerprint of env:api differs from the one shown before it. A pick
+/// of the version `account` holds with the one shown is refused by a dry run and a real run
+/// alike, and leaves every file as it was. Shown again, the pick is taken: a refusal never
+/// asks again for something that did not change since.
+#[cfg(unix)]
+fn shown_pick_goes_stale(home: &claude_home::Home, account: &str, change: impl FnOnce()) {
     let shown = fingerprint(home, "env:api");
     change();
-    assert_ne!(fingerprint(home, "env:api"), shown);
+    let now = fingerprint(home, "env:api");
+    assert_ne!(now, shown);
     let before = whole_home(home);
-    let pick = format!("env:api={ACCOUNT_A}");
-    let expect = format!("env:api={shown}");
+    let pick = format!("env:api={account}");
     for flag in ["-n", "-y"] {
+        let expect = format!("env:api={shown}");
         let (body, _) = decide_json(
             home,
             &["--exact", "--use", &pick, "--expect", &expect, flag],
@@ -1613,6 +1623,492 @@ fn shown_api_goes_stale(home: &claude_home::Home, change: impl FnOnce()) {
         assert_eq!(body["error"]["reason"], "conflict_changed", "{body:#}");
     }
     assert!(whole_home(home) == before);
+    assert_eq!(fingerprint(home, "env:api"), now);
+    let expect = format!("env:api={now}");
+    for flag in ["-n", "-y"] {
+        let (body, code) = decide_json(
+            home,
+            &["--exact", "--use", &pick, "--expect", &expect, flag],
+        );
+        assert_eq!(code, 0, "{flag}: {body:#}");
+    }
+}
+
+const ACCOUNT_D: &str = "dddddddd-4444-4444-8444-444444444444";
+
+/// A cloud environment the app keeps for an organization of `account`.
+#[cfg(unix)]
+fn cloud_api(home: &claude_home::Home, account: &str, organization: &str, present: bool) {
+    use common::page_store as page;
+
+    let presets = if present {
+        vec![
+            json!({"id": "cloud1", "name": "Api", "createdAt": 1, "lastUsedAt": 1,
+            "target": {"kind": "cloud", "environmentId": "e1"}}),
+        ]
+    } else {
+        Vec::new()
+    };
+    page::put_organisation(home, account, organization, presets);
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_sync_decide_refuses_when_a_cloud_name_comes_to_an_account_a_pick_reaches() {
+    use common::page_store as page;
+
+    let home = claude_home::Home::new();
+    api_differs_with_c(&home, true, true);
+    shown_api_goes_stale(&home, || cloud_api(&home, ACCOUNT_C, "org-c", true));
+    // The cloud environment has the name, so C does not get the pick.
+    assert!(page::preset(&home, ACCOUNT_C, "Api").is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_sync_decide_refuses_when_a_cloud_name_leaves_an_account_a_pick_reaches() {
+    use common::page_store as page;
+
+    let home = claude_home::Home::new();
+    api_differs_with_c(&home, true, true);
+    cloud_api(&home, ACCOUNT_C, "org-c", true);
+    shown_api_goes_stale(&home, || cloud_api(&home, ACCOUNT_C, "org-c", false));
+    assert_eq!(
+        page::preset(&home, ACCOUNT_C, "Api").unwrap()["target"]["cwd"],
+        "/work/a"
+    );
+}
+
+/// A, B and C held Api alike at a sync; C deleted it since, and A and B each moved it, so it
+/// is a conflict and deleted in C. D joins the profile without it.
+#[cfg(unix)]
+fn api_deleted_in_c_and_differs(home: &claude_home::Home) {
+    use common::page_store as page;
+
+    two_accounts(home);
+    let app = home.folder("app");
+    home.desktop_entry(ACCOUNT_C, "org-c", "three", claude_home::SESSION, &app);
+    home.desktop_entry(ACCOUNT_D, "org-d", "four", claude_home::SESSION, &app);
+    page::create(
+        home,
+        &[
+            (ACCOUNT_A, vec![page::local("a1", "Api", "/work/a", 1000)]),
+            (ACCOUNT_B, vec![page::local("b1", "Api", "/work/a", 1000)]),
+            (ACCOUNT_C, vec![page::local("c1", "Api", "/work/a", 1000)]),
+            (ACCOUNT_D, Vec::new()),
+        ],
+    );
+    let members = |all: &[&str]| {
+        all.iter()
+            .map(|member| member.to_string())
+            .collect::<Vec<_>>()
+    };
+    chatkeep::claude::sync::set_profile(&home.rt, "work", &members(&["aaaa", "bbbb", "cccc"]))
+        .unwrap();
+    let tools = Tools::new(None, Some(home.rt.clone()));
+    ok(&tools, &["claude", "sync", "--json", "-y"]);
+    page::delete(home, ACCOUNT_C, "Api");
+    page::move_to(home, ACCOUNT_A, "Api", "/work/x");
+    page::move_to(home, ACCOUNT_B, "Api", "/work/y");
+    chatkeep::claude::sync::set_profile(
+        &home.rt,
+        "work",
+        &members(&["aaaa", "bbbb", "cccc", "dddd"]),
+    )
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_sync_decide_refuses_when_a_keep_is_recorded_after_it_was_shown() {
+    let home = claude_home::Home::new();
+    api_deleted_in_c_and_differs(&home);
+    shown_api_goes_stale(&home, || {
+        let (body, code) = decide_json(&home, &["--keep", "env:api", "-y"]);
+        assert_eq!(code, 0, "{body:#}");
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_sync_decide_refuses_when_a_recorded_keep_is_gone_after_it_was_shown() {
+    let home = claude_home::Home::new();
+    api_deleted_in_c_and_differs(&home);
+    let (body, code) = decide_json(&home, &["--keep", "env:api", "-y"]);
+    assert_eq!(code, 0, "{body:#}");
+    let path = chatkeep::claude::sync::environments_path(&home.rt.layout.chatkeep_home);
+    let records = fs::read_to_string(&path).unwrap();
+    shown_api_goes_stale(&home, || {
+        // Another chatkeep writes the records as they were before the keep.
+        let mut value: Value = serde_json::from_str(&records).unwrap();
+        for profile in value.as_object_mut().unwrap().values_mut() {
+            if let Some(kept) = profile.get_mut("kept").and_then(Value::as_object_mut) {
+                kept.remove("env:api");
+            }
+        }
+        fs::write(&path, value.to_string()).unwrap();
+    });
+}
+
+/// C holds `count` environments of its own and misses Api, which A and B hold differently.
+#[cfg(unix)]
+fn api_differs_and_c_holds(home: &claude_home::Home, count: usize) {
+    use common::page_store as page;
+
+    two_accounts(home);
+    let app = home.folder("app");
+    home.desktop_entry(ACCOUNT_C, "org-c", "three", claude_home::SESSION, &app);
+    let many: Vec<Value> = (0..count)
+        .map(|at| {
+            page::local(
+                &format!("c{at}"),
+                &format!("Z{at}"),
+                &format!("/work/z{at}"),
+                10,
+            )
+        })
+        .collect();
+    page::create(
+        home,
+        &[
+            (ACCOUNT_A, vec![page::local("a1", "Api", "/work/a", 3000)]),
+            (ACCOUNT_B, vec![page::local("b1", "Api", "/work/b", 2000)]),
+            (ACCOUNT_C, many),
+        ],
+    );
+    set_work(home, true);
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_sync_decide_refuses_when_an_account_a_pick_reaches_gets_room_for_it() {
+    use common::page_store as page;
+
+    let home = claude_home::Home::new();
+    api_differs_and_c_holds(&home, chatkeep::claude::environments::MAX_PRESETS);
+    shown_api_goes_stale(&home, || page::delete(&home, ACCOUNT_C, "Z7"));
+    assert!(page::preset(&home, ACCOUNT_C, "Api").is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_sync_decide_refuses_when_an_account_a_pick_reaches_runs_out_of_room() {
+    use common::page_store as page;
+
+    let home = claude_home::Home::new();
+    api_differs_and_c_holds(&home, chatkeep::claude::environments::MAX_PRESETS - 1);
+    shown_api_goes_stale(&home, || {
+        page::add(
+            &home,
+            ACCOUNT_C,
+            page::local("cx", "Full", "/work/full", 10),
+        );
+    });
+    assert!(page::preset(&home, ACCOUNT_C, "Api").is_none());
+}
+
+/// A and B hold Api in /work/b and Tests in /work/a alike since a sync; C holds Api in
+/// /work/a with another model, and B deleted Api since. Picking C's Api changes Tests along.
+#[cfg(unix)]
+fn api_of_c_meets_tests(home: &claude_home::Home) {
+    use common::page_store as page;
+
+    let preset = |id: &str, name: &str, cwd: &str, model: &str, used: u64| {
+        json!({"id": id, "name": name, "createdAt": 1000, "lastUsedAt": used,
+            "target": {"kind": "local", "cwd": cwd}, "settings": {"modelId": model}})
+    };
+    two_accounts(home);
+    let app = home.folder("app");
+    home.desktop_entry(ACCOUNT_C, "org-c", "three", claude_home::SESSION, &app);
+    page::create(
+        home,
+        &[
+            (
+                ACCOUNT_A,
+                vec![
+                    preset("a1", "Api", "/work/b", "haiku", 2000),
+                    preset("a2", "Tests", "/work/a", "sonnet", 1000),
+                ],
+            ),
+            (
+                ACCOUNT_B,
+                vec![
+                    preset("b1", "Api", "/work/b", "haiku", 2000),
+                    preset("b2", "Tests", "/work/a", "sonnet", 1000),
+                ],
+            ),
+            (
+                ACCOUNT_C,
+                vec![preset("c1", "Api", "/work/a", "opus", 3000)],
+            ),
+        ],
+    );
+    let tools = Tools::new(None, Some(home.rt.clone()));
+    ok(&tools, &["claude", "sync", "--json", "-y"]);
+    page::delete(home, ACCOUNT_B, "Api");
+    set_work(home, true);
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_sync_decide_refuses_when_a_neighbour_gets_a_change_of_its_own() {
+    use common::page_store as page;
+
+    let home = claude_home::Home::new();
+    api_of_c_meets_tests(&home);
+    shown_pick_goes_stale(&home, ACCOUNT_C, || {
+        page::move_to(&home, ACCOUNT_B, "Tests", "/work/q");
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_sync_decide_refuses_when_a_change_of_a_neighbour_is_undone() {
+    use common::page_store as page;
+
+    let home = claude_home::Home::new();
+    api_of_c_meets_tests(&home);
+    page::move_to(&home, ACCOUNT_B, "Tests", "/work/q");
+    shown_pick_goes_stale(&home, ACCOUNT_C, || {
+        page::move_to(&home, ACCOUNT_B, "Tests", "/work/a");
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_sync_pending_gives_the_same_fingerprint_for_members_in_any_order() {
+    use common::page_store as page;
+
+    let home = claude_home::Home::new();
+    let app = home.folder("app");
+    home.session(&app, claude_home::SESSION);
+    home.desktop_entry(ACCOUNT_A, "org-a", "one", claude_home::SESSION, &app);
+    home.desktop_entry(ACCOUNT_B, "org-b", "two", claude_home::SESSION, &app);
+    home.desktop_entry(ACCOUNT_A, "zz-second", "one-b", claude_home::SESSION, &app);
+    home.signed_in(ACCOUNT_B);
+    page::create(
+        &home,
+        &[
+            (ACCOUNT_A, vec![page::local("a1", "Api", "/work/a", 3000)]),
+            (ACCOUNT_B, vec![page::local("b1", "Api", "/work/b", 2000)]),
+        ],
+    );
+    let a1 = format!("{ACCOUNT_A}/org-a");
+    let a2 = format!("{ACCOUNT_A}/zz-second");
+    let b = format!("{ACCOUNT_B}/org-b");
+    let set = |members: [&String; 3]| {
+        let members: Vec<String> = members.into_iter().cloned().collect();
+        chatkeep::claude::sync::set_profile(&home.rt, "work", &members).unwrap();
+    };
+    set([&a1, &a2, &b]);
+    let shown = fingerprint(&home, "env:api");
+    set([&a2, &a1, &b]);
+    assert_eq!(fingerprint(&home, "env:api"), shown);
+    set([&b, &a1, &a2]);
+    assert_eq!(fingerprint(&home, "env:api"), shown);
+    // The pick shown is taken as it is.
+    let (body, code) = decide_json(
+        &home,
+        &[
+            "--exact",
+            "--use",
+            &format!("env:api={a1}"),
+            "--expect",
+            &format!("env:api={shown}"),
+            "-y",
+        ],
+    );
+    assert_eq!(code, 0, "{body:#}");
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_sync_decide_refuses_when_a_cloud_name_comes_between_its_two_reads() {
+    use common::page_store as page;
+
+    let home = std::sync::Arc::new(claude_home::Home::new());
+    api_differs_with_c(&home, true, true);
+    let shown = fingerprint(&home, "env:api");
+    let expect = format!("env:api={shown}");
+    let pick = format!("env:api={ACCOUNT_A}");
+    // A cloud environment is no list the plan compares before it writes, but it keeps C
+    // from getting the pick: the decision then does something else than was checked. Look
+    // number 3 is the start of the second read, as the test above shows with a change only
+    // that read can see.
+    let changed = home.clone();
+    let mut rt = home.rt.clone();
+    rt.processes = std::sync::Arc::new(ChangesOnLook {
+        looks: Default::default(),
+        at: 3,
+        change: std::sync::Mutex::new(Some(Box::new(move || {
+            cloud_api(&changed, ACCOUNT_C, "org-c", true);
+        }))),
+    });
+    let tools = Tools::new(None, Some(rt));
+    let (body, _) = respond(
+        &tools,
+        &[
+            "claude", "sync", "decide", "work", "--json", "--use", &pick, "--expect", &expect, "-y",
+        ],
+    );
+    assert_eq!(body["error"]["reason"], "conflict_changed", "{body:#}");
+    assert!(page::preset(&home, ACCOUNT_B, "Api").unwrap()["target"]["cwd"] == "/work/b");
+    assert!(page::preset(&home, ACCOUNT_C, "Api").is_none());
+    // Shown again, the pick is taken.
+    let expect = format!("env:api={}", fingerprint(&home, "env:api"));
+    let (body, code) = decide_json(&home, &["--use", &pick, "--expect", &expect, "-y"]);
+    assert_eq!(code, 0, "{body:#}");
+}
+
+/// What a dry run of every choice about env:api answers now: a pick of each version, and
+/// keeping them apart.
+#[cfg(unix)]
+fn every_choice(home: &claude_home::Home) -> Vec<Value> {
+    let conflict = conflicts(home)
+        .into_iter()
+        .find(|conflict| conflict["key"] == "env:api")
+        .unwrap();
+    let mut choices: Vec<Vec<String>> = conflict["versions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|version| {
+            vec![
+                "--use".to_string(),
+                format!("env:api={}", version["accounts"][0].as_str().unwrap()),
+            ]
+        })
+        .collect();
+    choices.push(vec!["--keep-apart".to_string(), "env:api".to_string()]);
+    choices
+        .iter()
+        .map(|choice| {
+            let args: Vec<&str> = choice
+                .iter()
+                .map(String::as_str)
+                .chain(["--exact", "-n"])
+                .collect();
+            let (body, _) = decide_json(home, &args);
+            json!({"results": body["results"], "error": body["error"]})
+        })
+        .collect()
+}
+
+/// A small generator of numbers, so the changes below are many and the same on every run.
+struct Numbers(u64);
+
+impl Numbers {
+    fn below(&mut self, bound: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (self.0 >> 33) % bound
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fingerprint_stays_only_while_every_choice_does_the_same() {
+    use common::page_store as page;
+
+    let accounts = [ACCOUNT_A, ACCOUNT_B, ACCOUNT_C];
+    let names = ["Api", "Tests", "Site"];
+    let folders = ["/work/a", "/work/b", "/work/q"];
+    let models = ["opus", "sonnet", "haiku"];
+    let mut numbers = Numbers(7);
+    let mut changed = 0;
+    for round in 0..24 {
+        let home = claude_home::Home::new();
+        api_of_c_meets_tests(&home);
+        page::add(
+            &home,
+            ACCOUNT_A,
+            page::local("a3", "Site", "/work/site", 500),
+        );
+        let shown = fingerprint(&home, "env:api");
+        let choices = every_choice(&home);
+        let account = accounts[numbers.below(3) as usize];
+        let name = names[numbers.below(3) as usize];
+        let what = match numbers.below(7) {
+            0 => {
+                page::move_to(&home, account, name, folders[numbers.below(3) as usize]);
+                "move"
+            }
+            1 => {
+                let model = models[numbers.below(3) as usize];
+                page::edit(&home, account, |state| {
+                    for preset in state["presets"].as_array_mut().unwrap() {
+                        if preset["name"] == name {
+                            preset["settings"]["modelId"] = json!(model);
+                        }
+                    }
+                });
+                "model"
+            }
+            2 => {
+                let used = numbers.below(5000);
+                page::edit(&home, account, |state| {
+                    for preset in state["presets"].as_array_mut().unwrap() {
+                        if preset["name"] == name {
+                            preset["lastUsedAt"] = json!(used);
+                        }
+                    }
+                });
+                "last used"
+            }
+            3 => {
+                cloud_api(&home, account, "org", numbers.below(2) == 0);
+                "cloud"
+            }
+            4 => {
+                page::add(
+                    &home,
+                    account,
+                    page::local(
+                        &format!("n{round}"),
+                        "Docs",
+                        folders[numbers.below(3) as usize],
+                        1,
+                    ),
+                );
+                "add"
+            }
+            5 => {
+                let members = ["cccc", "aaaa", "bbbb"];
+                let first = numbers.below(3) as usize;
+                let order: Vec<String> = (0..3)
+                    .map(|at| members[(first + at) % 3].to_string())
+                    .collect();
+                chatkeep::claude::sync::set_profile(&home.rt, "work", &order).unwrap();
+                "profile order"
+            }
+            _ => {
+                page::edit(&home, account, |state| {
+                    state["presets"]
+                        .as_array_mut()
+                        .unwrap()
+                        .retain(|preset| preset["name"] != name);
+                });
+                "delete"
+            }
+        };
+        let now = conflicts(&home)
+            .into_iter()
+            .find(|conflict| conflict["key"] == "env:api")
+            .map(|conflict| conflict["fingerprint"].as_str().unwrap().to_string());
+        if now.as_deref() == Some(shown.as_str()) {
+            assert_eq!(
+                every_choice(&home),
+                choices,
+                "round {round}: {what} {name} in {account} left the fingerprint as it was"
+            );
+        } else {
+            changed += 1;
+        }
+    }
+    // The changes are no sham: some of them change what a choice does.
+    assert!(changed > 0);
 }
 
 #[cfg(unix)]
@@ -1626,7 +2122,8 @@ fn claude_sync_decide_refuses_when_an_unreadable_account_can_be_read_since() {
     shown_api_goes_stale(&home, || {
         page::put_state(&home, ACCOUNT_C, json!({"presets": []}))
     });
-    assert!(page::presets(&home, ACCOUNT_C).is_empty());
+    // Taken as shown again, the pick reaches C.
+    assert!(page::preset(&home, ACCOUNT_C, "Api").is_some());
 }
 
 #[cfg(unix)]
@@ -1637,7 +2134,7 @@ fn claude_sync_decide_refuses_when_an_account_joins_the_profile_since() {
     let home = claude_home::Home::new();
     api_differs_with_c(&home, false, true);
     shown_api_goes_stale(&home, || set_work(&home, true));
-    assert!(page::presets(&home, ACCOUNT_C).is_empty());
+    assert!(page::preset(&home, ACCOUNT_C, "Api").is_some());
 }
 
 #[cfg(unix)]
@@ -1690,7 +2187,6 @@ fn claude_sync_decide_refuses_when_a_neighbour_a_pick_overwrites_changed_its_val
             state["presets"][1]["settings"]["modelId"] = json!("fast");
         });
     });
-    assert_eq!(conflicts(&home)[0]["also_changes"], json!(["Tests"]));
 }
 
 /// The processes as the fake home has them, and once, on look number `at`, a change made by

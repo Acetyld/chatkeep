@@ -21,7 +21,6 @@
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -199,64 +198,37 @@ pub struct Conflict {
     /// The names of other environments, in any account of the profile, whose model, effort,
     /// chip level or fast mode would change when one of the versions is picked: they start in
     /// the same folder as that version in an account that would get it, and the app keeps
-    /// those values once per folder.
+    /// those values once per folder. Filled in from what each pick does, see
+    /// `Plan::examine`; empty as the planner makes it.
     pub also_changes: Vec<String>,
-    /// The members of every account that deleted it, which a pick does not give it back to.
-    pub deleted_in: Vec<String>,
-    /// Every account of the profile, with its members and how it stands to this
-    /// environment: it holds version N, misses it (a pick gives it the version), deleted it,
-    /// or cannot be read, and then whether it listed it at the last sync. A pick writes to
-    /// every account that can be read and did not delete it, so this says where it writes.
-    pub(super) standing: Vec<Value>,
-    /// For each environment in `also_changes`: per version that would change it, the account
-    /// it is in and the model, effort, chip level and fast mode it holds now, which a pick of
-    /// that version overwrites.
-    pub(super) also_values: Vec<Value>,
+    /// What this conflict is, as an opaque text that changes whenever what a choice does or
+    /// what is shown of it changes. Filled in by `Plan::examine`.
+    pub fingerprint: String,
 }
 
 impl Conflict {
-    /// What this conflict is, in a short text that changes whenever anything changes that
-    /// could change what a pick or keeping the versions apart does, or what `claude sync
-    /// pending` showed of it: every version with all its settings as the accounts have to
-    /// agree on them, which accounts hold it, the order of the versions, `differs`,
-    /// `also_changes` with the values a pick overwrites there, `waits`, `agreed_before`, who
-    /// deleted it, and how every account of the profile stands to it (so also which accounts
-    /// a pick writes to). When a version was last used only counts through that order: it
-    /// changes each time a session starts, and does not change what a choice does. Objects
-    /// count with their fields in any order, and so do the accounts of one version, those
-    /// that deleted it, and the accounts of the profile.
-    pub fn fingerprint(&self) -> String {
-        let sorted = |names: &[String]| {
-            let mut names = names.to_vec();
-            names.sort();
-            names
-        };
+    /// What `claude sync pending` shows of this conflict that is not what a choice does: the
+    /// versions in their order, with every setting the accounts have to agree on and the
+    /// accounts that hold each, `differs`, `waits` and `agreed_before`. When a version was last
+    /// used only counts through that order. The accounts of a version count in any order.
+    pub fn shown(&self) -> Value {
         let versions: Vec<Value> = self
             .versions
             .iter()
             .map(|version| {
-                json!({
-                    "accounts": sorted(&version.accounts),
-                    "settings": version.shared,
-                })
+                let mut accounts = version.accounts.clone();
+                accounts.sort();
+                json!({"accounts": accounts, "settings": version.shared})
             })
             .collect();
-        let whole = canonical(&json!({
+        canonical(&json!({
             "key": self.key,
             "title": self.title,
             "agreed_before": self.agreed_before,
             "waits": self.waits,
             "differs": self.differs,
-            "also_changes": sorted(&self.also_changes),
-            "deleted_in": sorted(&self.deleted_in),
             "versions": versions,
-            "standing": sorted_values(&self.standing),
-            "also_values": sorted_values(&self.also_values),
-        }));
-        Sha256::digest(whole.to_string().as_bytes())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
+        }))
     }
 
     /// The version `account` holds: an `account/organization` of the versions, an account id,
@@ -338,6 +310,18 @@ impl Conflict {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Seen(Vec<(String, Vec<Value>)>);
 
+impl Seen {
+    /// The preset with id `id` that account `account` (an account id) held when the plan was
+    /// made, as the accounts have to agree on it: what a write of that id replaces.
+    pub(super) fn replaced(&self, account: &str, id: &str) -> Option<Value> {
+        let (_, stored) = self.0.iter().find(|(known, _)| known == account)?;
+        stored
+            .iter()
+            .find(|preset| preset.get("id").and_then(Value::as_str) == Some(id))
+            .map(shared)
+    }
+}
+
 /// What brings the environments of a profile in step. Nothing is written.
 #[derive(Debug, Default)]
 pub struct EnvironmentPlan {
@@ -376,6 +360,8 @@ pub struct EnvironmentPlan {
 pub struct Also {
     /// The environment that changes along, and the first profile member of the account.
     pub key: String,
+    /// Its name, as that account spells it.
+    pub name: String,
     pub account: String,
     /// The fields that change, as a conflict's `differs` names them.
     pub fields: Vec<String>,
@@ -397,7 +383,8 @@ impl Account {
     }
 }
 
-/// The accounts of a profile, in the order of its members.
+/// The accounts of a profile, in the order of their first member, each with its members in
+/// name order.
 fn accounts(listings: &[(String, PathBuf)]) -> Vec<Account> {
     let mut found: Vec<Account> = Vec::new();
     for (member, _) in listings {
@@ -409,6 +396,10 @@ fn accounts(listings: &[(String, PathBuf)]) -> Vec<Account> {
                 members: vec![member.clone()],
             }),
         }
+    }
+    // Which organization of an account a profile names first changes nothing it holds.
+    for account in &mut found {
+        account.members.sort();
     }
     found
 }
@@ -434,7 +425,7 @@ impl Preset {
 
 /// `values`, each with its fields in name order, in the order of how they are written: a
 /// list whose order means nothing is written alike in any order.
-fn sorted_values(values: &[Value]) -> Vec<Value> {
+pub(super) fn in_any_order(values: &[Value]) -> Vec<Value> {
     let mut found: Vec<Value> = values.iter().map(canonical).collect();
     found.sort_by_cached_key(Value::to_string);
     found
@@ -442,7 +433,7 @@ fn sorted_values(values: &[Value]) -> Vec<Value> {
 
 /// `value` with the fields of every object in name order, so two values that only differ in
 /// that order are written alike.
-fn canonical(value: &Value) -> Value {
+pub(super) fn canonical(value: &Value) -> Value {
     match value {
         Value::Object(object) => {
             let mut names: Vec<&String> = object.keys().collect();
@@ -457,6 +448,12 @@ fn canonical(value: &Value) -> Value {
         Value::Array(items) => Value::Array(items.iter().map(canonical).collect()),
         other => other.clone(),
     }
+}
+
+/// A preset as every account has to agree on it: without what belongs to one account (its id
+/// and times), which a write makes up for a new copy.
+pub(super) fn agreed_form(preset: &Value) -> Value {
+    shared(preset)
 }
 
 /// What every account has to agree on: the preset without what belongs to one account.
@@ -602,6 +599,7 @@ fn read_store(rt: &Runtime) -> Result<StoreRead> {
 }
 
 /// What the store holds for the accounts of a profile.
+#[derive(Debug)]
 enum Found {
     /// The app keeps no environments on this computer.
     NoStore,
@@ -640,7 +638,7 @@ fn find(rt: &Runtime, accounts: &[Account]) -> Found {
 /// The accounts of a profile, what each lists now, and what the profile recorded.
 struct Lists<'a> {
     accounts: Vec<Account>,
-    listed: Vec<Listed>,
+    listed: &'a [Listed],
     records: &'a Environments,
 }
 
@@ -806,99 +804,6 @@ impl Lists<'_> {
         })
     }
 
-    /// The other environments whose place values change when one of `versions` of `key` is
-    /// picked: in each account that would get the version, the ones that start in the same
-    /// place with other values. The names of [`Lists::also_values`].
-    fn also_changes(&self, key: &str, versions: &[Version]) -> Vec<String> {
-        let names: BTreeSet<String> = self
-            .also_values(key, versions)
-            .iter()
-            .filter_map(|found| found["name"].as_str().map(str::to_string))
-            .collect();
-        names.into_iter().collect()
-    }
-
-    /// How every account of the profile stands to `key`, with its id and members: `version
-    /// N` (it holds that one of `versions`), `missing` (it can be read and does not hold it,
-    /// so a pick gives it the version), `deleted` (it listed it at the last sync and no longer
-    /// does), or `unreadable`, `unreadable, recorded` when it listed it at the last sync.
-    fn standing(&self, key: &str, versions: &[Version]) -> Vec<Value> {
-        self.accounts
-            .iter()
-            .enumerate()
-            .map(|(index, account)| {
-                let recorded = self.recorded(index, key);
-                let state = match self.held(index) {
-                    None if recorded => "unreadable, recorded".to_string(),
-                    None => "unreadable".to_string(),
-                    Some(held) => match held.presets.get(key) {
-                        Some(own) => {
-                            let copy = own.shared();
-                            match versions.iter().position(|version| version.shared == copy) {
-                                Some(at) => format!("version {at}"),
-                                None => "another version".to_string(),
-                            }
-                        }
-                        None if recorded => "deleted".to_string(),
-                        None => "missing".to_string(),
-                    },
-                };
-                json!({"account": account.id, "members": account.members, "state": state})
-            })
-            .collect()
-    }
-
-    /// For each environment [`Lists::also_changes`] names: per version and per account that
-    /// would get it, the values the environment holds now and a pick overwrites.
-    fn also_values(&self, key: &str, versions: &[Version]) -> Vec<Value> {
-        let mut found = Vec::new();
-        for (at, version) in versions.iter().enumerate() {
-            let place = place_of(&version.preset);
-            let values = place_values(&version.preset);
-            for index in self.readable() {
-                let Some(held) = self.held(index) else {
-                    continue;
-                };
-                match held.presets.get(key) {
-                    Some(own) if own.shared() == version.shared => continue,
-                    None if self.recorded(index, key) => continue,
-                    _ => {}
-                }
-                for (other, preset) in &held.presets {
-                    let now = place_values(&preset.json);
-                    if other.as_str() == key
-                        || place.is_none()
-                        || place_of(&preset.json) != place
-                        || now == values
-                    {
-                        continue;
-                    }
-                    found.push(json!({
-                        "version": at,
-                        "account": self.accounts[index].id,
-                        "name": preset.name,
-                        "values": {
-                            "model": now.model_id,
-                            "effort": now.effort,
-                            "chip_level": now.chip_level,
-                            "fast_mode": now.fast_mode,
-                        },
-                    }));
-                }
-            }
-        }
-        found
-    }
-
-    /// The members of every account that can be read and deleted `key`: it listed it at the
-    /// last sync and no longer does.
-    fn deleted_members(&self, key: &str) -> Vec<String> {
-        self.readable()
-            .filter(|index| self.holds(*index, key).is_none() && self.recorded(*index, key))
-            .flat_map(|index| self.accounts[index].members.iter().cloned())
-            .collect()
-    }
-
     /// The versions the accounts in `holders` hold, the one used last first.
     fn versions(&self, holders: &[(usize, &Preset)]) -> Vec<Version> {
         let mut found: Vec<Version> = Vec::new();
@@ -1016,8 +921,39 @@ pub(super) fn wait_warning(count: usize) -> Option<String> {
 
 /// Work out what brings the environments of the profile `name` in step. `listings` are the
 /// members of the profile. Nothing is written.
-pub fn plan(
-    rt: &Runtime,
+/// What the environments of a profile are planned from: the app's store as it was read once,
+/// and what kept a write from starting then. Planning again from one read reads nothing
+/// again, so every plan made from it agrees on what the store held.
+#[derive(Debug)]
+pub struct Read {
+    found: Found,
+    /// Only looked at when the store can be used.
+    busy: Option<Refusal>,
+}
+
+/// Read what [`plan_from`] needs for the accounts of `listings`: the store, and whether a
+/// write may start.
+pub fn read(rt: &Runtime, listings: &[(String, PathBuf)]) -> Read {
+    let accounts = accounts(listings);
+    // Members of one account share its environments, so one account has nothing to sync.
+    if accounts.len() < 2 {
+        return Read {
+            found: Found::NoStore,
+            busy: None,
+        };
+    }
+    let found = find(rt, &accounts);
+    let busy = match found {
+        Found::Usable(_) => page::busy(rt),
+        _ => None,
+    };
+    Read { found, busy }
+}
+
+/// What brings the environments of a profile in step, from what `read` holds. It reads
+/// nothing, so it can be made again for other records (a decision) at no cost of reading.
+pub fn plan_from(
+    read: &Read,
     name: &str,
     listings: &[(String, PathBuf)],
     records: &Environments,
@@ -1035,13 +971,13 @@ pub fn plan(
             .get(&account.id)
             .is_some_and(|keys| !keys.is_empty())
     });
-    let listed = match find(rt, &accounts) {
+    let listed = match &read.found {
         Found::NoStore => return plan,
         Found::Unusable(why, holds) => {
-            if recorded || holds {
+            if recorded || *holds {
                 plan.notes.push(format!("environments left alone: {why}"));
             }
-            plan.unreadable = Some(why);
+            plan.unreadable = Some(why.clone());
             return plan;
         }
         Found::Usable(listed) => listed,
@@ -1067,7 +1003,7 @@ pub fn plan(
     }
     // What keeps a write from starting now. The app holds the storage while it runs, so that
     // passes; anything else is told and nothing is planned.
-    let waits = match page::busy(rt) {
+    let waits = match read.busy.clone() {
         None => false,
         Some(refusal) if refusal.passes() => true,
         Some(refusal) => {
@@ -1077,7 +1013,7 @@ pub fn plan(
             return plan;
         }
     };
-    for (account, listed) in lists.accounts.iter().zip(&lists.listed) {
+    for (account, listed) in lists.accounts.iter().zip(lists.listed) {
         if let Err(why) = listed {
             plan.notes.push(format!(
                 "environments of {} left alone: the account {why}",
@@ -1089,7 +1025,7 @@ pub fn plan(
         lists
             .accounts
             .iter()
-            .zip(&lists.listed)
+            .zip(lists.listed)
             .filter_map(|(account, listed)| {
                 Some((account.id.clone(), listed.as_ref().ok()?.stored.clone()))
             })
@@ -1135,8 +1071,6 @@ struct Draft {
     preset: Value,
     /// The id of the preset it replaces; none for an addition.
     replaces: Option<String>,
-    /// The key the replaced preset has now: another one than `key` for a rename.
-    from: Option<String>,
     /// The user picked this version, so it goes whatever it changes.
     forced: bool,
     changed: Vec<String>,
@@ -1198,14 +1132,13 @@ impl Planner<'_> {
         let title = name_of(version).to_string();
         let draft = match own {
             Some((_, own)) if own.shared() == wanted => return,
-            Some((from, own)) => Draft {
+            Some((_, own)) => Draft {
                 index,
                 key: key.to_string(),
                 action: Action::Update,
                 title,
                 preset: placed(version, Some(&own.json), self.now),
                 replaces: Some(own.id.clone()),
-                from: Some(from.to_string()),
                 forced,
                 changed: differing(&own.shared(), &wanted),
             },
@@ -1216,7 +1149,6 @@ impl Planner<'_> {
                 title,
                 preset: placed(version, None, self.now),
                 replaces: None,
-                from: None,
                 forced,
                 changed: Vec::new(),
             },
@@ -1428,10 +1360,8 @@ impl Planner<'_> {
             agreed_before: self.lists.agreed_before(key, holders),
             waits: self.waits,
             differs,
-            also_changes: self.lists.also_changes(key, &versions),
-            deleted_in: self.lists.deleted_members(key),
-            standing: self.lists.standing(key, &versions),
-            also_values: self.lists.also_values(key, &versions),
+            also_changes: Vec::new(),
+            fingerprint: String::new(),
             versions,
         }
     }
@@ -1490,19 +1420,33 @@ impl Planner<'_> {
         let lists = self.lists;
         let mut notes = Vec::new();
         self.drafts.retain(|draft| {
-            let renames = draft.from.as_deref().is_some_and(|from| from != draft.key);
-            let taken = (draft.action == Action::Add || renames)
-                && lists
-                    .held(draft.index)
-                    .is_some_and(|held| held.taken.contains(&page::name_key(&draft.title)));
-            if taken {
-                notes.push(format!(
-                    "environment {} is not copied to {}: a cloud environment there has that name",
-                    draft.title,
-                    lists.accounts[draft.index].named()
-                ));
-            }
-            !taken
+            let Some(held) = lists.held(draft.index) else {
+                return true;
+            };
+            let named = |name: &str| held.taken.contains(&page::name_key(name));
+            // The app takes no list in which a name occurs twice, cloud environments included:
+            // a copy under such a name is not made, and while one of the account's own
+            // environments already has such a name, nothing is written to that account.
+            let clash = held
+                .presets
+                .values()
+                .find(|preset| named(&preset.name))
+                .map(|preset| preset.name.clone());
+            let why = if named(&draft.title) {
+                "a cloud environment there has that name".to_string()
+            } else if let Some(clash) = clash {
+                format!(
+                    "a cloud environment there has the name of its environment {clash}, so the Claude app would not take the list"
+                )
+            } else {
+                return true;
+            };
+            notes.push(format!(
+                "environment {} is not copied to {}: {why}",
+                draft.title,
+                lists.accounts[draft.index].named()
+            ));
+            false
         });
         self.plan.notes.extend(notes);
     }
@@ -1547,6 +1491,7 @@ impl Planner<'_> {
                 let account = &self.lists.accounts[index];
                 also.push(Also {
                     key: one.key.to_string(),
+                    name: preset.name.clone(),
                     account: account.members[0].clone(),
                     fields: fields.clone(),
                     line: format!(
@@ -1563,7 +1508,6 @@ impl Planner<'_> {
                     title: preset.name.clone(),
                     preset: with_place_values(&preset.json, &one.values),
                     replaces: Some(preset.id.clone()),
-                    from: Some(one.key.to_string()),
                     forced: true,
                     // In the log a chip level is named, where a conflict says `other`.
                     changed: fields
@@ -1964,13 +1908,13 @@ pub fn remember(
     };
     let lists = Lists {
         accounts,
-        listed,
+        listed: &listed,
         records: before,
     };
     // Every environment some account lists, or may list: an account that cannot be read keeps
     // what it had on record.
     let mut all: BTreeSet<String> = BTreeSet::new();
-    for (account, listed) in lists.accounts.iter().zip(&lists.listed) {
+    for (account, listed) in lists.accounts.iter().zip(lists.listed) {
         match listed {
             Ok(held) => all.extend(held.presets.keys().cloned()),
             Err(_) => all.extend(
@@ -1982,7 +1926,7 @@ pub fn remember(
             ),
         }
     }
-    for (account, listed) in lists.accounts.iter().zip(&lists.listed) {
+    for (account, listed) in lists.accounts.iter().zip(lists.listed) {
         let Ok(held) = listed else {
             continue;
         };
@@ -2258,171 +2202,71 @@ mod tests {
             differs: differs(&versions),
             versions,
             also_changes: Vec::new(),
-            deleted_in: Vec::new(),
-            standing: vec![
-                json!({"account": "a", "members": ["a/x"], "state": "version 0"}),
-                json!({"account": "b", "members": ["b/y"], "state": "version 1"}),
-            ],
-            also_values: Vec::new(),
+            fingerprint: String::new(),
         }
     }
 
     #[test]
-    fn a_fingerprint_is_the_same_for_the_same_conflict_in_any_order_of_its_fields() {
+    fn what_is_shown_is_the_same_for_the_same_conflict_in_any_order_of_its_fields() {
         let one = api_conflict();
-        assert_eq!(one.fingerprint(), api_conflict().fingerprint());
-        assert!(!one.fingerprint().is_empty());
-        // The same preset with its fields, and those of its target, in another order.
+        assert_eq!(one.shown(), api_conflict().shown());
         let mut other = api_conflict();
         let reordered = json!({"settings": {"effort": "high", "modelId": "opus"},
             "target": {"variant": "one", "cwd": "/a", "kind": "local"},
             "lastUsedAt": 3, "name": "Api", "id": "a1"});
         other.versions[0] = held(reordered, &["a/x"], 3);
-        assert_eq!(one.fingerprint(), other.fingerprint());
-    }
-
-    #[test]
-    fn a_fingerprint_ignores_when_a_version_was_used_while_the_order_stays() {
-        let one = api_conflict();
-        let mut other = api_conflict();
-        other.versions[0].summary.last_used = Some(9);
-        other.versions[0].preset["lastUsedAt"] = json!(9);
-        assert_eq!(one.fingerprint(), other.fingerprint());
-    }
-
-    #[test]
-    fn a_fingerprint_changes_with_the_order_of_the_versions() {
-        let one = api_conflict();
-        let mut other = api_conflict();
-        other.versions.reverse();
-        assert_ne!(one.fingerprint(), other.fingerprint());
-    }
-
-    #[test]
-    fn a_fingerprint_changes_with_a_setting_the_summary_shows() {
-        let mut other = api_conflict();
-        let mut preset = other.versions[0].preset.clone();
-        preset["settings"]["modelId"] = json!("sonnet");
-        other.versions[0] = held(preset, &["a/x"], 3);
-        assert_ne!(api_conflict().fingerprint(), other.fingerprint());
-    }
-
-    #[test]
-    fn a_fingerprint_changes_with_a_setting_only_other_covers() {
-        let one = api_conflict();
-        let mut other = api_conflict();
-        let mut preset = other.versions[1].preset.clone();
-        preset["target"]["variant"] = json!("three");
-        other.versions[1] = held(preset, &["b/y"], 2);
-        other.differs = differs(&other.versions);
-        // What the JSON shows of it is the same.
-        assert_eq!(one.differs, other.differs);
-        assert_eq!(one.versions[1].summary, other.versions[1].summary);
-        assert_ne!(one.fingerprint(), other.fingerprint());
-    }
-
-    #[test]
-    fn a_fingerprint_changes_with_which_accounts_hold_which_version() {
-        let one = api_conflict();
-        let mut other = api_conflict();
-        other.versions[0].accounts = vec!["b/y".to_string()];
-        other.versions[1].accounts = vec!["a/x".to_string()];
-        assert_ne!(one.fingerprint(), other.fingerprint());
-        let mut more = api_conflict();
-        more.versions[1].accounts.push("b/z".to_string());
-        assert_ne!(one.fingerprint(), more.fingerprint());
-        // The order the accounts of one version are named in is no change.
+        assert_eq!(one.shown(), other.shown());
+        // When a version was used only counts through the order of the versions.
+        let mut used = api_conflict();
+        used.versions[0].summary.last_used = Some(9);
+        used.versions[0].preset["lastUsedAt"] = json!(9);
+        assert_eq!(one.shown(), used.shown());
+        // The accounts of one version count in any order.
         let mut both = api_conflict();
         both.versions[1].accounts = vec!["b/y".to_string(), "b/z".to_string()];
         let mut swapped = api_conflict();
         swapped.versions[1].accounts = vec!["b/z".to_string(), "b/y".to_string()];
-        assert_eq!(both.fingerprint(), swapped.fingerprint());
+        assert_eq!(both.shown(), swapped.shown());
     }
 
     #[test]
-    fn a_fingerprint_changes_with_differs() {
+    fn what_is_shown_changes_with_every_part_of_it() {
+        let one = api_conflict().shown();
+        let mut changes: Vec<(&str, Conflict)> = Vec::new();
+        let mut order = api_conflict();
+        order.versions.reverse();
+        changes.push(("order", order));
+        let mut model = api_conflict();
+        let mut preset = model.versions[0].preset.clone();
+        preset["settings"]["modelId"] = json!("sonnet");
+        model.versions[0] = held(preset, &["a/x"], 3);
+        changes.push(("a setting the summary shows", model));
         let mut other = api_conflict();
-        other.differs.push("model".to_string());
-        assert_ne!(api_conflict().fingerprint(), other.fingerprint());
-    }
-
-    #[test]
-    fn a_fingerprint_changes_with_also_changes() {
-        let mut other = api_conflict();
-        other.also_changes.push("Tests".to_string());
-        assert_ne!(api_conflict().fingerprint(), other.fingerprint());
-    }
-
-    #[test]
-    fn a_fingerprint_changes_with_waits() {
-        let mut other = api_conflict();
-        other.waits = true;
-        assert_ne!(api_conflict().fingerprint(), other.fingerprint());
-    }
-
-    #[test]
-    fn a_fingerprint_changes_with_agreed_before() {
-        let mut other = api_conflict();
-        other.agreed_before = true;
-        assert_ne!(api_conflict().fingerprint(), other.fingerprint());
-    }
-
-    #[test]
-    fn a_fingerprint_changes_with_an_account_that_would_get_a_pick() {
-        let one = api_conflict();
-        // An account that cannot be read now, and one that holds nothing and would get it.
-        let mut unreadable = api_conflict();
-        unreadable
-            .standing
-            .push(json!({"account": "c", "members": ["c/z"], "state": "unreadable"}));
-        let mut missing = api_conflict();
-        missing
-            .standing
-            .push(json!({"account": "c", "members": ["c/z"], "state": "missing"}));
-        let mut recorded = api_conflict();
-        recorded
-            .standing
-            .push(json!({"account": "c", "members": ["c/z"], "state": "unreadable, recorded"}));
-        let all = [
-            one.fingerprint(),
-            unreadable.fingerprint(),
-            missing.fingerprint(),
-            recorded.fingerprint(),
-        ];
-        let distinct: BTreeSet<&String> = all.iter().collect();
-        assert_eq!(distinct.len(), all.len());
-        // Another member of an account counts too.
-        let mut member = api_conflict();
-        member.standing[1]["members"] = json!(["b/y", "b/w"]);
-        assert_ne!(one.fingerprint(), member.fingerprint());
-        // The order the accounts are named in does not.
-        let mut swapped = api_conflict();
-        swapped.standing.reverse();
-        assert_eq!(one.fingerprint(), swapped.fingerprint());
-    }
-
-    #[test]
-    fn a_fingerprint_changes_with_the_values_a_pick_overwrites_next_door() {
-        let mut one = api_conflict();
-        one.also_changes = vec!["Tests".to_string()];
-        one.also_values = vec![json!({"version": 0, "account": "b", "name": "Tests",
-            "values": {"model": "sonnet", "effort": null, "chip_level": null, "fast_mode": null}})];
-        let mut other = one.clone();
-        other.also_values[0]["values"]["model"] = json!("haiku");
-        assert_eq!(one.also_changes, other.also_changes);
-        assert_ne!(one.fingerprint(), other.fingerprint());
-    }
-
-    #[test]
-    fn a_fingerprint_changes_with_the_members_that_deleted_it() {
-        let mut other = api_conflict();
-        other.deleted_in.push("c/z".to_string());
-        assert_ne!(api_conflict().fingerprint(), other.fingerprint());
-        let mut two = api_conflict();
-        two.deleted_in = vec!["c/z".to_string(), "d/w".to_string()];
-        let mut swapped = api_conflict();
-        swapped.deleted_in = vec!["d/w".to_string(), "c/z".to_string()];
-        assert_eq!(two.fingerprint(), swapped.fingerprint());
+        let mut preset = other.versions[1].preset.clone();
+        preset["target"]["variant"] = json!("three");
+        other.versions[1] = held(preset, &["b/y"], 2);
+        assert_eq!(differs(&other.versions), api_conflict().differs);
+        assert_eq!(
+            other.versions[1].summary,
+            api_conflict().versions[1].summary
+        );
+        changes.push(("a setting only other covers", other));
+        let mut holders = api_conflict();
+        holders.versions[0].accounts = vec!["b/y".to_string()];
+        holders.versions[1].accounts = vec!["a/x".to_string()];
+        changes.push(("which accounts hold which version", holders));
+        let mut differ = api_conflict();
+        differ.differs.push("model".to_string());
+        changes.push(("differs", differ));
+        let mut waits = api_conflict();
+        waits.waits = true;
+        changes.push(("waits", waits));
+        let mut agreed = api_conflict();
+        agreed.agreed_before = true;
+        changes.push(("agreed_before", agreed));
+        for (what, changed) in changes {
+            assert_ne!(changed.shown(), one, "{what}");
+        }
     }
 
     #[test]
