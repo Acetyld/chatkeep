@@ -2335,6 +2335,95 @@ fn what_the_sync_leaves_alone_is_listed_as_left_alone() {
     assert!(message.contains("is an action"), "{message}");
 }
 
+/// The task `key` as `claude sync items` lists it for profile `work`, with the state of A
+/// and of B.
+fn task_item(home: &Home, key: &str) -> (sync::ItemStatus, Vec<sync::Holding>) {
+    let config = sync::load(&home.rt.layout.chatkeep_home).unwrap();
+    let item = sync::plan(&home.rt, "work", &config.profiles["work"])
+        .unwrap()
+        .items()
+        .into_iter()
+        .find(|item| item.key == key)
+        .unwrap();
+    let holdings = item
+        .accounts
+        .iter()
+        .map(|account| account.holding)
+        .collect();
+    (item.status, holdings)
+}
+
+#[test]
+fn a_task_the_app_would_not_take_with_differing_copies_is_listed_as_left_alone() {
+    let home = Home::new();
+    // An id the app does not take: the sync never copies it, so A and B keep their own.
+    let (_, _) = two_task_lists(
+        &home,
+        &[task("Mail", "0 12 * * *", None)],
+        &[task("Mail", "0 9 * * *", None)],
+    );
+    let report = run(&home, false);
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|line| line.contains("would not take its id")),
+        "{:?}",
+        report.warnings
+    );
+    assert_eq!(
+        task_item(&home, "task:Mail"),
+        (
+            sync::ItemStatus::LeftAlone,
+            vec![sync::Holding::Listed, sync::Holding::Differs]
+        )
+    );
+}
+
+#[test]
+fn a_differing_task_in_a_list_the_app_cannot_read_is_listed_as_left_alone() {
+    let home = Home::new();
+    let mut broken = task("other", "0 1 * * *", None);
+    broken["cronExpression"] = json!(5);
+    let (_, b_dir) = two_task_lists(&home, &[task("mail", "0 12 * * *", None)], &[]);
+    run(&home, false);
+    write_tasks(&b_dir, &[task("mail", "0 9 * * *", None), broken], 300);
+    run(&home, false);
+    assert_eq!(
+        task_item(&home, "task:mail"),
+        (
+            sync::ItemStatus::LeftAlone,
+            vec![sync::Holding::Listed, sync::Holding::Differs]
+        )
+    );
+}
+
+#[test]
+fn differing_tasks_are_listed_as_left_alone_while_the_task_records_cannot_be_read() {
+    let home = Home::new();
+    two_task_lists(
+        &home,
+        &[
+            task("mail", "0 12 * * *", None),
+            task("same", "0 1 * * *", None),
+        ],
+        &[
+            task("mail", "0 9 * * *", None),
+            task("same", "0 1 * * *", None),
+        ],
+    );
+    fs::write(sync::tasks_path(&home.rt.layout.chatkeep_home), "{ half").unwrap();
+    assert_eq!(
+        task_item(&home, "task:mail"),
+        (
+            sync::ItemStatus::LeftAlone,
+            vec![sync::Holding::Listed, sync::Holding::Differs]
+        )
+    );
+    // Copies that agree are in step all the same.
+    assert_eq!(task_item(&home, "task:same").0, sync::ItemStatus::InSync);
+}
+
 /// Saved environments of the desktop app. They live in the app's page storage, which
 /// chatkeep only writes on Unix.
 #[cfg(unix)]

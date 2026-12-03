@@ -101,8 +101,22 @@ pub fn sightings(rt: &Runtime) -> Result<Vec<Seen>> {
 /// The book, with every e-mail address seen now added. The additions are saved, except in a
 /// dry run; a book that cannot be saved still serves this run.
 pub fn book(rt: &Runtime) -> Result<Book> {
-    let home = &rt.layout.chatkeep_home;
-    let mut book = load(home)?;
+    let (book, learned) = with_sightings(rt)?;
+    if learned && !rt.dry_run {
+        save(&rt.layout.chatkeep_home, &book)?;
+    }
+    Ok(book)
+}
+
+/// The book with every e-mail address seen now added, for a command that only reads: nothing
+/// is saved.
+pub fn book_unsaved(rt: &Runtime) -> Result<Book> {
+    Ok(with_sightings(rt)?.0)
+}
+
+/// The book as saved, with every e-mail address seen now added, and whether that added one.
+fn with_sightings(rt: &Runtime) -> Result<(Book, bool)> {
+    let mut book = load(&rt.layout.chatkeep_home)?;
     let mut learned = false;
     for seen in sightings(rt)? {
         let Some(email) = seen.email else {
@@ -113,10 +127,7 @@ pub fn book(rt: &Runtime) -> Result<Book> {
             learned = true;
         }
     }
-    if learned && !rt.dry_run {
-        save(home, &book)?;
-    }
-    Ok(book)
+    Ok((book, learned))
 }
 
 /// Give `account` the name `name`, or take its name away with `None`.

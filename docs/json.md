@@ -1145,14 +1145,15 @@ column per account. It is worked out by the same plan as a sync and `claude sync
 the three never disagree, and it writes nothing: no list, no record, no log line. One result,
 `tool: "claude"`. `data` is `{"profiles": [...]}`, one row per sync profile:
 
-| Field          | Type            | Meaning                                                                                           |
-| -------------- | --------------- | ------------------------------------------------------------------------------------------------- |
-| `name`         | string          | The sync profile.                                                                                 |
-| `error`        | string or null  | Why this profile could not be read. The three lists are then empty.                               |
-| `accounts`     | array of string | The `account/organization` of every member, in the profile's order: the columns. Also on `error`. |
-| `chats`        | array           | The chats, see below.                                                                             |
-| `tasks`        | array           | The scheduled tasks of the desktop app, see below.                                                |
-| `environments` | array           | The saved environments, see below.                                                                |
+| Field                | Type            | Meaning                                                                                             |
+| -------------------- | --------------- | --------------------------------------------------------------------------------------------------- |
+| `name`               | string          | The sync profile.                                                                                   |
+| `error`              | string or null  | Why this profile could not be read. The three lists are then empty.                                 |
+| `accounts`           | array of string | The `account/organization` of every member, in the profile's order: the columns. Also on `error`.   |
+| `chats`              | array           | The chats, see below.                                                                               |
+| `tasks`              | array           | The scheduled tasks of the desktop app, see below.                                                  |
+| `environments`       | array           | The saved environments, see below.                                                                  |
+| `environments_error` | string or null  | Why the desktop app's store of environments cannot be read right now. `environments` is then empty. |
 
 Every item in the three lists has these fields:
 
@@ -1182,15 +1183,19 @@ Every item in the three lists has these fields:
 
 Each entry of an item's `accounts`:
 
-| Field          | Type         | Meaning                                                                                                                                                                |
-| -------------- | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `account`      | string       | The `account/organization`.                                                                                                                                            |
-| `state`        | string       | `listed`, `missing` (it does not list it), `differs` (an environment: it holds another version than the one shown), `imported` or `unknown` (its list cannot be read). |
-| `enabled`      | bool or null | Tasks only: whether this account's copy is switched on. Null when it does not list it.                                                                                 |
-| `cloud_linked` | bool         | Tasks only: this account's copy moved to the cloud, so the sync keeps it switched off there: switching the task on in another account does not reach it.               |
+| Field          | Type         | Meaning                                                                                                                                                           |
+| -------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `account`      | string       | The `account/organization`.                                                                                                                                       |
+| `state`        | string       | `listed`, `missing` (it does not list it), `differs` (it holds another version than the one shown, see below), `imported` or `unknown` (its list cannot be read). |
+| `enabled`      | bool or null | Tasks only: whether this account's copy is switched on. Null when it does not list it.                                                                            |
+| `cloud_linked` | bool         | Tasks only: this account's copy moved to the cloud, so the sync keeps it switched off there: switching the task on in another account does not reach it.          |
 
 `imported` is for a task: the account runs the desktop app's own import of it under another id
-(`<id>-imported`), so it does not get the task itself. The environments of an account belong to
+(`<id>-imported`), so it does not get the task itself. `differs` for a task: the account's copy
+is not the one shown, and the sync leaves it as it is, because the desktop app cannot read that
+account's list, or would not take the copy (its id or another field), or what chatkeep records
+about tasks cannot be read. Such a task is `left_alone`. A copy the next sync changes is
+`listed`: the item is then `ready` or `waits`. The environments of an account belong to
 all of its organizations, so every member of one account has the same `state`.
 
 A chat also has `folder` (string or null): the folder it runs in, as the entry that changed last
@@ -1210,9 +1215,16 @@ in the list that changed last.
 
 An environment also has `environment`: the [environment](#environment) as the accounts are to
 hold it, or while they hold different versions and nothing decides which, the version used last.
-Its `cwd` and `folders` are the folders a session uses. `environments` is empty while the app
-keeps no environments on this computer, while they cannot be read, and for a profile whose
-members all belong to one account.
+Its `cwd` and `folders` are the folders a session uses. It also has `renamed_from` (string or
+null): when one account renamed it and the next sync renames it in the others too, the key it
+had. Such an environment is one item, under its new key: an account that still holds it under
+the old name has `state` `differs`, and the old key is no item of its own.
+
+`environments` is empty while the app keeps no environments on this computer, and for a profile
+whose members all belong to one account; `environments_error` is null then. While the app's
+store cannot be read (a form this chatkeep does not know, or a file that cannot be read right
+now), `environments` is empty too and `environments_error` says why. The text form says it in a
+line above the tables.
 
 ```json
 {
@@ -1300,9 +1312,11 @@ members all belong to one account.
         "worktree": true,
         "fast_mode": null,
         "last_used": "2026-11-29T16:02:11Z"
-      }
+      },
+      "renamed_from": null
     }
-  ]
+  ],
+  "environments_error": null
 }
 ```
 

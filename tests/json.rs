@@ -1385,6 +1385,126 @@ fn claude_sync_items_lists_every_environment_with_its_state() {
     );
 }
 
+/// The desktop app's page storage is only written on Unix.
+#[cfg(unix)]
+#[test]
+fn claude_sync_items_shows_a_renamed_environment_once_under_its_new_name() {
+    use common::page_store as page;
+
+    let home = claude_home::Home::new();
+    two_accounts(&home);
+    let (member_a, member_b) = (format!("{ACCOUNT_A}/org-a"), format!("{ACCOUNT_B}/org-b"));
+    page::create(
+        &home,
+        &[
+            (ACCOUNT_A, vec![page::local("a1", "Api", "/work/api", 2000)]),
+            (ACCOUNT_B, vec![page::local("b1", "Api", "/work/api", 3000)]),
+        ],
+    );
+    let tools = Tools::new(None, Some(home.rt.clone()));
+    ok(&tools, &["claude", "sync", "--json", "-y"]);
+    let body = ok(&tools, &["claude", "sync", "items", "--json"]);
+    assert_eq!(
+        item_of(&body, "environments", "env:api")["renamed_from"],
+        Value::Null
+    );
+
+    // A renames it: the next sync renames it in B too. One row says so.
+    page::rename(&home, ACCOUNT_A, "Api", "Backend");
+    let body = ok(&tools, &["claude", "sync", "items", "--json"]);
+    let keys: Vec<&Value> = body["results"][0]["data"]["profiles"][0]["environments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| &item["key"])
+        .collect();
+    assert_eq!(keys, [&json!("env:backend")]);
+    let env = item_of(&body, "environments", "env:backend");
+    assert_eq!(env["status"], "ready");
+    assert_eq!(env["renamed_from"], "env:api");
+    assert_eq!(
+        env["accounts"],
+        json!([
+            {"account": member_a, "state": "listed"},
+            {"account": member_b, "state": "differs"},
+        ])
+    );
+    ok(&tools, &["claude", "sync", "--json", "-y"]);
+    let body = ok(&tools, &["claude", "sync", "items", "--json"]);
+    let env = item_of(&body, "environments", "env:backend");
+    assert_eq!(env["status"], "in_sync");
+    assert_eq!(env["renamed_from"], Value::Null);
+}
+
+/// The desktop app's page storage is only written on Unix.
+#[cfg(unix)]
+#[test]
+fn claude_sync_items_says_when_the_environments_cannot_be_read() {
+    use common::page_store as page;
+
+    let home = claude_home::Home::new();
+    two_accounts(&home);
+    let tools = Tools::new(None, Some(home.rt.clone()));
+    // No store at all: no environments, and nothing to explain.
+    let body = ok(&tools, &["claude", "sync", "items", "--json"]);
+    let profile = &body["results"][0]["data"]["profiles"][0];
+    assert_eq!(profile["environments_error"], Value::Null);
+    assert_eq!(profile["environments"], json!([]));
+
+    page::create(
+        &home,
+        &[
+            (ACCOUNT_A, vec![page::local("a1", "Api", "/work/api", 2000)]),
+            (ACCOUNT_B, vec![page::local("b1", "Api", "/work/api", 3000)]),
+        ],
+    );
+    page::make_unknown(&home);
+    let body = ok(&tools, &["claude", "sync", "items", "--json"]);
+    let profile = &body["results"][0]["data"]["profiles"][0];
+    assert!(
+        profile["environments_error"]
+            .as_str()
+            .unwrap()
+            .contains("form this chatkeep does not know"),
+        "{profile:#}"
+    );
+    assert_eq!(profile["environments"], json!([]));
+    let text = items_text(&home);
+    assert!(text.contains("Environments cannot be read"), "{text}");
+}
+
+/// What `chatkeep claude sync items work` prints.
+fn items_text(home: &claude_home::Home) -> String {
+    let command = chatkeep::cli::Cli::parse_from(["chatkeep", "claude", "sync", "items", "work"])
+        .command
+        .unwrap();
+    match chatkeep::claude_cmd::perform(&home.rt, command).unwrap() {
+        chatkeep::cli::Outcome::Text { text, .. } => text,
+        _ => panic!("sync items answers with text"),
+    }
+}
+
+#[test]
+fn claude_sync_items_in_a_terminal_writes_nothing() {
+    let home = claude_home::Home::new();
+    two_accounts(&home);
+    // Claude Code wrote down B's e-mail address: the column shows it, and the address book
+    // is not written for that.
+    home.config(json!({"oauthAccount": {
+        "accountUuid": ACCOUNT_B,
+        "emailAddress": "b@example.test",
+    }}));
+    let book = chatkeep::claude::identity::book_path(&home.rt.layout.chatkeep_home);
+    assert!(!book.exists());
+    let before = sync_records(&home);
+    let files = home.snapshot();
+    let text = items_text(&home);
+    assert!(text.contains("b@example.test"), "{text}");
+    assert!(!book.exists(), "the text form wrote the address book");
+    assert_eq!(sync_records(&home), before);
+    assert_eq!(home.snapshot(), files);
+}
+
 #[test]
 fn claude_sync_items_in_a_terminal_shows_one_table_per_kind() {
     let home = claude_home::Home::new();

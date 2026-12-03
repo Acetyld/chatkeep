@@ -932,11 +932,12 @@ fn sync_pending(rt: &claude::Runtime, name: Option<&str>) -> Result<String> {
 fn sync_items(rt: &claude::Runtime, name: Option<&str>) -> Result<String> {
     let theme = Theme::stdout();
     let config = sync::load(&rt.layout.chatkeep_home)?;
-    let book = identity::book(rt)?;
+    // Only read: the address book is not saved, even when an e-mail address is new.
+    let book = identity::book_unsaved(rt)?;
     let mut out = String::new();
     for (name, profile) in sync::selected(&config, name)? {
-        let found = match sync::plan(rt, &name, &profile) {
-            Ok(plan) => plan.items(),
+        let (found, environments_error) = match sync::plan(rt, &name, &profile) {
+            Ok(plan) => (plan.items(), plan.environments_error.clone()),
             Err(err) => {
                 out.push_str(&ui::warn_line(
                     theme,
@@ -946,6 +947,13 @@ fn sync_items(rt: &claude::Runtime, name: Option<&str>) -> Result<String> {
                 continue;
             }
         };
+        if let Some(why) = &environments_error {
+            out.push_str(&ui::warn_line(
+                theme,
+                &format!("{name}: Environments cannot be read: {why}"),
+            ));
+            out.push('\n');
+        }
         if found.is_empty() {
             out.push_str(&ui::info_line(
                 theme,
@@ -998,11 +1006,17 @@ fn sync_items(rt: &claude::Runtime, name: Option<&str>) -> Result<String> {
             );
             let mut sheet = ui::Sheet::new(theme, &columns).flex(0);
             for item in rows {
-                let title = if item.title.is_empty() {
+                let mut title = if item.title.is_empty() {
                     "Untitled".to_string()
                 } else {
                     item.title.clone()
                 };
+                if let Some(old) = &item.renamed_from {
+                    title.push_str(&format!(
+                        " (renamed from {})",
+                        old.strip_prefix("env:").unwrap_or(old)
+                    ));
+                }
                 let (state, color) = item_state(item);
                 let mut cells = vec![theme.cell(title, None, &[]), theme.cell(state, color, &[])];
                 cells.extend(item.accounts.iter().map(|account| {

@@ -525,6 +525,7 @@ fn item(item: &sync::Item) -> Value {
                     .map(environment)
                     .unwrap_or(Value::Null),
             );
+            object.insert("renamed_from".to_string(), json!(item.renamed_from));
         }
     }
     value
@@ -543,10 +544,11 @@ fn items(rt: &claude::Runtime, name: Option<&str>) -> Result<Value> {
     }
     .into_iter()
     .map(|(name, profile)| {
-        let found = sync::plan(rt, &name, &profile).map(|plan| plan.items());
-        let (error, found) = match found {
-            Ok(found) => (Value::Null, found),
-            Err(err) => (json!(format!("{err:#}")), Vec::new()),
+        let found = sync::plan(rt, &name, &profile)
+            .map(|plan| (plan.items(), plan.environments_error.clone()));
+        let (error, found, environments_error) = match found {
+            Ok((found, unreadable)) => (Value::Null, found, unreadable),
+            Err(err) => (json!(format!("{err:#}")), Vec::new(), None),
         };
         let of = |kind: sync::Kind| {
             found
@@ -562,6 +564,7 @@ fn items(rt: &claude::Runtime, name: Option<&str>) -> Result<Value> {
             "chats": of(sync::Kind::Chat),
             "tasks": of(sync::Kind::Task),
             "environments": of(sync::Kind::Environment),
+            "environments_error": environments_error,
         })
     })
     .collect();
