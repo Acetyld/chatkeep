@@ -10,6 +10,7 @@ use chatkeep::cli::Tools;
 use chatkeep::cursor::uri::normalize_path;
 use chatkeep::engine::index::{Config, Spawner};
 use chatkeep::json;
+use clap::Parser;
 use serde_json::{Value, json};
 
 use common::claude_home;
@@ -996,6 +997,347 @@ fn claude_sync_pending_decide_and_log_cover_environments() {
         page::preset(&home, ACCOUNT_A, "Api").unwrap()["target"]["cwd"],
         "/work/a"
     );
+}
+
+/// The files a sync writes about a profile: its records, the log, what it remembers about
+/// the lists the app left. A read must leave all of them as they are.
+fn sync_records(home: &claude_home::Home) -> Vec<(String, Option<Vec<u8>>)> {
+    let dir = &home.rt.layout.chatkeep_home;
+    [
+        "sync.json",
+        "sync-tasks.json",
+        "sync-environments.json",
+        "sync-log.jsonl",
+        "sync-held.json",
+    ]
+    .iter()
+    .map(|name| (name.to_string(), fs::read(dir.join(name)).ok()))
+    .collect()
+}
+
+/// The `items` row of profile `work` for the chat, task or environment `key`.
+fn item_of<'a>(body: &'a Value, list: &str, key: &str) -> &'a Value {
+    body["results"][0]["data"]["profiles"][0][list]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["key"] == key)
+        .unwrap_or_else(|| panic!("no {key} in {list}: {body:#}"))
+}
+
+/// A scheduled task as the desktop app stores it.
+fn scheduled(id: &str, enabled: bool) -> Value {
+    json!({
+        "id": id,
+        "displayName": format!("Task {id}"),
+        "cronExpression": "0 12 * * *",
+        "enabled": enabled,
+        "filePath": format!("/home/.claude/scheduled-tasks/{id}/SKILL.md"),
+        "createdAt": 1_794_492_187_360u64,
+        "lastRunAt": "2026-11-27T11:09:30.230Z",
+        "cwd": "/home/app",
+        "permissionMode": "default",
+    })
+}
+
+fn write_task_list(dir: &Path, tasks: &[Value], at: u64) {
+    let file = dir.join("scheduled-tasks.json");
+    fs::write(&file, json!({"scheduledTasks": tasks}).to_string()).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(at))
+        .unwrap();
+}
+
+#[test]
+fn claude_sync_items_lists_every_chat_and_task_with_its_state() {
+    let mut home = claude_home::Home::new();
+    two_accounts(&home);
+    let (member_a, member_b) = (format!("{ACCOUNT_A}/org-a"), format!("{ACCOUNT_B}/org-b"));
+    let lists = home.rt.layout.desktop_sessions_dir().unwrap();
+    let (a_dir, b_dir) = (
+        lists.join(ACCOUNT_A).join("org-a"),
+        lists.join(ACCOUNT_B).join("org-b"),
+    );
+    // A runs Mail; B runs the app's own import of it. News runs in both, and A's copy moved
+    // to the cloud, so the app keeps it switched off there.
+    let mut twin = scheduled("mail-imported", true);
+    twin["importedFrom"] = json!(format!("code:{member_a}:mail"));
+    let mut cloud = scheduled("news", false);
+    cloud["migratedToRemoteAt"] = json!("2026-11-29T10:00:00.000Z");
+    cloud["migratedToRemote"] = json!({"triggerId": "trig_1", "via": "sweep"});
+    write_task_list(&a_dir, &[scheduled("mail", true), cloud], 100);
+    write_task_list(&b_dir, &[twin, scheduled("news", true)], 200);
+    let tools = Tools::new(None, Some(home.rt.clone()));
+
+    // The two entries of the chat differ: the next sync brings them in step.
+    let before = sync_records(&home);
+    let files = home.snapshot();
+    let body = ok(&tools, &["claude", "sync", "items", "--json"]);
+    assert_eq!(body["command"], "claude sync items");
+    assert_eq!(sync_records(&home), before, "a read writes no record");
+    assert_eq!(home.snapshot(), files, "a read changes no list");
+    let profile = &body["results"][0]["data"]["profiles"][0];
+    assert_eq!(profile["name"], "work");
+    assert_eq!(profile["error"], Value::Null);
+    assert_eq!(profile["accounts"], json!([member_a, member_b]));
+    let chat = item_of(&body, "chats", claude_home::SESSION);
+    assert_eq!(chat["kind"], "chat");
+    assert_eq!(chat["status"], "ready");
+    assert_eq!(chat["waits"], json!([]));
+    assert_eq!(
+        chat["folder"],
+        json!(home.root.join("app").to_string_lossy())
+    );
+    assert!(chat["changed_at"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(
+        chat["accounts"],
+        json!([
+            {"account": member_a, "state": "listed"},
+            {"account": member_b, "state": "listed"},
+        ])
+    );
+
+    ok(&tools, &["claude", "sync", "--json", "-y"]);
+    let body = ok(&tools, &["claude", "sync", "items", "work", "--json"]);
+    let chat = item_of(&body, "chats", claude_home::SESSION);
+    assert_eq!(chat["status"], "in_sync");
+    // B's title is newer than A's when both were written in the same second: whichever
+    // won, both accounts now show it.
+    assert!(chat["title"].as_str().unwrap().starts_with("Chat "));
+
+    // The app's own import stays where it is: the twin is left alone, and the account that
+    // runs it counts as holding the original.
+    let twin = item_of(&body, "tasks", "task:mail-imported");
+    assert_eq!(twin["status"], "left_alone");
+    assert_eq!(twin["imported_from"], "task:mail");
+    let mail = item_of(&body, "tasks", "task:mail");
+    assert_eq!(mail["status"], "in_sync");
+    assert_eq!(mail["imported_from"], Value::Null);
+    assert_eq!(
+        mail["accounts"],
+        json!([
+            {"account": member_a, "state": "listed", "enabled": true, "cloud_linked": false},
+            {"account": member_b, "state": "imported", "enabled": null, "cloud_linked": false},
+        ])
+    );
+    assert_eq!(
+        mail["schedule"],
+        json!({"cron": "0 12 * * *", "fire_at": null})
+    );
+    assert_eq!(mail["enabled"], true);
+    assert_eq!(mail["last_run"], "2026-11-27T11:09:30Z");
+    assert_eq!(mail["changed_at"], Value::Null);
+    // Switched on in B, kept off in A while A's copy is linked to the cloud: nothing to do.
+    let news = item_of(&body, "tasks", "task:news");
+    assert_eq!(news["status"], "in_sync");
+    assert_eq!(news["enabled"], true);
+    assert_eq!(
+        news["accounts"],
+        json!([
+            {"account": member_a, "state": "listed", "enabled": false, "cloud_linked": true},
+            {"account": member_b, "state": "listed", "enabled": true, "cloud_linked": false},
+        ])
+    );
+
+    // The app is open with B and A renames the chat: the change for B waits for the app.
+    home.app_open_with(ACCOUNT_B, "org-b");
+    for item in fs::read_dir(&a_dir).unwrap().flatten() {
+        if item.file_name().to_string_lossy().starts_with("local_") {
+            let mut entry: Value =
+                serde_json::from_str(&fs::read_to_string(item.path()).unwrap()).unwrap();
+            entry["title"] = json!("Renamed in A");
+            fs::write(item.path(), entry.to_string()).unwrap();
+        }
+    }
+    let tools = Tools::new(None, Some(home.rt.clone()));
+    let body = ok(&tools, &["claude", "sync", "items", "--json"]);
+    let chat = item_of(&body, "chats", claude_home::SESSION);
+    assert_eq!(chat["status"], "waits");
+    assert_eq!(chat["waits"], json!(["app_open"]));
+    assert_eq!(chat["title"], "Renamed in A");
+    // The same as `pending` counts.
+    let pending = ok(&tools, &["claude", "sync", "pending", "--json"]);
+    assert_eq!(
+        pending["results"][0]["data"]["profiles"][0]["waiting"][0]["reason"],
+        "app_open"
+    );
+
+    // Once the app is quit, the next sync makes it.
+    home.running(Vec::new());
+    let tools = Tools::new(None, Some(home.rt.clone()));
+    let body = ok(&tools, &["claude", "sync", "items", "--json"]);
+    assert_eq!(
+        item_of(&body, "chats", claude_home::SESSION)["status"],
+        "ready"
+    );
+    ok(&tools, &["claude", "sync", "--json", "-y"]);
+
+    // A deletes the chat: it waits for a decision.
+    for item in fs::read_dir(&a_dir).unwrap().flatten() {
+        if item.file_name().to_string_lossy().starts_with("local_") {
+            fs::remove_file(item.path()).unwrap();
+        }
+    }
+    let body = ok(&tools, &["claude", "sync", "items", "--json"]);
+    let chat = item_of(&body, "chats", claude_home::SESSION);
+    assert_eq!(chat["status"], "to_decide");
+    assert_eq!(chat["waits"], json!([]));
+    assert_eq!(
+        chat["accounts"],
+        json!([
+            {"account": member_a, "state": "missing"},
+            {"account": member_b, "state": "listed"},
+        ])
+    );
+    // Kept after that decision, it is in step: A keeps it out on purpose.
+    ok(
+        &tools,
+        &[
+            "claude",
+            "sync",
+            "decide",
+            "work",
+            "--keep",
+            claude_home::SESSION,
+            "--json",
+            "-y",
+        ],
+    );
+    let body = ok(&tools, &["claude", "sync", "items", "--json"]);
+    assert_eq!(
+        item_of(&body, "chats", claude_home::SESSION)["status"],
+        "in_sync"
+    );
+
+    // A profile that cannot be read says why, with empty lists.
+    fs::remove_dir_all(&a_dir).unwrap();
+    let body = ok(&tools, &["claude", "sync", "items", "--json"]);
+    let profile = &body["results"][0]["data"]["profiles"][0];
+    assert!(
+        profile["error"].as_str().unwrap().contains("no chat list"),
+        "{profile:#}"
+    );
+    assert_eq!(profile["accounts"], json!([member_a, member_b]));
+    for list in ["chats", "tasks", "environments"] {
+        assert_eq!(profile[list], json!([]), "{list}");
+    }
+    // A profile that does not exist is an error, as for `pending`.
+    failed(&tools, &["claude", "sync", "items", "nope", "--json"]);
+}
+
+/// The desktop app's page storage is only written on Unix.
+#[cfg(unix)]
+#[test]
+fn claude_sync_items_lists_every_environment_with_its_state() {
+    use common::page_store as page;
+
+    let mut home = claude_home::Home::new();
+    two_accounts(&home);
+    let (member_a, member_b) = (format!("{ACCOUNT_A}/org-a"), format!("{ACCOUNT_B}/org-b"));
+    let mut api = page::local("a1", "Api", "/work/a", 3000);
+    api["target"]["additionalFolders"] = json!(["/work/lib"]);
+    page::create(
+        &home,
+        &[
+            (
+                ACCOUNT_A,
+                vec![api, page::local("a2", "Site", "/work/site", 5000)],
+            ),
+            (
+                ACCOUNT_B,
+                vec![
+                    page::local("b1", "Api", "/work/b", 2000),
+                    page::local("b2", "Site", "/work/site", 7000),
+                ],
+            ),
+        ],
+    );
+    let tools = Tools::new(None, Some(home.rt.clone()));
+    ok(&tools, &["claude", "sync", "--json", "-y"]);
+
+    // Api differs and was never agreed on: it waits for a choice, and the version used last
+    // is the one shown.
+    let body = ok(&tools, &["claude", "sync", "items", "--json"]);
+    let env = item_of(&body, "environments", "env:api");
+    assert_eq!(env["kind"], "environment");
+    assert_eq!(env["status"], "to_decide");
+    assert_eq!(env["title"], "Api");
+    assert_eq!(env["environment"]["cwd"], "/work/a");
+    assert_eq!(env["environment"]["folders"], json!(["/work/lib"]));
+    assert_eq!(
+        env["accounts"],
+        json!([
+            {"account": member_a, "state": "listed"},
+            {"account": member_b, "state": "differs"},
+        ])
+    );
+    let site = item_of(&body, "environments", "env:site");
+    assert_eq!(site["status"], "in_sync");
+    assert_eq!(site["environment"]["cwd"], "/work/site");
+
+    // Kept apart, it stays so while no version changes.
+    ok(
+        &tools,
+        &[
+            "claude",
+            "sync",
+            "decide",
+            "work",
+            "--keep-apart",
+            "env:api",
+            "--json",
+            "-y",
+        ],
+    );
+    let body = ok(&tools, &["claude", "sync", "items", "--json"]);
+    assert_eq!(
+        item_of(&body, "environments", "env:api")["status"],
+        "kept_apart"
+    );
+
+    // A moves Site while the app is open: the change waits until the app is quit.
+    page::move_to(&home, ACCOUNT_A, "Site", "/work/site-next");
+    home.running(vec![claude_home::process(7, claude_home::DESKTOP_APP)]);
+    let tools = Tools::new(None, Some(home.rt.clone()));
+    let before = sync_records(&home);
+    let body = ok(&tools, &["claude", "sync", "items", "--json"]);
+    assert_eq!(sync_records(&home), before, "a read writes no record");
+    let site = item_of(&body, "environments", "env:site");
+    assert_eq!(site["status"], "waits");
+    assert_eq!(site["waits"], json!(["environments"]));
+    assert_eq!(site["environment"]["cwd"], "/work/site-next");
+    assert_eq!(
+        site["accounts"],
+        json!([
+            {"account": member_a, "state": "listed"},
+            {"account": member_b, "state": "differs"},
+        ])
+    );
+}
+
+#[test]
+fn claude_sync_items_in_a_terminal_shows_one_table_per_kind() {
+    let home = claude_home::Home::new();
+    two_accounts(&home);
+    let tools = Tools::new(None, Some(home.rt.clone()));
+    ok(&tools, &["claude", "sync", "--json", "-y"]);
+    let command = chatkeep::cli::Cli::parse_from(["chatkeep", "claude", "sync", "items", "work"])
+        .command
+        .unwrap();
+    let text = match chatkeep::claude_cmd::perform(&home.rt, command).unwrap() {
+        chatkeep::cli::Outcome::Text { text, .. } => text,
+        _ => panic!("sync items answers with text"),
+    };
+    assert!(text.contains("Chats in work"), "{text}");
+    assert!(text.contains("in sync"), "{text}");
+    assert!(
+        text.contains("aaaaaaaa") && text.contains("bbbbbbbb"),
+        "{text}"
+    );
+    assert!(!text.contains("Scheduled tasks in work"), "{text}");
 }
 
 #[test]

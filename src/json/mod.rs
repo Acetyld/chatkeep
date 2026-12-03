@@ -381,6 +381,7 @@ pub fn label(command: &Command) -> String {
                 Some(SyncAction::Watch(_)) => &["claude", "sync", "watch"],
                 Some(SyncAction::Log(_)) => &["claude", "sync", "log"],
                 Some(SyncAction::Pending(_)) => &["claude", "sync", "pending"],
+                Some(SyncAction::Items(_)) => &["claude", "sync", "items"],
                 Some(SyncAction::Decide(_)) => &["claude", "sync", "decide"],
                 Some(SyncAction::RestoreEnvironments(_)) => {
                     &["claude", "sync", "restore-environments"]

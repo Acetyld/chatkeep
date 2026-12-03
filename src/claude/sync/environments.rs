@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use super::{Action, Kind, Step, differing, short};
+use super::{Action, Holding, Item, ItemAccount, Kind, Step, differing, short};
 use crate::claude::Runtime;
 use crate::claude::environments::{
     self as page, AccountChange, AppCheck, Lookup, MAX_PRESETS, PlaceDefaults, Refusal, StoreRead,
@@ -296,6 +296,10 @@ pub struct EnvironmentPlan {
     /// The other environments a picked version changes along with it. Each has an update
     /// among `steps`.
     pub also: Vec<Also>,
+    /// Every environment an account lists, with how each account holds it.
+    pub items: Vec<Item>,
+    /// The environments whose versions the user keeps apart, and none of them changed since.
+    apart: BTreeSet<String>,
 }
 
 /// An environment whose model, effort, chip level or fast mode changes in one account
@@ -770,6 +774,62 @@ impl Lists<'_> {
         });
         found
     }
+
+    /// Every environment an account lists, with how each member of `listings` holds it. The
+    /// version shown is the one the accounts are to hold, as [`Lists::outcome`] decides it;
+    /// while nothing decides one, the version used last. An environment in `apart` is kept
+    /// apart.
+    fn items(&self, listings: &[(String, PathBuf)], apart: &BTreeSet<String>) -> Vec<Item> {
+        let keys: BTreeSet<&String> = self
+            .listed
+            .iter()
+            .flatten()
+            .flat_map(|held| held.presets.keys())
+            .collect();
+        let mut found = Vec::new();
+        for key in keys {
+            let holders = self.holders(key);
+            let versions = self.versions(&holders);
+            let wanted = match self.outcome(key, &holders) {
+                Outcome::Settled(version) | Outcome::Chosen(version) => {
+                    let wanted = shared(version);
+                    versions.iter().find(|found| found.shared == wanted)
+                }
+                Outcome::Differs | Outcome::Apart => None,
+            };
+            let Some(shown) = wanted.or(versions.first()) else {
+                continue;
+            };
+            let accounts = listings
+                .iter()
+                .map(|(member, _)| {
+                    let index = self
+                        .accounts
+                        .iter()
+                        .position(|account| account.id == short(member));
+                    let holding = match index.map(|index| (index, self.held(index))) {
+                        None | Some((_, None)) => Holding::Unknown,
+                        Some((index, Some(_))) => match self.holds(index, key) {
+                            Some(own) if own.shared() == shown.shared => Holding::Listed,
+                            Some(_) => Holding::Differs,
+                            None => Holding::Missing,
+                        },
+                    };
+                    ItemAccount::holding(member, holding)
+                })
+                .collect();
+            let mut item = Item::found(
+                Kind::Environment,
+                key.clone(),
+                shown.summary.name.clone(),
+                accounts,
+            );
+            item.environment = Some(shown.summary.clone());
+            item.apart = apart.contains(key);
+            found.push(item);
+        }
+        found
+    }
 }
 
 /// The warning for `count` environment changes that wait for the desktop app to quit.
@@ -818,6 +878,11 @@ pub fn plan(
         Found::Usable(listed) => listed,
     };
     let in_store = listed.iter().flatten().any(|held| !held.stored.is_empty());
+    let lists = Lists {
+        accounts,
+        listed,
+        records,
+    };
     // Without any environment in the profile nothing is held back, so there is nothing to say.
     if !recorded && !in_store && records_error.is_none() {
         return plan;
@@ -828,6 +893,7 @@ pub fn plan(
         if in_store {
             plan.notes.push(format!("environments left alone: {why}"));
         }
+        plan.items = lists.items(listings, &plan.apart);
         return plan;
     }
     // What keeps a write from starting now. The app holds the storage while it runs, so that
@@ -838,13 +904,9 @@ pub fn plan(
         Some(refusal) => {
             plan.notes
                 .push(format!("environments left alone: {refusal}"));
+            plan.items = lists.items(listings, &plan.apart);
             return plan;
         }
-    };
-    let lists = Lists {
-        accounts,
-        listed,
-        records,
     };
     for (account, listed) in lists.accounts.iter().zip(&lists.listed) {
         if let Err(why) = listed {
@@ -875,7 +937,9 @@ pub fn plan(
     let renamed = planner.renames();
     planner.rest(&renamed);
     planner.settle();
-    planner.plan
+    let mut plan = planner.plan;
+    plan.items = lists.items(listings, &plan.apart);
+    plan
 }
 
 /// A change to one account's list that is not final yet: it is dropped when it cannot be
@@ -1060,7 +1124,10 @@ impl Planner<'_> {
                 continue;
             }
             let (version, forced) = match outcome {
-                Outcome::Apart => continue,
+                Outcome::Apart => {
+                    self.plan.apart.insert(key.clone());
+                    continue;
+                }
                 Outcome::Differs => {
                     let conflict = self.conflict(key, &holders, None);
                     self.plan.conflicts.push(conflict);

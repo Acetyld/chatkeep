@@ -174,6 +174,10 @@ pub enum SyncAction {
     /// are still listed in another, the environments whose accounts hold different
     /// versions, and how many changes wait for the desktop app.
     Pending(SyncPendingArgs),
+    /// Show every chat, scheduled task and environment of a sync profile, with which
+    /// accounts list it and whether it is in sync, waits for the desktop app, or waits for a
+    /// decision.
+    Items(SyncPendingArgs),
     /// Decide what happens to those chats, scheduled tasks and environments: remove them from
     /// the other accounts, keep them there, or put them back. For an environment whose
     /// accounts hold different versions: pick the version every account gets, or keep the
@@ -2694,6 +2698,9 @@ pub fn command_args(command: &Command) -> Vec<String> {
                 Some(SyncAction::Log(_)) => vec!["log".into()],
                 Some(SyncAction::Pending(args)) => {
                     vec!["pending".into(), args.profile.clone().unwrap_or_default()]
+                }
+                Some(SyncAction::Items(args)) => {
+                    vec!["items".into(), args.profile.clone().unwrap_or_default()]
                 }
                 Some(SyncAction::Decide(args)) => std::iter::once("decide".to_string())
                     .chain(std::iter::once(args.name.clone()))

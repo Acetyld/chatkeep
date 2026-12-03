@@ -132,7 +132,7 @@ already queued.
 `claude accounts name`, `claude accounts doctor`, `claude accounts prune`, `claude cache clear`,
 `claude cache stats`, `claude sync` (running a sync), `claude sync profiles`, `claude sync set`,
 `claude sync add`, `claude sync rm`, `claude sync log`, `claude sync pending`,
-`claude sync decide`, `claude sync restore-environments`, `claude sync auto on`,
+`claude sync items`, `claude sync decide`, `claude sync restore-environments`, `claude sync auto on`,
 `claude sync auto off`, `claude sync auto status`, `claude connectors ls`,
 `claude connectors make-local`, `claude connectors remove-local`, `claude connectors todo`,
 `claude plugins ls`, `claude plugins make-local`, `claude plugins remove-local`,
@@ -1121,6 +1121,177 @@ itself until it is picked too, kept apart, or every account holds one version of
 }
 ```
 
+### `claude sync items`
+
+`chatkeep claude sync items --json [PROFILE]`
+
+Every chat, scheduled task and environment that any account of a sync profile lists, with how
+each account holds it and where it stands, so a screen can show one table per kind with one
+column per account. It is worked out by the same plan as a sync and `claude sync pending`, so
+the three never disagree, and it writes nothing: no list, no record, no log line. One result,
+`tool: "claude"`. `data` is `{"profiles": [...]}`, one row per sync profile:
+
+| Field          | Type            | Meaning                                                                                           |
+| -------------- | --------------- | ------------------------------------------------------------------------------------------------- |
+| `name`         | string          | The sync profile.                                                                                 |
+| `error`        | string or null  | Why this profile could not be read. The three lists are then empty.                               |
+| `accounts`     | array of string | The `account/organization` of every member, in the profile's order: the columns. Also on `error`. |
+| `chats`        | array           | The chats, see below.                                                                             |
+| `tasks`        | array           | The scheduled tasks of the desktop app, see below.                                                |
+| `environments` | array           | The saved environments, see below.                                                                |
+
+Every item in the three lists has these fields:
+
+| Field        | Type            | Meaning                                                                                                    |
+| ------------ | --------------- | ---------------------------------------------------------------------------------------------------------- |
+| `kind`       | string          | `chat`, `task` or `environment`.                                                                           |
+| `key`        | string          | The chat id, `task:ID` or `env:NAME`: what `claude sync decide` takes.                                     |
+| `title`      | string or null  | The chat title, or the name of the task or the environment.                                                |
+| `status`     | string          | Where it stands, see below. New values may be added: show an unknown one as not in sync.                   |
+| `waits`      | array of string | For `waits`: why, with the `reason` values of [`claude sync pending`](#claude-sync-pending). Else empty.   |
+| `changed_at` | time or null    | A chat: when its entry changed last, the newest of the accounts. Always null for a task or an environment. |
+| `accounts`   | array           | One entry per member, in the order of `accounts` above, see below.                                         |
+
+`status`:
+
+- `in_sync`: a sync has nothing to do. Every account lists it, runs the app's own import of it,
+  or the user chose to keep it out of that account after it was deleted there.
+- `ready`: the next sync changes it.
+- `waits`: a change for it waits for the desktop app; `waits` says why.
+- `to_decide`: it is in `chats` or `conflicts` of `claude sync pending`.
+- `kept_apart`: an environment whose versions the user keeps apart, and none of them changed
+  since.
+- `left_alone`: the accounts do not hold it alike, and the sync leaves it as it is: a scheduled
+  task that is the app's own import (`imported_from`), an account whose list cannot be read, a
+  chat without a transcript on this computer, a task the desktop app would not take, and the
+  like. `claude sync -n` says why.
+
+Each entry of an item's `accounts`:
+
+| Field          | Type         | Meaning                                                                                                                                                                |
+| -------------- | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `account`      | string       | The `account/organization`.                                                                                                                                            |
+| `state`        | string       | `listed`, `missing` (it does not list it), `differs` (an environment: it holds another version than the one shown), `imported` or `unknown` (its list cannot be read). |
+| `enabled`      | bool or null | Tasks only: whether this account's copy is switched on. Null when it does not list it.                                                                                 |
+| `cloud_linked` | bool         | Tasks only: this account's copy moved to the cloud, so the sync keeps it switched off there: switching the task on in another account does not reach it.               |
+
+`imported` is for a task: the account runs the desktop app's own import of it under another id
+(`<id>-imported`), so it does not get the task itself. The environments of an account belong to
+all of its organizations, so every member of one account has the same `state`.
+
+A chat also has `folder` (string or null): the folder it runs in, as the entry that changed last
+says.
+
+A task also has:
+
+| Field           | Type           | Meaning                                                                                                               |
+| --------------- | -------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `schedule`      | object         | `{"cron": string or null, "fire_at": time or null}`: the cron line, or when a one-time task runs, as the list has it. |
+| `enabled`       | bool or null   | Whether the copy shown is switched on.                                                                                |
+| `last_run`      | time or null   | The newest last run of the accounts.                                                                                  |
+| `imported_from` | string or null | For the app's own import of a task of another account of the profile: the `key` of that task. Status `left_alone`.    |
+
+The copy shown is the one a sync gives every account, or while nothing decides that, the copy
+in the list that changed last.
+
+An environment also has `environment`: the [environment](#environment) as the accounts are to
+hold it, or while they hold different versions and nothing decides which, the version used last.
+Its `cwd` and `folders` are the folders a session uses. `environments` is empty while the app
+keeps no environments on this computer, while they cannot be read, and for a profile whose
+members all belong to one account.
+
+```json
+{
+  "name": "work",
+  "error": null,
+  "accounts": [
+    "9eee66ff-0000-4000-8000-00000000009e/3a0a0a0a-0000-4000-8000-00000000003a",
+    "5d2c8e11-0b7a-4c3e-9a51-6a1f1f0c2b77/77c1d9a2-51f0-4a3b-8e0d-2f1b6d3c9a10"
+  ],
+  "chats": [
+    {
+      "kind": "chat",
+      "key": "70aa11bb-0000-4000-8000-000000000070",
+      "title": "Plan the release",
+      "status": "waits",
+      "waits": ["app_open"],
+      "changed_at": "2026-12-02T09:14:03Z",
+      "accounts": [
+        {
+          "account": "9eee66ff-0000-4000-8000-00000000009e/3a0a0a0a-0000-4000-8000-00000000003a",
+          "state": "listed"
+        },
+        {
+          "account": "5d2c8e11-0b7a-4c3e-9a51-6a1f1f0c2b77/77c1d9a2-51f0-4a3b-8e0d-2f1b6d3c9a10",
+          "state": "listed"
+        }
+      ],
+      "folder": "/Users/me/projects/api"
+    }
+  ],
+  "tasks": [
+    {
+      "kind": "task",
+      "key": "task:mail",
+      "title": "Morning mail",
+      "status": "in_sync",
+      "waits": [],
+      "changed_at": null,
+      "accounts": [
+        {
+          "account": "9eee66ff-0000-4000-8000-00000000009e/3a0a0a0a-0000-4000-8000-00000000003a",
+          "state": "listed",
+          "enabled": false,
+          "cloud_linked": true
+        },
+        {
+          "account": "5d2c8e11-0b7a-4c3e-9a51-6a1f1f0c2b77/77c1d9a2-51f0-4a3b-8e0d-2f1b6d3c9a10",
+          "state": "listed",
+          "enabled": true,
+          "cloud_linked": false
+        }
+      ],
+      "schedule": { "cron": "0 8 * * 1-5", "fire_at": null },
+      "enabled": true,
+      "last_run": "2026-12-02T08:00:12Z",
+      "imported_from": null
+    }
+  ],
+  "environments": [
+    {
+      "kind": "environment",
+      "key": "env:api",
+      "title": "Api",
+      "status": "kept_apart",
+      "waits": [],
+      "changed_at": null,
+      "accounts": [
+        {
+          "account": "9eee66ff-0000-4000-8000-00000000009e/3a0a0a0a-0000-4000-8000-00000000003a",
+          "state": "listed"
+        },
+        {
+          "account": "5d2c8e11-0b7a-4c3e-9a51-6a1f1f0c2b77/77c1d9a2-51f0-4a3b-8e0d-2f1b6d3c9a10",
+          "state": "differs"
+        }
+      ],
+      "environment": {
+        "name": "Api",
+        "target": "local",
+        "cwd": "/Users/me/projects/api",
+        "folders": [],
+        "folder_settings": {},
+        "model": "claude-opus-4-5",
+        "effort": "high",
+        "worktree": true,
+        "fast_mode": null,
+        "last_used": "2026-11-29T16:02:11Z"
+      }
+    }
+  ]
+}
+```
+
 ### `claude sync decide`
 
 `chatkeep claude sync decide --json NAME [--remove ID]... [--keep ID]... [--restore ID]... [--use KEY=ACCOUNT]... [--keep-apart KEY]... -y|-n`
@@ -1206,11 +1377,11 @@ One result, `tool: "claude"`. `data` is `{"entries": [...]}`, the newest N, olde
 | --------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | `at`      | time or null    | When (the last time, for a repeated change).                                                                                    |
 | `profile` | string or null  | The sync profile.                                                                                                               |
-| `action`  | string          | `add`, `update`, `remove`, `keep`, or `note` (from the watcher, or about a backup).                                             |
+| `action`  | string          | `add`, `update`, `remove`, `keep`, `note` (from the watcher, or about a backup), `make_local` or `remove_local`.                |
 | `chat`    | string or null  | The chat id, `task:ID` for a scheduled task, or `env:NAME` for an environment.                                                  |
 | `title`   | string or null  | The chat title, the name of the task or the environment, or the text of a note.                                                 |
 | `account` | string or null  | The `account/organization` whose list changed. For an environment, the first member of the profile that belongs to the account. |
-| `kind`    | string          | `chat`, `task` for a scheduled task, or `environment`. A note about environments has `environment` too.                         |
+| `kind`    | string          | `chat`, `task` for a scheduled task, `environment`, `connector` or `plugin`. A note about environments has `environment` too.   |
 | `source`  | string          | `manual` for a sync someone ran, `watch` for the watcher.                                                                       |
 | `changed` | array of string | For an update: what differed, e.g. `title`.                                                                                     |
 | `times`   | int             | How often this happened in a row.                                                                                               |
@@ -1223,6 +1394,13 @@ rename is an `update` with `name` in `changed`, under the new key. Choosing a ve
 picked version (it starts in the same folder of that account) is logged as an `update` too, with
 the fields that changed in `changed`: `model`, `effort`, `fast_mode` or `chip_level`. The watcher notes an environment that differs
 or was deleted once, with the environment in `chat`, and again when its versions change.
+
+A successful `claude connectors make-local` or `claude plugins make-local` logs a `make_local`,
+and `claude connectors remove-local` or `claude plugins remove-local` a `remove_local`, with
+`kind` `connector` or `plugin` and the name in Claude Code in `title`: the local server name, or
+the plugin name. Nothing else of it is logged, never an address. `profile`, `chat` and `account`
+are null, `source` is `manual`. A dry run, a run with nothing to do and a run that fails log
+nothing.
 
 ```json
 {
@@ -1267,6 +1445,18 @@ or was deleted once, with the environment in `chat`, and again when its versions
             "account": null,
             "kind": "environment",
             "source": "watch",
+            "changed": [],
+            "times": 1
+          },
+          {
+            "at": "2026-12-01T14:30:00Z",
+            "profile": null,
+            "action": "make_local",
+            "chat": null,
+            "title": "plane",
+            "account": null,
+            "kind": "connector",
+            "source": "manual",
             "changed": [],
             "times": 1
           }
@@ -2082,7 +2272,9 @@ runs. A name never starts with a dash and always stands behind `--`. Only an htt
 address, trimmed and written out again by the parser, is handed over. chatkeep then reads the
 settings back: the run fails when the server is not there with that address (or still there). It
 copies no sign-in: the user connects once in Claude Code afterwards. They never wait for Claude
-Code to be closed, so they give no `tool_running`. `-n` runs nothing.
+Code to be closed, so they give no `tool_running`. `-n` runs nothing. A run that changed
+something adds a line with the server's name, and nothing else of it, to the
+[sync log](#claude-sync-log).
 
 A connector whose `needs_url` is `true` fails with `missing_argument` without `--url`: the address
 chatkeep knows is masked, so the user types it (or gives the whole address as `CONNECTOR`). The
@@ -2173,7 +2365,8 @@ deletes the copy. A removal that stopped half way can be finished: a row with a 
 has `can_remove_local: true`, and `remove-local` then only cleans up. A failed install leaves
 nothing behind: no copy, and no marketplace in Claude Code when no other copy uses it. `-n` copies
 and runs nothing. After a run chatkeep reads Claude Code's list again and fails when the plugin
-is not installed under the id it expected (or still is).
+is not installed under the id it expected (or still is). A run that changed something adds a
+line with the plugin's name to the [sync log](#claude-sync-log).
 
 `data` is the [Report](#report) plus `plugin` (the name in Claude Code), `commands` (what Claude
 Code is asked to run, for display), `source` (`upstream`, `cached`, or `null` for a removal or when

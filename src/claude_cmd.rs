@@ -121,6 +121,7 @@ pub fn perform(rt: &claude::Runtime, command: Command) -> Result<Outcome> {
                 Some(SyncAction::Pending(args)) => {
                     Ok(text(sync_pending(rt, args.profile.as_deref())?))
                 }
+                Some(SyncAction::Items(args)) => Ok(text(sync_items(rt, args.profile.as_deref())?)),
                 Some(SyncAction::Decide(args)) => decide_sync(rt, args),
                 Some(SyncAction::RestoreEnvironments(_)) => restore_environments(rt),
             },
@@ -926,6 +927,141 @@ fn sync_pending(rt: &claude::Runtime, name: Option<&str>) -> Result<String> {
     Ok(out)
 }
 
+/// `claude sync items`: every chat, scheduled task and environment of each profile, with
+/// which accounts list it and where it stands. Nothing is written.
+fn sync_items(rt: &claude::Runtime, name: Option<&str>) -> Result<String> {
+    let theme = Theme::stdout();
+    let config = sync::load(&rt.layout.chatkeep_home)?;
+    let book = identity::book(rt)?;
+    let mut out = String::new();
+    for (name, profile) in sync::selected(&config, name)? {
+        let found = match sync::plan(rt, &name, &profile) {
+            Ok(plan) => plan.items(),
+            Err(err) => {
+                out.push_str(&ui::warn_line(
+                    theme,
+                    &format!("{name}: cannot be read: {err:#}"),
+                ));
+                out.push('\n');
+                continue;
+            }
+        };
+        if found.is_empty() {
+            out.push_str(&ui::info_line(
+                theme,
+                &format!("{name}: no account lists a chat, scheduled task or environment."),
+            ));
+            out.push('\n');
+            continue;
+        }
+        // One column per member; a member of an account that syncs several organizations
+        // names its organization too.
+        let shared_account = |member: &str| {
+            profile
+                .accounts
+                .iter()
+                .filter(|other| account_id(other) == account_id(member))
+                .count()
+                > 1
+        };
+        let headers: Vec<String> = profile
+            .accounts
+            .iter()
+            .map(|member| {
+                let label = book.label(account_id(member));
+                match member.split_once('/') {
+                    Some((_, organization)) if shared_account(member) => {
+                        format!(
+                            "{label}/{}",
+                            organization.chars().take(8).collect::<String>()
+                        )
+                    }
+                    _ => label,
+                }
+            })
+            .collect();
+        for (kind, heading) in [
+            (sync::Kind::Chat, "Chats"),
+            (sync::Kind::Task, "Scheduled tasks"),
+            (sync::Kind::Environment, "Environments"),
+        ] {
+            let rows: Vec<&sync::Item> = found.iter().filter(|item| item.kind == kind).collect();
+            if rows.is_empty() {
+                continue;
+            }
+            let mut columns: Vec<(&str, ui::Align)> =
+                vec![(ITEM, ui::Align::Left), ("state", ui::Align::Left)];
+            columns.extend(
+                headers
+                    .iter()
+                    .map(|header| (header.as_str(), ui::Align::Left)),
+            );
+            let mut sheet = ui::Sheet::new(theme, &columns).flex(0);
+            for item in rows {
+                let title = if item.title.is_empty() {
+                    "Untitled".to_string()
+                } else {
+                    item.title.clone()
+                };
+                let (state, color) = item_state(item);
+                let mut cells = vec![theme.cell(title, None, &[]), theme.cell(state, color, &[])];
+                cells.extend(item.accounts.iter().map(|account| {
+                    let word = match account.holding {
+                        sync::Holding::Listed => "listed",
+                        sync::Holding::Missing => "-",
+                        sync::Holding::Differs => "other version",
+                        sync::Holding::Imported => "as its import",
+                        sync::Holding::Unknown => "cannot be read",
+                    };
+                    theme.cell(word, None, &[])
+                }));
+                sheet.row(cells);
+            }
+            out.push_str(&ui::section_line(theme, &format!("{heading} in {name}")));
+            out.push('\n');
+            out.push_str(&sheet.to_string());
+            out.push('\n');
+        }
+    }
+    Ok(out)
+}
+
+/// Where an item stands, in words, with its color.
+fn item_state(item: &sync::Item) -> (String, Option<comfy_table::Color>) {
+    match item.status {
+        sync::ItemStatus::InSync => ("in sync".to_string(), Some(comfy_table::Color::Green)),
+        sync::ItemStatus::Ready => (
+            "changes at the next sync".to_string(),
+            Some(comfy_table::Color::Cyan),
+        ),
+        sync::ItemStatus::Waits => {
+            let why: Vec<&str> = item
+                .waits
+                .iter()
+                .map(|reason| match reason {
+                    sync::WaitReason::AppOpen => "the Claude app is open with it",
+                    sync::WaitReason::ChatHeld => "the Claude app still holds it",
+                    sync::WaitReason::LogIncomplete => "the app's log is incomplete",
+                    sync::WaitReason::Environments => "until the Claude app is quit",
+                })
+                .collect();
+            (
+                format!("waits: {}", why.join(", ")),
+                Some(comfy_table::Color::Yellow),
+            )
+        }
+        sync::ItemStatus::ToDecide => (
+            "waits for your decision".to_string(),
+            Some(comfy_table::Color::Red),
+        ),
+        sync::ItemStatus::KeptApart => ("kept apart".to_string(), None),
+        sync::ItemStatus::LeftAlone if item.imported_from.is_some() => {
+            ("left alone: the app's own import".to_string(), None)
+        }
+        sync::ItemStatus::LeftAlone => ("left alone".to_string(), None),
+    }
+}
+
 /// `claude sync decide NAME`: remove, keep or put back what waits for a decision, and pick a
 /// version of an environment or keep its versions apart.
 fn decide_sync(rt: &claude::Runtime, args: cli::SyncDecideArgs) -> Result<Outcome> {
@@ -1376,14 +1512,15 @@ fn sync_log(rt: &claude::Runtime, last: usize) -> Result<String> {
             entry.action.clone()
         };
         let color = match entry.action.as_str() {
-            "add" => Some(comfy_table::Color::Green),
+            "add" | "make_local" => Some(comfy_table::Color::Green),
             "update" => Some(comfy_table::Color::Cyan),
-            "remove" => Some(comfy_table::Color::Red),
+            "remove" | "remove_local" => Some(comfy_table::Color::Red),
             _ => None,
         };
         let chat = match (entry.title.is_empty(), entry.kind.as_str()) {
             (true, _) => entry.chat.clone(),
             (false, "task") => format!("{} (scheduled task)", entry.title),
+            (false, kind @ ("connector" | "plugin")) => format!("{} ({kind})", entry.title),
             // A note about environments is a sentence that says so itself.
             (false, "environment") if entry.action != "note" => {
                 format!("{} (environment)", entry.title)

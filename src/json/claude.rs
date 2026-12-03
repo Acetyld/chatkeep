@@ -61,6 +61,10 @@ pub fn perform(rt: &claude::Runtime, command: Command) -> Result<Value> {
                 ..
             }) => pending(rt, args.profile.as_deref()),
             ClaudeCommand::Sync(cli::SyncArgs {
+                action: Some(SyncAction::Items(args)),
+                ..
+            }) => items(rt, args.profile.as_deref()),
+            ClaudeCommand::Sync(cli::SyncArgs {
                 action: Some(SyncAction::RestoreEnvironments(_)),
                 ..
             }) => restore_environments(rt),
@@ -456,6 +460,102 @@ fn pending(rt: &claude::Runtime, name: Option<&str>) -> Result<Value> {
             "conflicts": [],
             "waiting": [],
         }),
+    })
+    .collect();
+    Ok(json!({"profiles": profiles}))
+}
+
+/// One chat, scheduled task or environment of a profile, with how every member holds it.
+fn item(item: &sync::Item) -> Value {
+    let mut value = json!({
+        "kind": item.kind.word(),
+        "key": item.key,
+        "title": (!item.title.is_empty()).then(|| item.title.clone()),
+        "status": item.status.word(),
+        "waits": item.waits.iter().map(|reason| reason.word()).collect::<Vec<_>>(),
+        "changed_at": item.changed_at.map(shape::system_time),
+        "accounts": item.accounts.iter().map(|account| {
+            let mut value = json!({
+                "account": account.account,
+                "state": account.holding.word(),
+            });
+            if item.kind == sync::Kind::Task
+                && let Some(object) = value.as_object_mut()
+            {
+                object.insert("enabled".to_string(), json!(account.enabled));
+                object.insert("cloud_linked".to_string(), json!(account.cloud_linked));
+            }
+            value
+        }).collect::<Vec<_>>(),
+    });
+    let Some(object) = value.as_object_mut() else {
+        return value;
+    };
+    match item.kind {
+        sync::Kind::Chat => {
+            object.insert("folder".to_string(), json!(item.folder));
+        }
+        sync::Kind::Task => {
+            object.insert(
+                "schedule".to_string(),
+                json!({
+                    "cron": item.cron,
+                    "fire_at": item.fire_at.and_then(shape::millis),
+                }),
+            );
+            object.insert("enabled".to_string(), json!(item.enabled));
+            object.insert(
+                "last_run".to_string(),
+                json!(item.last_run.as_deref().and_then(shape::rfc3339)),
+            );
+            object.insert("imported_from".to_string(), json!(item.imported_from));
+        }
+        sync::Kind::Environment => {
+            object.insert(
+                "environment".to_string(),
+                item.environment
+                    .as_ref()
+                    .map(environment)
+                    .unwrap_or(Value::Null),
+            );
+        }
+    }
+    value
+}
+
+/// Every chat, scheduled task and environment of each profile, one list per kind, with how
+/// every member holds it and where it stands. It comes from the same plan as a sync and
+/// `claude sync pending`, and writes nothing. A profile that cannot be read says why instead
+/// of hiding the others.
+fn items(rt: &claude::Runtime, name: Option<&str>) -> Result<Value> {
+    let config = sync::load(&rt.layout.chatkeep_home)?;
+    let profiles: Vec<Value> = match sync::selected(&config, name) {
+        Ok(selected) => selected,
+        Err(_) if name.is_none() => Vec::new(),
+        Err(err) => return Err(err),
+    }
+    .into_iter()
+    .map(|(name, profile)| {
+        let found = sync::plan(rt, &name, &profile).map(|plan| plan.items());
+        let (error, found) = match found {
+            Ok(found) => (Value::Null, found),
+            Err(err) => (json!(format!("{err:#}")), Vec::new()),
+        };
+        let of = |kind: sync::Kind| {
+            found
+                .iter()
+                .filter(|found| found.kind == kind)
+                .map(item)
+                .collect::<Vec<_>>()
+        };
+        json!({
+            "name": name,
+            "error": error,
+            "accounts": profile.accounts,
+            "chats": of(sync::Kind::Chat),
+            "tasks": of(sync::Kind::Task),
+            "environments": of(sync::Kind::Environment),
+        })
     })
     .collect();
     Ok(json!({"profiles": profiles}))

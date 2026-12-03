@@ -36,7 +36,7 @@ mod tasks;
 pub use environments::{Conflict, Environments, FolderSetting, Summary, Version};
 
 /// Words `chatkeep claude sync` takes as actions, so no profile may carry them.
-const RESERVED: [&str; 12] = [
+const RESERVED: [&str; 13] = [
     "profiles",
     "ls",
     "list",
@@ -47,6 +47,7 @@ const RESERVED: [&str; 12] = [
     "auto",
     "log",
     "pending",
+    "items",
     "decide",
     "restore-environments",
 ];
@@ -190,6 +191,46 @@ pub fn log_note(home: &Path, text: &str) -> Result<()> {
             times: 1,
         }],
     )
+}
+
+/// What `claude connectors` or `claude plugins` changed in Claude Code for every account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalChange {
+    /// `make-local` added it.
+    MadeLocal,
+    /// `remove-local` took it out.
+    RemovedLocal,
+}
+
+impl LocalChange {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::MadeLocal => "make_local",
+            Self::RemovedLocal => "remove_local",
+        }
+    }
+}
+
+/// Log that a connector or plugin was made local or removed, so the sync log shows it next
+/// to the syncs. `kind` is `connector` or `plugin`; `name` is its name in Claude Code and
+/// nothing else, never an address or anything that may hold a secret. A log that cannot be
+/// written is a warning: the change is made.
+pub fn log_local(home: &Path, change: LocalChange, kind: &str, name: &str) {
+    let entry = LogEntry {
+        at: chrono::Utc::now().to_rfc3339(),
+        profile: String::new(),
+        action: change.word().to_string(),
+        chat: String::new(),
+        title: name.to_string(),
+        account: String::new(),
+        kind: kind.to_string(),
+        source: "manual".to_string(),
+        changed: Vec::new(),
+        times: 1,
+    };
+    if let Err(err) = append_log(home, &[entry]) {
+        ui::warn(&format!("the sync log was not written: {err:#}"));
+    }
 }
 
 /// Every entry of the log, oldest first. A line cut in half by trimming is skipped.
@@ -759,7 +800,7 @@ impl Action {
 }
 
 /// What a step or a waiting decision is about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     Chat,
     /// A scheduled task of the desktop app.
@@ -937,6 +978,157 @@ pub struct Waiting {
     pub reason: WaitReason,
 }
 
+/// How one member of a profile holds a chat, scheduled task or environment, as the plan read
+/// its lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Holding {
+    /// It lists it (for an environment: the version the others are to hold).
+    Listed,
+    /// It does not list it.
+    Missing,
+    /// An environment: it holds another version.
+    Differs,
+    /// A scheduled task: it runs the desktop app's own import of it, under another id.
+    Imported,
+    /// Its list cannot be read right now.
+    Unknown,
+}
+
+impl Holding {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Listed => "listed",
+            Self::Missing => "missing",
+            Self::Differs => "differs",
+            Self::Imported => "imported",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// Where a chat, scheduled task or environment stands in its profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemStatus {
+    /// A sync has nothing to do for it.
+    InSync,
+    /// A sync makes a change for it right now.
+    Ready,
+    /// A change for it waits for the desktop app.
+    Waits,
+    /// It waits for a decision: deleted in one account and still listed in another, or an
+    /// environment whose accounts hold different versions.
+    ToDecide,
+    /// An environment whose versions the user keeps apart.
+    KeptApart,
+    /// The sync leaves it as it is though the accounts do not hold it alike: a scheduled task
+    /// the desktop app imported itself, an account whose list cannot be read, a chat without a
+    /// transcript on this machine, and the like.
+    LeftAlone,
+}
+
+impl ItemStatus {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::InSync => "in_sync",
+            Self::Ready => "ready",
+            Self::Waits => "waits",
+            Self::ToDecide => "to_decide",
+            Self::KeptApart => "kept_apart",
+            Self::LeftAlone => "left_alone",
+        }
+    }
+}
+
+/// How one member of the profile holds an item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemAccount {
+    /// `account/organization`.
+    pub account: String,
+    pub holding: Holding,
+    /// A scheduled task: whether this account's copy is switched on.
+    pub enabled: Option<bool>,
+    /// A scheduled task: this account's copy is linked to a task in the cloud, so the sync
+    /// keeps it switched off there; switching it on elsewhere does not reach it.
+    pub cloud_linked: bool,
+}
+
+/// One chat, scheduled task or environment that a member of a profile lists, with how every
+/// member holds it and where it stands. [`Plan::items`] makes these from what the plan read
+/// and decided.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    pub kind: Kind,
+    /// The chat id, `task:ID` or `env:NAME`, as `claude sync decide` takes it.
+    pub key: String,
+    pub title: String,
+    /// A chat: the folder it runs in.
+    pub folder: Option<String>,
+    /// A scheduled task: its cron line, as the app's list has it.
+    pub cron: Option<String>,
+    /// A one-time scheduled task: when it runs, in milliseconds since 1970.
+    pub fire_at: Option<i64>,
+    /// A scheduled task: whether it is switched on.
+    pub enabled: Option<bool>,
+    /// A scheduled task: its newest last run, as the app writes it.
+    pub last_run: Option<String>,
+    /// A scheduled task that is the desktop app's own import of a task of another account of
+    /// the profile: the key of that task. The sync leaves such a copy alone.
+    pub imported_from: Option<String>,
+    /// An environment: the version the accounts are to hold, or the one used last.
+    pub environment: Option<Summary>,
+    /// A chat: when its entry changed last, the newest of the accounts.
+    pub changed_at: Option<SystemTime>,
+    /// Every member of the profile, in the profile's order.
+    pub accounts: Vec<ItemAccount>,
+    pub status: ItemStatus,
+    /// For [`ItemStatus::Waits`]: why.
+    pub waits: Vec<WaitReason>,
+    /// An environment the plan found kept apart.
+    apart: bool,
+}
+
+impl Item {
+    /// An item as a sub-plan found it; its status is set by [`Plan::items`].
+    fn found(kind: Kind, key: String, title: String, accounts: Vec<ItemAccount>) -> Self {
+        Self {
+            kind,
+            key,
+            title,
+            folder: None,
+            cron: None,
+            fire_at: None,
+            enabled: None,
+            last_run: None,
+            imported_from: None,
+            environment: None,
+            changed_at: None,
+            accounts,
+            status: ItemStatus::InSync,
+            waits: Vec::new(),
+            apart: false,
+        }
+    }
+}
+
+impl ItemAccount {
+    fn holding(account: &str, holding: Holding) -> Self {
+        Self {
+            account: account.to_string(),
+            holding,
+            enabled: None,
+            cloud_linked: false,
+        }
+    }
+}
+
+/// Why `step` waits, in the words of `claude sync pending`.
+fn wait_reason(step: &Step) -> WaitReason {
+    match step.kind {
+        Kind::Environment => WaitReason::Environments,
+        _ => step.cause.unwrap_or(WaitReason::AppOpen),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Plan {
     pub name: String,
@@ -975,6 +1167,8 @@ pub struct Plan {
     /// The app was open and its settings did not say which account it is signed in with, so
     /// every list counted as held.
     account_unknown: bool,
+    /// Every chat, scheduled task and environment the plan read, before their status is set.
+    found: Vec<Item>,
 }
 
 impl Step {
@@ -1028,11 +1222,9 @@ impl Plan {
     pub fn waiting(&self) -> Vec<Waiting> {
         let mut counts: BTreeMap<(&str, WaitReason), usize> = BTreeMap::new();
         for step in self.steps.iter().filter(|step| step.waits) {
-            let reason = match step.kind {
-                Kind::Environment => WaitReason::Environments,
-                _ => step.cause.unwrap_or(WaitReason::AppOpen),
-            };
-            *counts.entry((step.account.as_str(), reason)).or_default() += 1;
+            *counts
+                .entry((step.account.as_str(), wait_reason(step)))
+                .or_default() += 1;
         }
         counts
             .into_iter()
@@ -1042,6 +1234,77 @@ impl Plan {
                 reason,
             })
             .collect()
+    }
+
+    /// Every chat, scheduled task and environment a member of the profile lists, each with
+    /// how every member holds it and where it stands. The status comes from this plan alone:
+    /// what waits for a decision is what [`Plan::pending`] and `conflicts` hold, and what a
+    /// sync changes or holds back is in its steps, so this never disagrees with a sync.
+    pub fn items(&self) -> Vec<Item> {
+        let decide: BTreeSet<(Kind, &str)> = self
+            .removals
+            .iter()
+            .map(|step| (step.kind, step.chat.as_str()))
+            .chain(
+                self.conflicts
+                    .iter()
+                    .map(|conflict| (Kind::Environment, conflict.key.as_str())),
+            )
+            .collect();
+        let mut items = self.found.clone();
+        for item in &mut items {
+            let steps: Vec<&Step> = self
+                .steps
+                .iter()
+                .filter(|step| step.kind == item.kind && step.chat == item.key)
+                .collect();
+            let waits: BTreeSet<WaitReason> = steps
+                .iter()
+                .filter(|step| step.waits)
+                .map(|step| wait_reason(step))
+                .collect();
+            item.status = if decide.contains(&(item.kind, item.key.as_str())) {
+                ItemStatus::ToDecide
+            } else if !waits.is_empty() {
+                ItemStatus::Waits
+            } else if !steps.is_empty() {
+                ItemStatus::Ready
+            } else if item.apart {
+                ItemStatus::KeptApart
+            } else if item.imported_from.is_some() || !self.held_alike(item) {
+                ItemStatus::LeftAlone
+            } else {
+                ItemStatus::InSync
+            };
+            if item.status == ItemStatus::Waits {
+                item.waits = waits.into_iter().collect();
+            }
+        }
+        items
+    }
+
+    /// Whether every member holds `item` as the others do: it lists it, runs the app's own
+    /// import of it, or the user chose to keep it out of that member after it was deleted
+    /// there.
+    fn held_alike(&self, item: &Item) -> bool {
+        let kept = |member: &str| match item.kind {
+            Kind::Environment => self
+                .profile
+                .environments
+                .kept
+                .get(&item.key)
+                .is_some_and(|ids| ids.contains(short(member))),
+            Kind::Chat | Kind::Task => self
+                .profile
+                .kept
+                .get(&item.key)
+                .is_some_and(|members| members.contains(member)),
+        };
+        item.accounts.iter().all(|account| match account.holding {
+            Holding::Listed | Holding::Imported => true,
+            Holding::Missing => kept(&account.account),
+            Holding::Differs | Holding::Unknown => false,
+        })
     }
 
     /// The members of the profile that belong to the account of member `account`.
@@ -1400,6 +1663,10 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
         .flat_map(|project| project.sessions.into_iter().map(|session| session.id))
         .collect();
     let chats: BTreeSet<&String> = entries.iter().flat_map(|found| found.keys()).collect();
+    let mut found: Vec<Item> = chats
+        .iter()
+        .filter_map(|chat| chat_item(chat, &listings, &entries))
+        .collect();
     let empty = BTreeSet::new();
     let mut steps = Vec::new();
     let mut removals = Vec::new();
@@ -1457,15 +1724,7 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
             }
             continue;
         }
-        let Some(winner) = holders
-            .iter()
-            .map(|index| &entries[*index][chat])
-            .max_by(|a, b| {
-                a.modified
-                    .cmp(&b.modified)
-                    .then_with(|| b.file.cmp(&a.file))
-            })
-        else {
+        let Some(winner) = newest_entry(holders.iter().map(|index| &entries[*index][chat])) else {
             continue;
         };
         let shared = winner.shared();
@@ -1556,6 +1815,8 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
     steps.extend(saved.steps);
     removals.extend(saved.removals);
     deleted.extend(saved.deleted);
+    found.extend(scheduled.items);
+    found.extend(saved.items);
     Ok(Plan {
         name: name.to_string(),
         profile: profile.clone(),
@@ -1575,7 +1836,47 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
         organization_known: app.organization().is_some(),
         tasks_organization_known: app.tasks_organization().is_some(),
         account_unknown: app.open && app.signed_in.is_none(),
+        found,
     })
+}
+
+/// The entry that stands for a chat among `holders`: the one changed last. A sync takes its
+/// title and the rest of what the list shows to every account.
+fn newest_entry<'a>(holders: impl Iterator<Item = &'a Entry>) -> Option<&'a Entry> {
+    holders.max_by(|a, b| {
+        a.modified
+            .cmp(&b.modified)
+            .then_with(|| b.file.cmp(&a.file))
+    })
+}
+
+/// How the members in `listings` hold `chat`, with what the entry that stands for it shows.
+fn chat_item(
+    chat: &str,
+    listings: &[(String, PathBuf)],
+    entries: &[BTreeMap<String, Entry>],
+) -> Option<Item> {
+    let winner = newest_entry(entries.iter().filter_map(|found| found.get(chat)))?;
+    let accounts = listings
+        .iter()
+        .zip(entries)
+        .map(|((account, _), found)| {
+            let holding = if found.contains_key(chat) {
+                Holding::Listed
+            } else {
+                Holding::Missing
+            };
+            ItemAccount::holding(account, holding)
+        })
+        .collect();
+    let mut item = Item::found(Kind::Chat, chat.to_string(), winner.title(), accounts);
+    item.folder = winner
+        .json
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    item.changed_at = Some(winner.modified);
+    Some(item)
 }
 
 fn describe(plan: &Plan, steps: &[&Step], report: &mut Report) {

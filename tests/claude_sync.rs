@@ -2286,6 +2286,55 @@ fn a_task_the_app_imported_from_another_account_is_left_where_it_is() {
     assert_eq!(task_ids(&b_dir), ["mail-imported"]);
 }
 
+#[test]
+fn what_the_sync_leaves_alone_is_listed_as_left_alone() {
+    let home = Home::new();
+    let (a_one, _, b_two, _) = two_accounts(&home);
+    let (a_dir, b_dir) = (
+        a_one.parent().unwrap().to_path_buf(),
+        b_two.parent().unwrap().to_path_buf(),
+    );
+    // A lists a chat whose transcript is not on this machine, and a task B's list, which
+    // cannot be read right now, may or may not hold.
+    let lost = "44444444-4444-4444-8444-444444444444";
+    home.desktop_entry(A, "org-a", "lost", lost, &home.folder("gone"));
+    write_tasks(&a_dir, &[task("mail", "0 12 * * *", None)], 200);
+    fs::write(b_dir.join(TASKS), "{ half written").unwrap();
+    run(&home, false);
+
+    let config = sync::load(&home.rt.layout.chatkeep_home).unwrap();
+    let items = sync::plan(&home.rt, "work", &config.profiles["work"])
+        .unwrap()
+        .items();
+    let of = |key: &str| items.iter().find(|item| item.key == key).unwrap();
+    let holdings = |key: &str| {
+        of(key)
+            .accounts
+            .iter()
+            .map(|account| account.holding)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(of(lost).status, sync::ItemStatus::LeftAlone);
+    assert_eq!(
+        holdings(lost),
+        [sync::Holding::Listed, sync::Holding::Missing]
+    );
+    assert_eq!(of("task:mail").status, sync::ItemStatus::LeftAlone);
+    assert_eq!(
+        holdings("task:mail"),
+        [sync::Holding::Listed, sync::Holding::Unknown]
+    );
+    // The chats with a transcript are in step after the sync.
+    for chat in [SESSION, OTHER, THIRD] {
+        assert_eq!(of(chat).status, sync::ItemStatus::InSync, "{chat}");
+    }
+    // `items` is an action of `claude sync`, so no profile can be named so.
+    let message = sync::set_profile(&home.rt, "items", &["aaaa".to_string(), "bbbb".to_string()])
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("is an action"), "{message}");
+}
+
 /// Saved environments of the desktop app. They live in the app's page storage, which
 /// chatkeep only writes on Unix.
 #[cfg(unix)]
@@ -3804,6 +3853,15 @@ mod organizations {
         sync::execute(&home.rt, &planned(home), remove, "manual").unwrap()
     }
 
+    /// The chat of these tests as `claude sync items` lists it.
+    fn the_chat(home: &Home) -> sync::Item {
+        planned(home)
+            .items()
+            .into_iter()
+            .find(|item| item.key == THIRD)
+            .unwrap()
+    }
+
     fn says(report: &chatkeep::engine::Report, words: &str) -> bool {
         report.warnings.iter().any(|line| line.contains(words))
     }
@@ -4073,6 +4131,25 @@ mod organizations {
             report.warnings
         );
         assert_eq!(held_chats(&home, &format!("{C}/org-other")), 1);
+        // The list of every chat says the same: it waits, and why.
+        let item = the_chat(&home);
+        assert_eq!(item.status, sync::ItemStatus::Waits);
+        assert!(
+            item.waits.contains(&sync::WaitReason::ChatHeld),
+            "{:?}",
+            item.waits
+        );
+        assert_eq!(
+            item.accounts
+                .iter()
+                .map(|account| (account.account.as_str(), account.holding))
+                .collect::<Vec<_>>(),
+            [
+                (format!("{C}/org-c").as_str(), sync::Holding::Listed),
+                (format!("{C}/org-other").as_str(), sync::Holding::Listed),
+                (format!("{A}/org-a").as_str(), sync::Holding::Listed),
+            ]
+        );
 
         // The chat's process stops. The app still holds the chat and saves it a few seconds
         // later, so the entry is not free: chatkeep remembers that the chat ran.
@@ -4353,6 +4430,13 @@ mod organizations {
             [(format!("{A}/org-a"), 1)]
         );
         assert_eq!(sync::WaitReason::LogIncomplete.word(), "log_incomplete");
+        let item = the_chat(home);
+        assert_eq!(item.status, sync::ItemStatus::Waits);
+        assert!(
+            item.waits.contains(&sync::WaitReason::LogIncomplete),
+            "{:?}",
+            item.waits
+        );
     }
 
     #[test]

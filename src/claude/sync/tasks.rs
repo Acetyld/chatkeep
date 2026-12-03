@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::SystemTime;
 
-use super::{Action, Kind, Profile, Seen, Step, differing, short};
+use super::{Action, Holding, Item, ItemAccount, Kind, Profile, Seen, Step, differing, short};
 use crate::engine::fsops::write_atomic;
 use crate::engine::journal::Journal;
 
@@ -293,6 +293,8 @@ pub struct TaskPlan {
     pub notes: Vec<String>,
     /// Per task the app would not take as it would be written, why it is not copied.
     pub refused: BTreeMap<String, String>,
+    /// Every task an account lists, with how each account holds it.
+    pub items: Vec<Item>,
 }
 
 /// The newest of the times the copies in `holders` have under `key`, with the copy's own text.
@@ -436,12 +438,14 @@ pub fn plan(
     // one: tasks wait until that record can be read.
     if let Some(why) = &profile.task_records_error {
         notes.push(format!("scheduled tasks left alone: {why}"));
+        let (files, unread) = read_all(listings);
         return TaskPlan {
             steps: Vec::new(),
             removals: Vec::new(),
             deleted: BTreeMap::new(),
             notes,
             refused: BTreeMap::new(),
+            items: items(listings, &files, &unread, &BTreeMap::new()),
         };
     }
     let mut files = Vec::new();
@@ -503,6 +507,8 @@ pub fn plan(
     let mut removals = Vec::new();
     let mut deleted = BTreeMap::new();
     let mut refused = BTreeMap::new();
+    // Per task, the account whose copy the other accounts are to hold.
+    let mut winners: BTreeMap<&str, &str> = BTreeMap::new();
     let now = Utc::now();
     for id in ids {
         let chat = key(id);
@@ -637,6 +643,7 @@ pub fn plan(
             continue;
         };
         let won = &winner.tasks[id];
+        winners.insert(id.as_str(), winner.account.as_str());
         // The newest last run goes everywhere, with the scheduled run of the copy that counts
         // as run last: after a run started by hand, that copy has no scheduled run, and an
         // older one put back would count runs as missed again. The app keeps run times when a
@@ -760,13 +767,110 @@ pub fn plan(
             });
         }
     }
+    let items = items(listings, &files, &unread, &winners);
     TaskPlan {
         steps,
         removals,
         deleted,
         notes,
         refused,
+        items,
     }
+}
+
+/// Every account's task list, and the accounts whose list cannot be read.
+fn read_all(listings: &[(String, PathBuf)]) -> (Vec<TaskFile>, Vec<&str>) {
+    let mut files = Vec::new();
+    let mut unread = Vec::new();
+    for (account, dir) in listings {
+        match read(account, dir) {
+            Ok(file) => files.push(file),
+            Err(_) => unread.push(account.as_str()),
+        }
+    }
+    (files, unread)
+}
+
+/// Every task of `files`, with how each member of `listings` holds it. The copy shown is the
+/// one of `winners` for a task the plan brings in step, and otherwise the copy in the list
+/// that changed last, as the plan picks one when nothing else decides.
+fn items(
+    listings: &[(String, PathBuf)],
+    files: &[TaskFile],
+    unread: &[&str],
+    winners: &BTreeMap<&str, &str>,
+) -> Vec<Item> {
+    let labels: BTreeSet<&str> = listings.iter().map(|(label, _)| label.as_str()).collect();
+    let file_of = |account: &str| files.iter().find(|file| file.account == account);
+    // Per account, the tasks it runs as the app's own import, by the id of the original.
+    let imports = |file: &TaskFile, original: &str| {
+        file.tasks
+            .values()
+            .any(|task| imported_from(task, &labels) == Some(original))
+    };
+    let ids: BTreeSet<&String> = files.iter().flat_map(|file| file.tasks.keys()).collect();
+    let mut found = Vec::new();
+    for id in ids {
+        let holders: Vec<&TaskFile> = files
+            .iter()
+            .filter(|file| file.tasks.contains_key(id))
+            .collect();
+        let shown = winners
+            .get(id.as_str())
+            .and_then(|account| file_of(account))
+            .filter(|file| file.tasks.contains_key(id))
+            .or_else(|| {
+                holders.iter().copied().max_by(|a, b| {
+                    a.modified
+                        .cmp(&b.modified)
+                        .then_with(|| b.account.cmp(&a.account))
+                })
+            });
+        let Some(shown) = shown else {
+            continue;
+        };
+        let copy = &shown.tasks[id];
+        let accounts = listings
+            .iter()
+            .map(|(account, _)| {
+                let file = file_of(account).filter(|_| !unread.contains(&account.as_str()));
+                let Some(file) = file else {
+                    return ItemAccount::holding(account, Holding::Unknown);
+                };
+                match file.tasks.get(id) {
+                    Some(own) => ItemAccount {
+                        enabled: own.get("enabled").and_then(Value::as_bool),
+                        cloud_linked: in_cloud(own),
+                        ..ItemAccount::holding(account, Holding::Listed)
+                    },
+                    None if imports(file, id) => ItemAccount::holding(account, Holding::Imported),
+                    None => ItemAccount::holding(account, Holding::Missing),
+                }
+            })
+            .collect();
+        let mut item = Item::found(Kind::Task, key(id), title(copy, id), accounts);
+        item.cron = copy
+            .get("cronExpression")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        item.fire_at = copy.get("fireAt").and_then(|value| {
+            value.as_i64().or_else(|| {
+                value
+                    .as_f64()
+                    .filter(|at| at.is_finite())
+                    .map(|at| at as i64)
+            })
+        });
+        item.enabled = copy.get("enabled").and_then(Value::as_bool);
+        item.last_run = newest(&holders, id, "lastRunAt")
+            .and_then(|(_, value)| value.as_str().map(str::to_string));
+        item.imported_from = holders
+            .iter()
+            .find_map(|file| imported_from(&file.tasks[id], &labels))
+            .map(key);
+        found.push(item);
+    }
+    found
 }
 
 /// The copy of task `id` the app uses in `list`: the last one, when it is named twice.

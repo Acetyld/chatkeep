@@ -2624,3 +2624,147 @@ fn only_plain_files_are_copied_and_as_content() {
     fs::write(&copy, "changed").unwrap();
     assert_eq!(fs::read_to_string(&outside).unwrap(), "shared content");
 }
+
+/// What the sync log holds, as `claude sync log --json` gives it.
+fn log_entries(fx: &Fixture) -> Vec<Value> {
+    let (body, code) = fx.json(&["claude", "sync", "log", "--last", "50", "--json"]);
+    assert_eq!(code, 0, "{body:#}");
+    body["results"][0]["data"]["entries"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn making_local_and_removing_is_logged_by_name_only() {
+    let fx = with_plugins();
+    let ok = |args: &[&str]| {
+        let (body, code) = fx.json(args);
+        assert_eq!(code, 0, "{body:#}");
+    };
+    // A dry run, and a run with nothing to do, change nothing and log nothing.
+    ok(&[
+        "claude",
+        "connectors",
+        "make-local",
+        "Plane",
+        "-n",
+        "--json",
+    ]);
+    ok(&[
+        "claude",
+        "plugins",
+        "make-local",
+        "engineering",
+        "-n",
+        "--json",
+    ]);
+    assert!(log_entries(&fx).is_empty());
+
+    ok(&[
+        "claude",
+        "connectors",
+        "make-local",
+        "Plane",
+        "-y",
+        "--json",
+    ]);
+    ok(&[
+        "claude",
+        "connectors",
+        "make-local",
+        "Plane",
+        "-y",
+        "--json",
+    ]);
+    ok(&[
+        "claude",
+        "connectors",
+        "remove-local",
+        "plane",
+        "-y",
+        "--json",
+    ]);
+    // In a terminal too; a typed address that may hold a secret never reaches the log.
+    fx.run(&[
+        "claude",
+        "connectors",
+        "make-local",
+        "Plane",
+        "--url",
+        SECRET,
+        "--name",
+        "hooks",
+        "-y",
+    ])
+    .unwrap();
+    ok(&[
+        "claude",
+        "plugins",
+        "make-local",
+        "engineering",
+        "-y",
+        "--json",
+    ]);
+    fx.run(&[
+        "claude",
+        "plugins",
+        "remove-local",
+        "engineering@knowledge-work-plugins",
+        "-y",
+    ])
+    .unwrap();
+    // A run that fails logs nothing.
+    fs::write(fx.data().join("fail"), "").unwrap();
+    let (_, code) = fx.json(&["claude", "plugins", "make-local", "Design", "-y", "--json"]);
+    assert_eq!(code, 1);
+    fs::remove_file(fx.data().join("fail")).unwrap();
+
+    let said: Vec<(String, String, String)> = log_entries(&fx)
+        .iter()
+        .map(|entry| {
+            assert_eq!(entry["source"], "manual", "{entry}");
+            assert_eq!(entry["profile"], Value::Null, "{entry}");
+            assert_eq!(entry["chat"], Value::Null, "{entry}");
+            assert_eq!(entry["account"], Value::Null, "{entry}");
+            assert!(entry["at"].is_string(), "{entry}");
+            (
+                entry["action"].as_str().unwrap().to_string(),
+                entry["kind"].as_str().unwrap().to_string(),
+                entry["title"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    let line = |action: &str, kind: &str, name: &str| {
+        (action.to_string(), kind.to_string(), name.to_string())
+    };
+    assert_eq!(
+        said,
+        [
+            line("make_local", "connector", "plane"),
+            line("remove_local", "connector", "plane"),
+            line("make_local", "connector", "hooks"),
+            line("make_local", "plugin", "engineering"),
+            line("remove_local", "plugin", "engineering"),
+        ]
+    );
+    let raw = fs::read_to_string(chatkeep::claude::sync::log_path(
+        &fx.home.rt.layout.chatkeep_home,
+    ))
+    .unwrap();
+    assert!(
+        !raw.contains("s3cr3t") && !raw.contains("hooks.example"),
+        "{raw}"
+    );
+
+    // The plain log names what each line is about.
+    let command = Cli::parse_from(["chatkeep", "claude", "sync", "log"])
+        .command
+        .unwrap();
+    let text = match chatkeep::claude_cmd::perform(&fx.home.rt, command).unwrap() {
+        chatkeep::cli::Outcome::Text { text, .. } => text,
+        _ => panic!("the sync log answers with text"),
+    };
+    assert!(text.contains("plane (connector)"), "{text}");
+    assert!(text.contains("engineering (plugin)"), "{text}");
+}
