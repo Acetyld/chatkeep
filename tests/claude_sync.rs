@@ -3754,6 +3754,56 @@ mod environments {
         assert!(page::names(&home, B).is_empty());
     }
 
+    /// The reason a refused command carries for an app, if any.
+    fn reason_of(err: &anyhow::Error) -> Option<&'static str> {
+        err.chain()
+            .find_map(|cause| cause.downcast_ref::<chatkeep::ui::Reasoned>())
+            .map(|reasoned| reasoned.reason)
+    }
+
+    #[test]
+    fn the_question_puts_back_only_the_backup_it_named() {
+        let home = Home::new();
+        setup(&home, vec![api("a1", "/work/api", 2000)], Vec::new());
+        run(&home, false);
+        assert_eq!(page::names(&home, B), ["Api"]);
+        let mut asked = home.rt.clone();
+        asked.yes = false;
+
+        // No: nothing is put back.
+        let Err(err) =
+            chatkeep::claude_cmd::restore_environments_asking(&asked, None, |_| Ok(false))
+        else {
+            panic!("a no put a backup back");
+        };
+        assert_eq!(format!("{err:#}"), "aborted");
+        assert_eq!(page::names(&home, B), ["Api"]);
+
+        // A sync makes a newer backup while the question waits: the yes changes nothing.
+        let backups = home.rt.layout.backup_root().join("environments");
+        let refused = chatkeep::claude_cmd::restore_environments_asking(&asked, None, |question| {
+            assert!(
+                question.starts_with("Put all page storage of the Claude app back to"),
+                "{question}"
+            );
+            page::move_to(&home, A, "Api", "/work/moved");
+            run(&home, false);
+            Ok(true)
+        });
+        let Err(err) = refused else {
+            panic!("a backup the question did not name was put back");
+        };
+        assert_eq!(reason_of(&err), Some("backup_changed"), "{err:#}");
+        assert_eq!(cwd(&home, B, "Api"), json!("/work/moved"));
+        assert_eq!(fs::read_dir(&backups).unwrap().count(), 2);
+
+        // Asked again, the yes puts back the backup the question named.
+        assert!(
+            chatkeep::claude_cmd::restore_environments_asking(&asked, None, |_| Ok(true)).is_ok()
+        );
+        assert_eq!(cwd(&home, B, "Api"), json!("/work/api"));
+    }
+
     #[test]
     fn the_command_line_shows_and_takes_decisions_about_environments() {
         let home = Home::new();
@@ -3967,6 +4017,27 @@ mod environments {
             assert_eq!(cwd(&home, B, "Api tests"), json!("/work/b"), "{pick}");
             assert_eq!((records(&home), log_text(&home)), before, "{pick}");
         }
+
+        // Under --exact an account is not trimmed either, as no ID or KEY is.
+        let err = cli(
+            &home,
+            &[
+                "claude",
+                "sync",
+                "decide",
+                "work",
+                "--exact",
+                "--use",
+                &format!("env:api tests= {A}"),
+                "-y",
+            ],
+        )
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains(&format!("no account  {A} holds a version")),
+            "{err:#}"
+        );
+        assert_eq!(cwd(&home, B, "Api tests"), json!("/work/b"));
 
         // The full key with a full account/organization, or a full account id, matches.
         cli(

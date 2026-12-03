@@ -124,7 +124,9 @@ pub fn perform(rt: &claude::Runtime, command: Command) -> Result<Outcome> {
                 Some(SyncAction::Items(args)) => Ok(text(sync_items(rt, args.profile.as_deref())?)),
                 Some(SyncAction::Decide(args)) => decide_sync(rt, args),
                 Some(SyncAction::RestoreEnvironments(args)) => {
-                    restore_environments(rt, args.backup.as_deref())
+                    restore_environments_asking(rt, args.backup.as_deref(), |question| {
+                        ui::confirm(question, rt.yes, rt.interactive)
+                    })
                 }
             },
         },
@@ -1143,8 +1145,13 @@ fn decide_sync(rt: &claude::Runtime, args: cli::SyncDecideArgs) -> Result<Outcom
 /// `claude sync restore-environments`: put the newest backup of the desktop app's page
 /// storage back, or only the backup `expected` names. The question says what goes with it:
 /// everything the app stored there since the backup, for every account. After a yes it puts
-/// back only the backup the question named.
-fn restore_environments(rt: &claude::Runtime, expected: Option<&str>) -> Result<Outcome> {
+/// back only the backup the question named, so one a sync made while it waited is refused.
+/// `ask` puts the question and gives the answer.
+pub fn restore_environments_asking(
+    rt: &claude::Runtime,
+    expected: Option<&str>,
+    ask: impl FnOnce(&str) -> Result<bool>,
+) -> Result<Outcome> {
     let mut expected = expected.map(str::to_string);
     if !rt.dry_run && !rt.yes {
         let mut preview = rt.clone();
@@ -1162,14 +1169,10 @@ fn restore_environments(rt: &claude::Runtime, expected: Option<&str>) -> Result<
                 )
             );
         }
-        if !ui::confirm(
-            &format!(
-                "Put all page storage of the Claude app back to {}?",
-                backup.moment()
-            ),
-            rt.yes,
-            rt.interactive,
-        )? {
+        if !ask(&format!(
+            "Put all page storage of the Claude app back to {}?",
+            backup.moment()
+        ))? {
             bail!("aborted");
         }
         expected = Some(backup.id);

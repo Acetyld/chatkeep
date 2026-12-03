@@ -131,12 +131,14 @@ Some refusals of kind `failed` are worth telling apart without reading `message`
 `reason`; every other error has `reason` null. New values may be added, so show an unknown one
 as the plain `failed` it also is.
 
-| Command                            | `reason`          | When                                                                                                 |
-| ---------------------------------- | ----------------- | ---------------------------------------------------------------------------------------------------- |
-| `claude sync restore-environments` | `app_running`     | The Claude desktop app is running. Quit it and run the command again.                                |
-| `claude sync restore-environments` | `no_environments` | The desktop app keeps no saved environments on this computer, so there is nothing to put back.       |
-| `claude sync restore-environments` | `no_backup`       | chatkeep has made no backup of the saved environments yet.                                           |
-| `claude sync restore-environments` | `backup_changed`  | `--backup ID` named another backup than the newest one: a newer one was made since. Nothing changed. |
+| Command                            | `reason`            | When                                                                                                                                   |
+| ---------------------------------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `claude sync restore-environments` | `app_running`       | The Claude desktop app is running. Quit it and run the command again.                                                                  |
+| `claude sync restore-environments` | `storage_in_use`    | Another program has the app's page storage open, though the app itself is not running. Quit that program and run the command again.    |
+| `claude sync restore-environments` | `processes_unknown` | chatkeep could not check whether the Claude desktop app is running: the running programs could not be read. Nothing changed.           |
+| `claude sync restore-environments` | `no_environments`   | The desktop app keeps no saved environments on this computer, so there is nothing to put back.                                         |
+| `claude sync restore-environments` | `no_backup`         | chatkeep has made no backup of the saved environments yet.                                                                             |
+| `claude sync restore-environments` | `backup_changed`    | The backup `--backup ID` named is not the newest backup any more: a newer one was made, or the named one was removed. Nothing changed. |
 
 ```json
 {
@@ -1380,7 +1382,8 @@ one of those versions changes later, the environment is in `conflicts` again.
 **`--exact`.** Without it, an ID or KEY that matches no key in full is taken as the start of
 one, so a key that went stale (`env:api`, after that environment was decided elsewhere) can
 name another item (`env:api tests`). With `--exact` every ID and KEY must be a whole `chat` or
-`key`, and ACCOUNT a whole `account/organization` or account id. One that matches nothing fails
+`key`, and ACCOUNT a whole `account/organization` or account id, all taken as given, outer
+spaces included (without `--exact` an ACCOUNT is trimmed). One that matches nothing fails
 with `failed` and changes nothing, also when the other decisions of the same run would match.
 An app that passes the keys it was shown should always give `--exact`.
 
@@ -1412,15 +1415,24 @@ the user how old the backup is (`backup.taken_at`) before running it with `-y`.
 What is there now is backed up first, the same way, so running the command once more undoes it.
 The old storage is only removed once the backup is in place and reads back as it should;
 otherwise it is moved back and the command fails with `failed`, saying that the storage is as it
-was. It also fails with `failed` while the desktop app is open (`reason` `app_running`), when the
-app keeps no environments on this computer (`no_environments`), and when there is no backup
-(`no_backup`); see [Reasons](#reasons).
+was. It also fails with `failed`, and changes nothing, with this `reason` (see
+[Reasons](#reasons)):
+
+- `no_environments`: the app keeps no saved environments on this computer.
+- `processes_unknown`: the running programs could not be read, so it is not known whether the
+  app runs.
+- `app_running`: the desktop app is running.
+- `storage_in_use`: the app is not running, but another program has its page storage open.
+- `no_backup`: there is no backup.
+- `backup_changed`: `--backup ID` was given and that backup is not the newest one any more.
+
+They are checked in this order, so the first that holds is the one reported.
 
 **`--backup ID`.** Without it the command puts back whatever backup is newest when it runs. A
 sync between the dry run and the real run makes a newer backup, which would then go back
 unseen. So pass the `backup.id` of the dry run: the real run then puts back that backup only,
-and when the newest backup is another one it fails with `failed`, `reason` `backup_changed`,
-and changes nothing. Show the new dry run and ask again. A dry run with `--backup` checks the
+and when that backup is not the newest one any more (a newer one was made, or it was removed)
+it fails with `failed`, `reason` `backup_changed`, and changes nothing. Show the new dry run and ask again. A dry run with `--backup` checks the
 same.
 
 ```json
@@ -1429,7 +1441,7 @@ same.
   "command": "claude sync restore-environments",
   "error": {
     "kind": "failed",
-    "message": "The newest backup of the saved environments is now 20261130T191502.114Z, not 20261130T172634.657Z as shown before. Look at it again before you put it back.",
+    "message": "The backup 20261130T172634.657Z that was shown is not the newest backup of the saved environments any more: the newest is 20261130T191502.114Z. Look at it again before you put it back.",
     "hint": null,
     "queue_args": null,
     "reason": "backup_changed"

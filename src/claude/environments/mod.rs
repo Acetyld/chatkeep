@@ -458,7 +458,7 @@ pub enum Refusal {
     #[error("There is no backup of the saved environments to put back.")]
     NoBackup,
     #[error(
-        "The newest backup of the saved environments is now {newest}, not {expected} as shown before. Look at it again before you put it back."
+        "The backup {expected} that was shown is not the newest backup of the saved environments any more: the newest is {newest}. Look at it again before you put it back."
     )]
     BackupChanged { expected: String, newest: String },
 }
@@ -479,6 +479,8 @@ impl Refusal {
     pub fn reason(&self) -> Option<&'static str> {
         match self {
             Refusal::AppRunning(_) => Some("app_running"),
+            Refusal::StoreLocked(_) => Some("storage_in_use"),
+            Refusal::ProcessesUnknown(_) => Some("processes_unknown"),
             Refusal::NoStore => Some("no_environments"),
             Refusal::NoBackup => Some("no_backup"),
             Refusal::BackupChanged { .. } => Some("backup_changed"),

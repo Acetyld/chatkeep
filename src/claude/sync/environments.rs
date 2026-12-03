@@ -206,7 +206,11 @@ impl Conflict {
     /// The version `account` holds: an `account/organization` of the versions, an account id,
     /// or with [`Matching::Start`] the start of one.
     pub fn version_of(&self, account: &str, matching: Matching) -> Result<usize> {
-        let wanted = account.trim();
+        // Exact takes an account as it is given, as it takes every ID and KEY.
+        let wanted = match matching {
+            Matching::Start => account.trim(),
+            Matching::Exact => account,
+        };
         if wanted.is_empty() {
             bail!("name the account whose version of {} to use", self.title);
         }
