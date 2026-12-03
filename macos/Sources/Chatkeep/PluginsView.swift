@@ -129,25 +129,24 @@ struct PluginsView: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
-            let make = model.makeLocalProblem(on: .plugins)
-            let remove = model.removeLocalProblem(on: .plugins)
-            let copy = model.copyAddressProblem(on: .plugins)
-            Button("Make Local…") { model.makeLocal(on: .plugins, in: app) }
-                .disabled(make != nil)
-                .help(make.map(Self.cannotMakeLocal) ?? "Install the selected plugin in Claude Code, for every account on this Mac")
-            Button("Remove Local…") { model.removeLocal(on: .plugins, in: app) }
-                .disabled(remove != nil)
-                .help(remove ?? "Uninstall the selected plugin from Claude Code on this Mac")
-            Button("Copy Marketplace Address") {
+            ToolbarIconButton(
+                "Make Local",
+                systemImage: "arrow.down.to.line",
+                problem: model.makeLocalProblem(on: .plugins).map(Self.cannotMakeLocal)
+            ) {
+                model.makeLocal(on: .plugins, in: app)
+            }
+            ToolbarIconButton("Remove Local", systemImage: "trash", problem: model.removeLocalProblem(on: .plugins)) {
+                model.removeLocal(on: .plugins, in: app)
+            }
+            ToolbarIconButton(
+                "Copy Marketplace Address",
+                systemImage: "doc.on.doc",
+                problem: model.copyAddressProblem(on: .plugins)
+            ) {
                 if let address = model.selectedAddress(on: .plugins) { Reveal.copy(address) }
             }
-            .disabled(copy != nil)
-            .help(copy ?? "Copy the address of the marketplace the selected plugin comes from")
-        }
-        ToolbarGap()
-        ToolbarItem(placement: .primaryAction) {
-            Button("Refresh", systemImage: "arrow.clockwise") { model.loadAll() }
-                .help("Read connectors, plugins and the steps in Claude again")
+            ToolbarIconButton("Refresh", systemImage: "arrow.clockwise") { model.loadAll() }
         }
     }
 

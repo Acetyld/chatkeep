@@ -24,6 +24,7 @@ enum Action {
     case copyAccountChats(from: Account?)
     case syncNow(profile: String?)
     case decideSync(profile: String)
+    case restoreEnvironments
     case editSyncProfile(name: String?, adding: Bool)
     case makeConnectorLocal(Connector)
     case removeLocalConnector(Connector)

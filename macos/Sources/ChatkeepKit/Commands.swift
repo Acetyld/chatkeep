@@ -340,6 +340,13 @@ public enum CLI {
     }
 
     /// Create or replace a sync profile with exactly these accounts.
+    /// `claude sync restore-environments`: put the newest backup of the Claude app's page
+    /// storage back, as it was before the last change Chatkeep made to the environments. The
+    /// preview says which backup it takes and when it was made.
+    public static func restoreEnvironments() -> WriteCommand<EnvironmentRestore> {
+        WriteCommand(arguments: Arguments(words: ["claude", "sync", "restore-environments"]))
+    }
+
     public static func setSyncProfile(_ name: String, accounts: [String]) -> WriteCommand<Report> {
         WriteCommand(arguments: Arguments(words: ["claude", "sync", "set"], positionals: [name] + accounts))
     }

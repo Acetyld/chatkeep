@@ -40,18 +40,9 @@ struct ActivityView: View {
                 }
             }
             .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Picker("Show", selection: $model.filter) {
-                        ForEach(ActivityFilter.allCases) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .fixedSize()
-                    .help("Show the changes of one part only")
-                }
-                ToolbarGap()
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Refresh", systemImage: "arrow.clockwise") { model.load() }
-                        .help("Read the activity again")
+                ToolbarItemGroup(placement: .primaryAction) {
+                    ToolbarFilterMenu(selection: $model.filter)
+                    ToolbarIconButton("Refresh", systemImage: "arrow.clockwise") { model.load() }
                 }
             }
             .task {

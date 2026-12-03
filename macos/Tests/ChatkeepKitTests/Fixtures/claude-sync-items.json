@@ -286,7 +286,8 @@
                   "worktree": true,
                   "fast_mode": null,
                   "last_used": "2026-11-29T16:02:11Z"
-                }
+                },
+                "renamed_from": "env:api server"
               },
               {
                 "kind": "environment",
@@ -320,7 +321,8 @@
                   "worktree": true,
                   "fast_mode": null,
                   "last_used": "2026-11-29T16:02:11Z"
-                }
+                },
+                "renamed_from": null
               },
               {
                 "kind": "environment",
@@ -352,9 +354,11 @@
                   "worktree": true,
                   "fast_mode": null,
                   "last_used": "2026-11-29T16:02:11Z"
-                }
+                },
+                "renamed_from": null
               }
-            ]
+            ],
+            "environments_error": null
           },
           {
             "name": "side",
@@ -365,7 +369,8 @@
             ],
             "chats": [],
             "tasks": [],
-            "environments": []
+            "environments": [],
+            "environments_error": null
           }
         ]
       }

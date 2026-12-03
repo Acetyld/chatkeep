@@ -18,11 +18,16 @@ final class SyncItemsModel {
         items.load(CLI.syncItems(), with: runner) { $0.data }
     }
 
-    /// Reads the items again, and what the banners take from `claude sync pending`.
+    /// Reads the items again, what the banners take from `claude sync pending`, and whether the
+    /// Claude app runs, which Restore Backup depends on.
     func reload(with accounts: AccountsModel) {
         load()
-        accounts.loadPending()
-        if !accounts.list.hasLoaded { accounts.loadAll() }
+        if accounts.list.hasLoaded {
+            accounts.loadPending()
+            accounts.list.load(CLI.accounts(), with: runner) { $0.data }
+        } else {
+            accounts.loadAll()
+        }
     }
 
     func filter(_ part: SyncItems.Part) -> SyncItemFilter {
@@ -138,7 +143,7 @@ struct SyncItemsView: View {
                 Button("Go to Accounts") { app.screen = .accounts }
                     .primaryActionStyle()
             }
-        } else if profiles.allSatisfy({ $0.error != nil }) {
+        } else if profiles.allSatisfy({ $0.readError(part) != nil }) {
             nothingToShow
         } else if groups.allSatisfy(\.rows.isEmpty) {
             let filter = model.filter(part)
@@ -164,44 +169,26 @@ struct SyncItemsView: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .primaryAction) {
-            Picker("Show", selection: Binding(get: { model.filter(part) }, set: { model.setFilter($0, for: part) })) {
-                ForEach(SyncItemFilter.allCases) { Text($0.title).tag($0) }
+        ToolbarItemGroup(placement: .primaryAction) {
+            ToolbarFilterMenu(selection: Binding(get: { model.filter(part) }, set: { model.setFilter($0, for: part) }))
+            if part == .chats {
+                ToolbarIconButton("Show in Projects", systemImage: "folder", problem: showInProjectsProblem) { showInProjects() }
             }
-            .pickerStyle(.segmented)
-            .fixedSize()
-            .help("Show every item, only what waits for your decision, or only what waits for the Claude app")
-        }
-        if part == .chats {
-            ToolbarGap()
-            ToolbarItem(placement: .primaryAction) {
-                let problem = showInProjectsProblem
-                Button("Show in Projects") { showInProjects() }
-                    .disabled(problem != nil)
-                    .help(problem ?? "Show the project of the selected chat")
+            if part == .environments {
+                ToolbarIconButton("Compare", systemImage: "rectangle.split.2x1", problem: compareProblem) { compare() }
+                ToolbarIconButton(
+                    "Restore Backup",
+                    systemImage: "clock.arrow.circlepath",
+                    problem: EnvironmentRestoreAvailability.problem(app: app.accounts.list.value?.app)
+                ) {
+                    app.present(.restoreEnvironments)
+                }
             }
-        }
-        if part == .environments {
-            ToolbarGap()
-            ToolbarItem(placement: .primaryAction) {
-                let problem = compareProblem
-                Button("Compare…") { compare() }
-                    .disabled(problem != nil)
-                    .help(problem ?? "Open the decisions of this profile, where Compare… shows the versions of the selected environment side by side")
-            }
+            ToolbarIconButton("Refresh", systemImage: "arrow.clockwise") { model.reload(with: app.accounts) }
         }
         ToolbarGap()
         ToolbarItem(placement: .primaryAction) {
-            Button("Refresh", systemImage: "arrow.clockwise") { model.reload(with: app.accounts) }
-                .help("Read the \(part.plural) of the sync profiles again")
-        }
-        ToolbarGap()
-        ToolbarItem(placement: .primaryAction) {
-            Button("Sync Now…", systemImage: "arrow.triangle.2.circlepath") { app.present(.syncNow(profile: nil)) }
-                .labelStyle(.titleAndIcon)
-                .primaryActionStyle()
-                .disabled(syncNowProblem != nil)
-                .help(syncNowProblem ?? "Sync every profile now")
+            SyncNowToolbarButton(problem: syncNowProblem) { app.present(.syncNow(profile: nil)) }
         }
     }
 
@@ -363,7 +350,12 @@ struct SyncItemsTable: View {
     private var environments: some View {
         Table(of: SyncItemRow.self, selection: selection) {
             TableColumn("Name") { row in
-                Text(row.item.environment?.name ?? row.item.name).lineLimit(1)
+                let name = Text(row.item.environment?.name ?? row.item.name).lineLimit(1)
+                if let previous = row.item.previousName {
+                    name.help("Renamed from \u{201C}\(previous)\u{201D}")
+                } else {
+                    name
+                }
             }
             .width(min: 120, ideal: 180)
             TableColumn("Folders") { row in
@@ -516,17 +508,13 @@ struct SyncItemBanners: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {
-        let unread = model.profiles.filter { $0.error != nil }
+        let unread = unreadNotices
         let decide = decisionNotices
         let waiting = waitNotices
         if !unread.isEmpty || !decide.isEmpty || !waiting.isEmpty {
             BannerStack {
-                ForEach(unread) { profile in
-                    NoticeBanner(
-                        kind: .error,
-                        title: "The \(part.plural) of \(profile.name) could not be read",
-                        text: profile.error ?? ""
-                    ) {
+                ForEach(unread, id: \.self) { notice in
+                    NoticeBanner(kind: .error, title: notice.title, text: notice.text) {
                         Button("Try Again") { model.reload(with: app.accounts) }
                             .secondaryActionStyle()
                     }
@@ -540,6 +528,32 @@ struct SyncItemBanners: View {
                     NoticeBanner(kind: .wait, title: notice.title, text: notice.text)
                 }
             }
+        }
+    }
+
+    private struct UnreadNotice: Hashable {
+        let title: String
+        let text: String
+    }
+
+    /// What could not be read, one banner per reason. The Claude app keeps the environments of
+    /// every account in one store, so a store that cannot be read gives every profile the same
+    /// reason: those profiles share one banner.
+    private var unreadNotices: [UnreadNotice] {
+        var reasons: [(text: String, profiles: [String])] = []
+        for profile in model.profiles {
+            guard let text = profile.readError(part) else { continue }
+            if let index = reasons.firstIndex(where: { $0.text == text }) {
+                reasons[index].profiles.append(profile.name)
+            } else {
+                reasons.append((text, [profile.name]))
+            }
+        }
+        return reasons.map { reason in
+            UnreadNotice(
+                title: "The \(part.plural) of \(AccountNames.sentence(reason.profiles)) could not be read",
+                text: reason.text
+            )
         }
     }
 

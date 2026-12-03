@@ -51,6 +51,7 @@ struct ActionSheetView: View {
         case .copyAccountChats(let from): CopyAccountChatsSheet(from: from)
         case .syncNow(let profile): SyncNowSheet(profile: profile)
         case .decideSync(let profile): SyncDecisionsSheet(profile: profile)
+        case .restoreEnvironments: EnvironmentRestoreSheet()
         case .editSyncProfile(let name, let adding): SyncProfileSheet(name: name, adding: adding)
         case .makeConnectorLocal(let connector): MakeConnectorLocalSheet(connector: connector)
         case .removeLocalConnector(let connector): RemoveLocalConnectorSheet(connector: connector)

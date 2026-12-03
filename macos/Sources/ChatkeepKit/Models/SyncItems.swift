@@ -94,7 +94,8 @@ public struct SyncItems: Codable, Sendable, Hashable, ResultPayload {
             case listed
             /// It does not list it.
             case missing
-            /// An environment: it holds another version than the one shown.
+            /// It holds another version than the one shown: an environment, or a scheduled task
+            /// whose copy the sync leaves as it is.
             case differs
             /// A task: the account runs the Claude app's own import of it under another id.
             case imported
@@ -179,6 +180,17 @@ public struct SyncItems: Codable, Sendable, Hashable, ResultPayload {
         public var importedFrom: String?
         /// An environment as the accounts are to hold it.
         public var environment: EnvironmentSummary?
+        /// An environment one account renamed, which the next sync renames in the others too:
+        /// the key it had.
+        public var renamedFrom: String?
+
+        /// The name an environment had before one account renamed it, as its old key holds it:
+        /// trimmed and in lower case. `nil` when it was not renamed.
+        public var previousName: String? {
+            guard let renamedFrom, !renamedFrom.isEmpty else { return nil }
+            let name = renamedFrom.hasPrefix("env:") ? String(renamedFrom.dropFirst(4)) : renamedFrom
+            return name.isEmpty ? nil : name
+        }
 
         /// What shows in the first column: the title, else the start of the key.
         public var name: String {
@@ -229,6 +241,7 @@ public struct SyncItems: Codable, Sendable, Hashable, ResultPayload {
             lastRun = try container.decodeIfPresent(Date.self, forKey: .lastRun)
             importedFrom = try container.decodeIfPresent(String.self, forKey: .importedFrom)
             environment = try container.decodeIfPresent(EnvironmentSummary.self, forKey: .environment)
+            renamedFrom = try container.decodeIfPresent(String.self, forKey: .renamedFrom)
         }
     }
 
@@ -241,8 +254,18 @@ public struct SyncItems: Codable, Sendable, Hashable, ResultPayload {
         public var chats: [Item]
         public var tasks: [Item]
         public var environments: [Item]
+        /// Why the Claude app's store of environments cannot be read right now. `environments`
+        /// is then empty; the chats and scheduled tasks still show.
+        public var environmentsError: String?
 
         public var id: String { name }
+
+        /// Why the items of `part` could not be read: the whole profile, or for environments
+        /// the Claude app's store of them. `nil` when they could.
+        public func readError(_ part: Part) -> String? {
+            if let error { return error }
+            return part == .environments ? environmentsError : nil
+        }
 
         public func items(_ part: Part) -> [Item] {
             switch part {
@@ -260,6 +283,7 @@ public struct SyncItems: Codable, Sendable, Hashable, ResultPayload {
             chats = try container.decodeIfPresent([Item].self, forKey: .chats) ?? []
             tasks = try container.decodeIfPresent([Item].self, forKey: .tasks) ?? []
             environments = try container.decodeIfPresent([Item].self, forKey: .environments) ?? []
+            environmentsError = try container.decodeIfPresent(String.self, forKey: .environmentsError)
         }
     }
 

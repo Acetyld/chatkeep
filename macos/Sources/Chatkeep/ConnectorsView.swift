@@ -175,25 +175,20 @@ struct ConnectorsView: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
-            let make = model.makeLocalProblem(on: .connectors)
-            let remove = model.removeLocalProblem(on: .connectors)
-            let copy = model.copyAddressProblem(on: .connectors)
-            Button("Make Local…") { model.makeLocal(on: .connectors, in: app) }
-                .disabled(make != nil)
-                .help(make.map(Self.cannotMakeLocal) ?? "Add the selected connector to Claude Code, for every account on this Mac")
-            Button("Remove Local…") { model.removeLocal(on: .connectors, in: app) }
-                .disabled(remove != nil)
-                .help(remove ?? "Take the selected connector out of Claude Code on this Mac")
-            Button("Copy Address") {
+            ToolbarIconButton(
+                "Make Local",
+                systemImage: "arrow.down.to.line",
+                problem: model.makeLocalProblem(on: .connectors).map(Self.cannotMakeLocal)
+            ) {
+                model.makeLocal(on: .connectors, in: app)
+            }
+            ToolbarIconButton("Remove Local", systemImage: "trash", problem: model.removeLocalProblem(on: .connectors)) {
+                model.removeLocal(on: .connectors, in: app)
+            }
+            ToolbarIconButton("Copy Address", systemImage: "doc.on.doc", problem: model.copyAddressProblem(on: .connectors)) {
                 if let address = model.selectedAddress(on: .connectors) { Reveal.copy(address) }
             }
-            .disabled(copy != nil)
-            .help(copy ?? "Copy the address of the selected connector")
-        }
-        ToolbarGap()
-        ToolbarItem(placement: .primaryAction) {
-            Button("Refresh", systemImage: "arrow.clockwise") { model.loadAll() }
-                .help("Read connectors, plugins and the steps in Claude again")
+            ToolbarIconButton("Refresh", systemImage: "arrow.clockwise") { model.loadAll() }
         }
     }
 
