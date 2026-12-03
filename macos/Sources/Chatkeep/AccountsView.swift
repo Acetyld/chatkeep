@@ -126,6 +126,12 @@ final class AccountsModel {
         members.map { label(for: $0) }.formatted(.list(type: .and))
     }
 
+    /// Several accounts in a sentence, two by name and the rest counted: `Work, Acme team and
+    /// 4 more`.
+    func shortLabels(for members: [String]) -> String {
+        NameList.sentence(members.map { label(for: $0) })
+    }
+
     // MARK: - Why an action cannot run now, for its tooltip; `nil` when it can
 
     var nameProblem: String? {
@@ -134,6 +140,11 @@ final class AccountsModel {
 
     var copyChatsProblem: String? {
         list.hasLoaded && accounts.count < 2 ? "Copying chats needs a second account." : nil
+    }
+
+    /// Copy Chats for the account selected in the list.
+    var selectedCopyChatsProblem: String? {
+        copyChatsProblem ?? nameProblem
     }
 
     var newProfileProblem: String? {
@@ -207,7 +218,10 @@ final class AccountsModel {
         }
         let others = profileList.first { $0.name == removal.profile }?.accounts.map(\.member).filter { $0 != member } ?? []
         let stays = "Its chats, scheduled tasks and environments stay as they are."
-        return others.isEmpty ? stays : "\(stays) They stop following \(labels(for: others))."
+        if others.isEmpty { return stays }
+        // Past two accounts a list of names is too long to read in a question.
+        let following = others.count > NameList.named ? "the other \(others.count) accounts" : labels(for: others)
+        return "\(stays) They stop following \(following)."
     }
 
     /// `claude sync rm`: only what chatkeep stores changes, so it runs once confirmed, without a
@@ -402,6 +416,8 @@ struct AccountsView: View {
                 Text("Sync Profiles").font(.headline)
                 HelpTip(text: Self.profilesHelp)
                 Spacer()
+                AutoSyncToggle(model: model)
+                    .padding(.trailing, 8)
                 Button("New Profile…") { app.present(.editSyncProfile(name: nil, adding: false)) }
                     .secondaryActionStyle()
                     .disabled(model.newProfileProblem != nil)
@@ -442,34 +458,28 @@ struct AccountsView: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .primaryAction) {
-            AutoSyncToggle(model: model)
-        }
-        ToolbarGap()
         ToolbarItemGroup(placement: .primaryAction) {
-            Button("Name…") {
+            Button("Name", systemImage: "pencil") {
                 if let account = model.selectedAccount { model.startRenaming(account) }
             }
             .disabled(model.nameProblem != nil)
-            .help(model.nameProblem ?? "Give the selected account a name")
-            Button("Copy Chats…") {
+            .help(model.nameProblem ?? "Name")
+            Button("Copy Chats", systemImage: "doc.on.doc") {
                 app.present(.copyAccountChats(from: model.selectedAccount))
             }
-            .disabled(model.copyChatsProblem != nil)
-            .help(model.copyChatsProblem ?? "Make one account's chats show up for another account too")
-        }
-        ToolbarGap()
-        ToolbarItem(placement: .primaryAction) {
+            .disabled(model.selectedCopyChatsProblem != nil)
+            .help(model.selectedCopyChatsProblem ?? "Copy Chats")
             Button("Refresh", systemImage: "arrow.clockwise") { model.loadAll() }
-                .help("Read the accounts and sync profiles again")
+                .help("Refresh")
         }
         ToolbarGap()
         ToolbarItem(placement: .primaryAction) {
-            Button("Sync Now…", systemImage: "arrow.triangle.2.circlepath") { app.present(.syncNow(profile: nil)) }
-                .labelStyle(.titleAndIcon)
+            Button("Sync Now", systemImage: "arrow.triangle.2.circlepath") { app.present(.syncNow(profile: nil)) }
+                .labelStyle(.iconOnly)
                 .primaryActionStyle()
+                .buttonBorderShape(.circle)
                 .disabled(model.syncNowProblem != nil)
-                .help(model.syncNowProblem ?? "Sync every profile now")
+                .help(model.syncNowProblem ?? "Sync Now")
         }
     }
 }
@@ -485,25 +495,18 @@ struct ProfileCard: View {
             header
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
-            ForEach(profile.accounts) { member in
+            if !profile.accounts.isEmpty {
                 Divider()
-                HStack(spacing: 10) {
-                    Image(systemName: "person.crop.circle")
-                        .foregroundStyle(member.signedIn ? Theme.teal : .secondary)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(member.label)
-                        Text(member.email ?? "Unknown account")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                WrappingLayout(spacing: 6) {
+                    ForEach(profile.accounts) { member in
+                        MemberChip(member: member, profile: profile.name) {
+                            model.removal = ProfileRemoval(profile: profile.name, member: member.member)
+                        }
                     }
-                    Spacer()
-                    Button("Remove") { model.removal = ProfileRemoval(profile: profile.name, member: member.member) }
-                        .buttonStyle(.borderless)
-                        .help("Stop syncing \(member.label) with \(profile.name)")
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .padding(.top, 10)
+                .padding(.bottom, 12)
             }
         }
         .cardBackground()
@@ -546,29 +549,76 @@ struct ProfileCard: View {
     }
 }
 
-/// The background sync, switched with `claude sync auto on` and `off`.
+/// One account of a sync profile as a chip: its name, and a small button that takes it out of
+/// the profile once confirmed. The e-mail address is in the tooltip.
+struct MemberChip: View {
+    let member: SyncProfiles.Member
+    let profile: String
+    let remove: () -> Void
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "person.crop.circle")
+                .foregroundStyle(member.signedIn ? Theme.teal : .secondary)
+                .accessibilityHidden(true)
+            Text(member.label)
+                .lineLimit(1)
+            Button("Remove \(member.label) from \(profile)", systemImage: "xmark", action: remove)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .imageScale(.small)
+                .foregroundStyle(.secondary)
+                .help("Remove \(member.label) from \(profile)")
+        }
+        .padding(.leading, 9)
+        .padding(.trailing, 7)
+        .frame(height: 26)
+        .background(Color.primary.opacity(0.045), in: Capsule())
+        .help(member.email ?? "Unknown e-mail address")
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(member.email.map { "\(member.label), \($0)" } ?? member.label)
+    }
+}
+
+/// The background sync, switched with `claude sync auto on` and `off`: a plain small switch in
+/// the header of the sync profiles.
 struct AutoSyncToggle: View {
     let model: AccountsModel
 
     var body: some View {
         let status = model.auto.value
-        Toggle(isOn: Binding(
-            get: { status?.state == .on },
-            set: { model.setAuto($0) }
-        )) {
-            Label(title(status), systemImage: "arrow.triangle.2.circlepath.circle")
+        HStack(spacing: 8) {
+            Text("Background sync")
+                .foregroundStyle(.secondary)
+            Toggle("Background sync", isOn: Binding(
+                get: { status?.state == .on },
+                set: { model.setAuto($0) }
+            ))
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .labelsHidden()
+            .accessibilityValue(state(status))
         }
-        .toggleStyle(.switch)
         .disabled(status == nil || model.isSwitchingAuto)
-        .help(help(status))
+        .help(problem(status) ?? help(status))
+        .fixedSize()
     }
 
-    private func title(_ status: AutoSyncStatus?) -> String {
+    /// Why the switch cannot be used now, for its tooltip; `nil` when it can.
+    private func problem(_ status: AutoSyncStatus?) -> String? {
+        if model.isSwitchingAuto { return "Switching background sync…" }
+        if status == nil { return model.auto.error == nil ? "Reading whether background sync is on…" : "Whether background sync is on could not be read. Choose Refresh to try again." }
+        return nil
+    }
+
+    /// The state in words, for VoiceOver: the switch alone cannot tell off from stopped.
+    private func state(_ status: AutoSyncStatus?) -> String {
         switch status?.state {
-        case .on: "Background sync on"
-        case .stopped: "Background sync stopped"
-        case .off, nil: "Background sync off"
-        case .unknown(let raw): "Background sync: \(raw)"
+        case .on: "On"
+        case .stopped: "Stopped"
+        case .off: "Off"
+        case nil: "Reading"
+        case .unknown(let raw): raw
         }
     }
 

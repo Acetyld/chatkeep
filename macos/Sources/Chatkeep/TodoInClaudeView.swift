@@ -7,6 +7,8 @@ import SwiftUI
 struct TodoInClaudeView: View {
     let model: ConnectorsModel
     @Environment(AppModel.self) private var app
+    /// The cards the user folded or unfolded, by member; the rest follow `TodoFolding`.
+    @State private var folding: [String: Bool] = [:]
 
     var body: some View {
         let todo = model.todo
@@ -50,19 +52,32 @@ struct TodoInClaudeView: View {
                     if todo.count > 0 {
                         NoticeBanner(
                             kind: .wait,
-                            title: todo.count == 1 ? "1 step is left for you in Claude" : "\(todo.count) steps are left for you in Claude",
+                            title: Self.bannerTitle(steps: todo.count, accounts: todo.open.count),
                             text: "Chatkeep cannot add a connector or plugin to an account. Each step opens the right page; in the browser the name and address of a connector are filled in, so you only click Connect."
                         )
                     }
-                    ForEach(todo.open) { account in
-                        TodoCard(account: account, email: email(of: account))
+                    let open = todo.open
+                    let folds = TodoFolding.folds(open)
+                    // The account the Claude app has open is not known yet: nil unfolds the first.
+                    let unfolded = TodoFolding.initiallyUnfolded(open, openAccount: nil)
+                    ForEach(open) { account in
+                        TodoCard(
+                            account: account,
+                            email: email(of: account),
+                            folding: folds ? Binding(
+                                get: { folding[account.member] ?? unfolded.contains(account.member) },
+                                set: { folding[account.member] = $0 }
+                            ) : nil
+                        )
                     }
                     if !todo.unknownAccounts.isEmpty {
+                        let names = todo.unknownAccounts.map { model.label(for: $0) }
                         Label(
-                            "Not checked: \(todo.unknownAccounts.map { model.label(for: $0) }.formatted(.list(type: .and))). The Claude app saved no list for them on this Mac.",
+                            "Not checked: \(NameList.sentence(names)). The Claude app saved no list for them on this Mac.",
                             systemImage: "questionmark.circle"
                         )
                         .foregroundStyle(.secondary)
+                        .help(names.formatted(.list(type: .and)))
                     }
                 }
                 .padding(.horizontal, 20)
@@ -72,46 +87,86 @@ struct TodoInClaudeView: View {
         }
     }
 
+    /// `4 steps are left for you in Claude`; with cards folded away it also says over how many
+    /// accounts: `13 steps are left for you in Claude, in 6 accounts`.
+    static func bannerTitle(steps: Int, accounts: Int) -> String {
+        let title = steps == 1 ? "1 step is left for you in Claude" : "\(steps) steps are left for you in Claude"
+        return accounts > TodoFolding.alwaysUnfolded ? "\(title), in \(accounts) accounts" : title
+    }
+
     private func email(of account: TodoList.Account) -> String? {
         app.accounts.accounts.first { $0.member == account.member }?.email
     }
 }
 
-/// The steps of one account.
+/// The steps of one account. With many accounts a card folds to its header row, and a click on
+/// that row folds or unfolds it.
 struct TodoCard: View {
     let account: TodoList.Account
     let email: String?
+    /// Whether the card shows its steps; `nil` when it does not fold, with one or two accounts.
+    var folding: Binding<Bool>?
+
+    private var isUnfolded: Bool { folding?.wrappedValue ?? true }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Image(systemName: "person.crop.circle")
-                    .foregroundStyle(Theme.teal)
-                    .accessibilityHidden(true)
-                Text(account.label).font(.headline)
-                if let email {
-                    Text(email).foregroundStyle(.secondary)
+            if let folding {
+                Button {
+                    withAnimation(.snappy) { folding.wrappedValue.toggle() }
+                } label: {
+                    header
+                        .contentShape(Rectangle())
                 }
-                if account.signedIn {
-                    Pill(text: "Signed in", color: .accentColor)
-                        .help("The Claude app is signed in with this account, so Open in Claude shows its settings.")
-                } else {
-                    Pill(text: "Switch to this account first", color: Theme.warning, systemImage: "exclamationmark.triangle.fill")
-                        .help("The pages open for the account that is signed in. Switch to \(account.label) in the Claude app or in the browser first.")
-                }
-                Spacer(minLength: 0)
-                Text("\(account.items.count) to do").foregroundStyle(.secondary)
+                .buttonStyle(.plain)
+                .help(isUnfolded ? "Hide the steps of \(account.label)" : "Show the steps of \(account.label)")
+                .accessibilityLabel("\(account.label), \(account.signedIn ? "Signed in" : "Switch to this account first"), \(account.items.count) to do")
+                .accessibilityValue(isUnfolded ? "Unfolded" : "Folded")
+                .accessibilityHint(isUnfolded ? "Hides the steps" : "Shows the steps")
+            } else {
+                header
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            ForEach(Array(account.items.enumerated()), id: \.offset) { _, item in
-                Divider()
-                TodoRow(item: item, account: account)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
+            if isUnfolded {
+                ForEach(Array(account.items.enumerated()), id: \.offset) { _, item in
+                    Divider()
+                    TodoRow(item: item, account: account)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                }
             }
         }
         .cardBackground()
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            if folding != nil {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(isUnfolded ? 90 : 0))
+                    .frame(width: 12)
+                    .accessibilityHidden(true)
+            }
+            Image(systemName: "person.crop.circle")
+                .foregroundStyle(isUnfolded ? Theme.teal : .secondary)
+                .accessibilityHidden(true)
+            Text(account.label).font(.headline)
+            if let email {
+                Text(email).foregroundStyle(.secondary).lineLimit(1)
+            }
+            if account.signedIn {
+                Pill(text: "Signed in", color: .accentColor)
+                    .help("The Claude app is signed in with this account, so Open in Claude shows its settings.")
+            } else {
+                Pill(text: "Switch to this account first", color: Theme.warning, systemImage: "exclamationmark.triangle.fill")
+                    .help("The pages open for the account that is signed in. Switch to \(account.label) in the Claude app or in the browser first.")
+            }
+            Spacer(minLength: 0)
+            Text("\(account.items.count) to do").foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
     }
 }
 
