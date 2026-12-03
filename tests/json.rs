@@ -954,7 +954,14 @@ fn claude_sync_pending_decide_and_log_cover_environments() {
     ok(&tools, &["claude", "sync", "--json", "-y"]);
     page::delete(&home, ACCOUNT_A, "Site");
 
-    let body = ok(&tools, &["claude", "sync", "pending", "work", "--json"]);
+    let mut body = ok(&tools, &["claude", "sync", "pending", "work", "--json"]);
+    // The fingerprint is opaque: its own tests pin what changes it.
+    let fingerprint = body["results"][0]["data"]["profiles"][0]["conflicts"][0]
+        .as_object_mut()
+        .unwrap()
+        .shift_remove("fingerprint")
+        .unwrap();
+    assert!(fingerprint.is_string());
     let profile = &body["results"][0]["data"]["profiles"][0];
     assert_eq!(
         profile["conflicts"],
@@ -1275,6 +1282,285 @@ fn a_restore_puts_back_only_the_backup_that_was_shown() {
         page::preset(&home, ACCOUNT_B, "Api").unwrap()["target"]["cwd"],
         "/work/api"
     );
+}
+
+/// Every file under the fake home with its bytes: the lists, chatkeep's records and sync
+/// log, and the app's page storage. Not chatkeep's history of commands, which notes every
+/// write command that ran, also one that was refused.
+fn whole_home(home: &claude_home::Home) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let history = home.rt.layout.chatkeep_home.join("history.jsonl");
+    walkdir::WalkDir::new(&home.root)
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry.file_type().is_file() && entry.path() != history)
+        .map(|entry| {
+            (
+                entry.path().display().to_string(),
+                fs::read(entry.path()).unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// Accounts A and B in profile `work`. They hold environment Api in different folders and
+/// never agreed on it. Site was in step, and A deleted it since, so it waits for a decision.
+#[cfg(unix)]
+fn api_differs(home: &claude_home::Home) {
+    use common::page_store as page;
+
+    two_accounts(home);
+    page::create(
+        home,
+        &[
+            (
+                ACCOUNT_A,
+                vec![
+                    page::local("a1", "Api", "/work/a", 3000),
+                    page::local("a2", "Site", "/work/site", 1000),
+                ],
+            ),
+            (
+                ACCOUNT_B,
+                vec![
+                    page::local("b1", "Api", "/work/b", 2000),
+                    page::local("b2", "Site", "/work/site", 1000),
+                ],
+            ),
+        ],
+    );
+    let tools = Tools::new(None, Some(home.rt.clone()));
+    ok(&tools, &["claude", "sync", "--json", "-y"]);
+    page::delete(home, ACCOUNT_A, "Site");
+}
+
+/// The conflicts of profile `work`, as `claude sync pending` gives them.
+fn conflicts(home: &claude_home::Home) -> Vec<Value> {
+    let tools = Tools::new(None, Some(home.rt.clone()));
+    let body = ok(&tools, &["claude", "sync", "pending", "work", "--json"]);
+    body["results"][0]["data"]["profiles"][0]["conflicts"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// The fingerprint of conflict `key` as `claude sync pending` gives it now.
+fn fingerprint(home: &claude_home::Home, key: &str) -> String {
+    conflicts(home)
+        .iter()
+        .find(|conflict| conflict["key"] == key)
+        .unwrap_or_else(|| panic!("no conflict {key}"))["fingerprint"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_sync_pending_gives_every_conflict_a_fingerprint() {
+    use common::page_store as page;
+
+    let home = claude_home::Home::new();
+    api_differs(&home);
+    let first = fingerprint(&home, "env:api");
+    assert_eq!(first.len(), 64, "{first}");
+    assert!(first.chars().all(|c| c.is_ascii_hexdigit()), "{first}");
+    // Read again, nothing changed: the same.
+    assert_eq!(fingerprint(&home, "env:api"), first);
+    // Only a session started with it: the order stays, so the same.
+    page::edit(&home, ACCOUNT_A, |state| {
+        state["presets"][0]["lastUsedAt"] = json!(4000);
+    });
+    assert_eq!(fingerprint(&home, "env:api"), first);
+    // Another folder: another fingerprint.
+    page::move_to(&home, ACCOUNT_B, "Api", "/work/c");
+    assert_ne!(fingerprint(&home, "env:api"), first);
+}
+
+/// `claude sync decide work` with `args`, as JSON.
+fn decide_json(home: &claude_home::Home, args: &[&str]) -> (Value, i32) {
+    let tools = Tools::new(None, Some(home.rt.clone()));
+    let all = [&["claude", "sync", "decide", "work", "--json"][..], args].concat();
+    respond(&tools, &all)
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_sync_decide_with_the_fingerprint_shown_works_as_without_it() {
+    use common::page_store as page;
+
+    let use_a = format!("env:api={ACCOUNT_A}");
+    for (decision, flag) in [
+        (vec!["--use", use_a.as_str()], "-n"),
+        (vec!["--use", use_a.as_str()], "-y"),
+        (vec!["--keep-apart", "env:api"], "-y"),
+        (vec!["--use", use_a.as_str(), "--keep", "env:site"], "-y"),
+    ] {
+        let plain = claude_home::Home::new();
+        api_differs(&plain);
+        let expecting = claude_home::Home::new();
+        api_differs(&expecting);
+        let expect = format!("env:api={}", fingerprint(&expecting, "env:api"));
+
+        let (without, code) = decide_json(&plain, &[&decision[..], &[flag]].concat());
+        assert_eq!(code, 0, "{without:#}");
+        let (with, code) = decide_json(
+            &expecting,
+            &[
+                &decision[..],
+                &["--exact", "--expect", expect.as_str(), flag],
+            ]
+            .concat(),
+        );
+        assert_eq!(code, 0, "{with:#}");
+        assert_eq!(with["results"], without["results"], "{decision:?} {flag}");
+        for home in [&plain, &expecting] {
+            assert_eq!(page::names(home, ACCOUNT_B), ["Api", "Site"]);
+        }
+        assert_eq!(
+            page::preset(&expecting, ACCOUNT_B, "Api").unwrap()["target"],
+            page::preset(&plain, ACCOUNT_B, "Api").unwrap()["target"],
+            "{decision:?} {flag}"
+        );
+        assert_eq!(
+            conflicts(&expecting),
+            conflicts(&plain),
+            "{decision:?} {flag}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_sync_decide_with_a_stale_fingerprint_changes_nothing() {
+    use common::page_store as page;
+
+    let use_a = format!("env:api={ACCOUNT_A}");
+    let decisions = [
+        vec!["--use", use_a.as_str()],
+        vec!["--keep-apart", "env:api"],
+        vec!["--use", use_a.as_str(), "--keep", "env:site"],
+        vec!["--keep-apart", "env:api", "--remove", "env:site"],
+    ];
+    for decision in &decisions {
+        for flag in ["-n", "-y"] {
+            let home = claude_home::Home::new();
+            api_differs(&home);
+            let shown = fingerprint(&home, "env:api");
+            // B moves its Api after it was shown.
+            page::move_to(&home, ACCOUNT_B, "Api", "/work/c");
+            let before = whole_home(&home);
+            let expect = format!("env:api={shown}");
+            let (body, code) = decide_json(
+                &home,
+                &[&decision[..], &["--expect", expect.as_str(), flag]].concat(),
+            );
+            assert_eq!(code, 1, "{body:#}");
+            assert_eq!(
+                body["error"],
+                json!({
+                    "kind": "failed",
+                    "message": "Api changed since it was shown. Look at it again before you choose.",
+                    "hint": null,
+                    "queue_args": null,
+                    "reason": "conflict_changed",
+                }),
+                "{decision:?} {flag}"
+            );
+            let after = whole_home(&home);
+            let changed: Vec<&String> = after
+                .keys()
+                .chain(before.keys())
+                .filter(|path| after.get(*path) != before.get(*path))
+                .collect();
+            assert!(changed.is_empty(), "{decision:?} {flag}: {changed:?}");
+        }
+    }
+
+    // A conflict that is gone, or a fingerprint that was never one, is refused alike.
+    let home = claude_home::Home::new();
+    api_differs(&home);
+    let before = whole_home(&home);
+    for expect in ["env:gone=00", "env:api=00"] {
+        let (body, _) = decide_json(&home, &["--keep", "env:site", "--expect", expect, "-y"]);
+        assert_eq!(body["error"]["reason"], "conflict_changed", "{body:#}");
+    }
+    assert!(whole_home(&home) == before);
+    // Under --exact a key is matched in full here too.
+    let shown = fingerprint(&home, "env:api");
+    let expect = format!("env:ap={shown}");
+    let (body, _) = decide_json(
+        &home,
+        &[
+            "--exact",
+            "--keep-apart",
+            "env:api",
+            "--expect",
+            &expect,
+            "-y",
+        ],
+    );
+    assert_eq!(body["error"]["reason"], "conflict_changed", "{body:#}");
+    assert_eq!(
+        body["error"]["message"],
+        "env:ap changed since it was shown. Look at it again before you choose."
+    );
+    assert!(whole_home(&home) == before);
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_sync_decide_catches_a_sync_between_pending_and_the_choice() {
+    use chatkeep::claude::sync;
+    use common::page_store as page;
+
+    let home = claude_home::Home::new();
+    two_accounts(&home);
+    let preset = |id: &str, name: &str, cwd: &str, model: &str| {
+        json!({"id": id, "name": name, "createdAt": 1000, "lastUsedAt": 1000,
+            "target": {"kind": "local", "cwd": cwd}, "settings": {"modelId": model}})
+    };
+    // Api differs; Tests is in step and starts in the folder of A's Api with another model.
+    page::create(
+        &home,
+        &[
+            (
+                ACCOUNT_A,
+                vec![
+                    preset("a1", "Api", "/work/a", "opus"),
+                    preset("a2", "Tests", "/work/a", "sonnet"),
+                ],
+            ),
+            (
+                ACCOUNT_B,
+                vec![
+                    preset("b1", "Api", "/work/b", "haiku"),
+                    preset("b2", "Tests", "/work/a", "sonnet"),
+                ],
+            ),
+        ],
+    );
+    let tools = Tools::new(None, Some(home.rt.clone()));
+    ok(&tools, &["claude", "sync", "--json", "-y"]);
+    page::delete(&home, ACCOUNT_A, "Tests");
+    // Picking A's Api would change Tests in B: it starts in the same folder there.
+    let shown = conflicts(&home);
+    assert_eq!(shown[0]["also_changes"], json!(["Tests"]), "{shown:#?}");
+    let expect = format!("env:api={}", shown[0]["fingerprint"].as_str().unwrap());
+
+    // A sync in a terminal, told yes, takes Tests out of B too.
+    let config = sync::load(&home.rt.layout.chatkeep_home).unwrap();
+    let plan = sync::plan(&home.rt, "work", &config.profiles["work"]).unwrap();
+    sync::execute(&home.rt, &plan, true, "manual").unwrap();
+    assert_eq!(page::names(&home, ACCOUNT_B), ["Api"]);
+    assert_eq!(conflicts(&home)[0]["also_changes"], json!([]));
+
+    let before = whole_home(&home);
+    let pick = format!("env:api={ACCOUNT_A}");
+    for flag in ["-n", "-y"] {
+        let (body, _) = decide_json(&home, &["--use", &pick, "--expect", &expect, flag]);
+        assert_eq!(body["error"]["reason"], "conflict_changed", "{body:#}");
+    }
+    assert!(whole_home(&home) == before);
 }
 
 /// The files a sync writes about a profile: its records, the log, what it remembers about

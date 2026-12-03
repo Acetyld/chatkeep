@@ -133,6 +133,7 @@ as the plain `failed` it also is.
 
 | Command                            | `reason`            | When                                                                                                                                   |
 | ---------------------------------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `claude sync decide`               | `conflict_changed`  | A conflict named with `--expect` is not as it was shown any more, or is no conflict now. Nothing changed.                              |
 | `claude sync restore-environments` | `app_running`       | The Claude desktop app is running. Quit it and run the command again.                                                                  |
 | `claude sync restore-environments` | `storage_in_use`    | Another program has the app's page storage open, though the app itself is not running. Quit that program and run the command again.    |
 | `claude sync restore-environments` | `processes_unknown` | chatkeep could not check whether the Claude desktop app is running: the running programs could not be read. Nothing changed.           |
@@ -1086,6 +1087,7 @@ Each entry of `conflicts`:
 | `waits`         | bool            | Choosing a version cannot be carried out now: the desktop app is open. Keeping them apart can.                                                                                                                                                                                          |
 | `differs`       | array of string | The fields of the [environment](#environment) that are not the same in every version: `name`, `target`, `cwd`, `folders`, `folder_settings`, `model`, `effort`, `worktree`, `fast_mode`, and `other` for a difference those fields do not show.                                         |
 | `also_changes`  | array of string | Always present. The names of other environments, in any account of the profile, whose model, effort, chip level or fast mode would change when one of the versions is picked: they start in the same folder as that version in an account that would get it. Empty when there are none. |
+| `fingerprint`   | string          | What this conflict is now, as an opaque text: pass it to `claude sync decide --expect`. Equal while the conflict is the same; see below what changes it.                                                                                                                                |
 | `versions`      | array           | The versions, the one used last first. Each is `{"accounts": [...], "environment": {...}}`: the `account/organization` of every account that holds it, and the [environment](#environment) itself.                                                                                      |
 
 `versions` holds one version when every account that lists the environment agrees, and it cannot
@@ -1094,6 +1096,17 @@ or effort, and the desktop app keeps one model and effort per folder. `differs` 
 The same goes for an environment that is in `also_changes` of another one once that one was
 picked: its model or effort changed along, nobody chose that for it, so it is in `conflicts`
 itself until it is picked too, kept apart, or every account holds one version of it.
+
+`fingerprint` changes whenever something changes that could change what `--use` or
+`--keep-apart` does, or what this entry shows: any setting of any version, also one that only
+counts as `other` in `differs`; which accounts hold which version; the order of `versions`;
+`differs`; `also_changes`; `waits`; `agreed_before`; and which members of the profile deleted
+the environment. It does not change while none of that does: not from one run to the next, and
+not when the app stores the fields of an environment in another order. A version's
+`last_used` counts only through the order of `versions`: a session started with it changes
+the fingerprint only when that puts another version first, as it changes nothing a choice does
+and would otherwise make every fingerprint stale as soon as the app is used. It is a SHA-256
+in hexadecimal now, but compare it only as a whole text.
 
 #### Environment
 
@@ -1124,6 +1137,7 @@ itself until it is picked too, kept apart, or every account holds one version of
       "waits": false,
       "differs": ["cwd", "model"],
       "also_changes": ["Api tests"],
+      "fingerprint": "5f0c1e9a7d2b4c6e8a1f3b5d7c9e0a2b4d6f8a0c2e4b6d8f0a1c3e5b7d9f1a3c",
       "versions": [
         {
           "accounts": [
@@ -1365,7 +1379,7 @@ line above the tables.
 
 ### `claude sync decide`
 
-`chatkeep claude sync decide --json NAME [--remove ID]... [--keep ID]... [--restore ID]... [--use KEY=ACCOUNT]... [--keep-apart KEY]... [--exact] -y|-n`
+`chatkeep claude sync decide --json NAME [--remove ID]... [--keep ID]... [--restore ID]... [--use KEY=ACCOUNT]... [--keep-apart KEY]... [--exact] [--expect KEY=FINGERPRINT]... -y|-n`
 
 A write: it answers with a report like `claude sync`. `--remove` takes the chat, scheduled task
 or environment out of the accounts that still list it, `--keep` leaves it there and stops
@@ -1386,6 +1400,33 @@ name another item (`env:api tests`). With `--exact` every ID and KEY must be a w
 spaces included (without `--exact` an ACCOUNT is trimmed). One that matches nothing fails
 with `failed` and changes nothing, also when the other decisions of the same run would match.
 An app that passes the keys it was shown should always give `--exact`.
+
+**`--expect KEY=FINGERPRINT`.** Ties a choice to what was shown. KEY is matched like the other
+keys (in full under `--exact`); FINGERPRINT is the `fingerprint` of that conflict in
+`claude sync pending`. Give it for every conflict the run decides on. Before anything else, a
+dry run and a real run alike check that each KEY is still a conflict with that fingerprint.
+When one is not (it changed, also by a sync in the background, or it is no conflict any more),
+the run fails with `failed`, `reason` `conflict_changed`, and changes nothing: no list, no
+record, no log line, no page storage, also not for the other decisions of the same run. Show
+`claude sync pending` again and ask again. Without `--expect` nothing is checked.
+
+```json
+{
+  "ok": false,
+  "command": "claude sync decide",
+  "error": {
+    "kind": "failed",
+    "message": "Api changed since it was shown. Look at it again before you choose.",
+    "hint": null,
+    "queue_args": null,
+    "reason": "conflict_changed"
+  },
+  "results": []
+}
+```
+
+The message names the environment by its `title` now, or by KEY as given when it is no
+conflict any more.
 
 A picked version brings its model, effort and fast mode to its folder in every account that gets
 it, and so to every other environment of that account that starts in the same folder
