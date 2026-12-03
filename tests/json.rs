@@ -2163,6 +2163,190 @@ fn claude_sync_decide_refuses_when_an_account_a_pick_reaches_nears_the_size_the_
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn claude_sync_decide_refuses_when_only_what_pending_shows_changes() {
+    let home = claude_home::Home::new();
+    api_differs(&home);
+    let choices = every_choice(&home);
+    let path = chatkeep::claude::sync::environments_path(&home.rt.layout.chatkeep_home);
+    shown_api_goes_stale(&home, || {
+        // Another chatkeep recorded that A and B once held one version of Api: the conflict
+        // is now shown as agreed before, and no choice does anything else for it.
+        let mut records: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        records["work"]["base"]["env:api"] =
+            json!({"name": "Api", "target": {"kind": "local", "cwd": "/work/old"}});
+        records["work"]["agreed"]["env:api"] = json!([ACCOUNT_A, ACCOUNT_B]);
+        fs::write(&path, records.to_string()).unwrap();
+        assert_eq!(conflicts(&home)[0]["agreed_before"], true);
+        assert_eq!(every_choice(&home), choices);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_sync_decide_refuses_when_two_picks_clash_only_in_its_second_read() {
+    use common::page_store as page;
+
+    let home = std::sync::Arc::new(claude_home::Home::new());
+    two_accounts(&home);
+    let app = home.folder("app");
+    home.desktop_entry(ACCOUNT_C, "org-c", "three", claude_home::SESSION, &app);
+    let preset = |id: &str, name: &str, cwd: &str, model: &str, used: u64| {
+        json!({"id": id, "name": name, "createdAt": 1000, "lastUsedAt": used,
+            "target": {"kind": "local", "cwd": cwd}, "settings": {"modelId": model}})
+    };
+    page::create(
+        &home,
+        &[
+            (
+                ACCOUNT_A,
+                vec![
+                    preset("a1", "Api", "/work/a", "opus", 3000),
+                    preset("a2", "Tests", "/work/t", "haiku", 3000),
+                ],
+            ),
+            (
+                ACCOUNT_B,
+                vec![
+                    preset("b1", "Api", "/work/b", "haiku", 2000),
+                    preset("b2", "Tests", "/work/a", "sonnet", 2000),
+                ],
+            ),
+            // C holds neither, and has a cloud environment named Api.
+            (ACCOUNT_C, Vec::new()),
+        ],
+    );
+    cloud_api(&home, ACCOUNT_C, "org-c", true);
+    set_work(&home, true);
+    let api = format!("env:api={}", fingerprint(&home, "env:api"));
+    let tests = format!("env:tests={}", fingerprint(&home, "env:tests"));
+    let (pick_api, pick_tests) = (
+        format!("env:api={ACCOUNT_A}"),
+        format!("env:tests={ACCOUNT_B}"),
+    );
+    // A's Api and B's Tests start in /work/a with other models. While C has a cloud
+    // environment named Api, only Tests goes to C. Between the two reads that cloud
+    // environment goes: C then gets both, and the two picks cannot both hold there. No list
+    // of the profile's accounts changes, so only what the decision does tells it.
+    let (body, code) = decide_json(&home, &["--use", &pick_api, "--use", &pick_tests, "-n"]);
+    assert_eq!(
+        code, 0,
+        "no clash while the cloud environment is there: {body:#}"
+    );
+    let changed = home.clone();
+    let mut rt = home.rt.clone();
+    rt.processes = std::sync::Arc::new(ChangesOnLook {
+        looks: Default::default(),
+        at: 3,
+        change: std::sync::Mutex::new(Some(Box::new(move || {
+            cloud_api(&changed, ACCOUNT_C, "org-c", false);
+        }))),
+    });
+    let tools = Tools::new(None, Some(rt));
+    let store = page::dir(&home).display().to_string();
+    let lists = |home: &claude_home::Home| {
+        whole_home(home)
+            .into_iter()
+            .filter(|(path, _)| !path.starts_with(&store))
+            .collect::<Vec<_>>()
+    };
+    let before = lists(&home);
+    let (body, code) = respond(
+        &tools,
+        &[
+            "claude",
+            "sync",
+            "decide",
+            "work",
+            "--json",
+            "--use",
+            &pick_api,
+            "--use",
+            &pick_tests,
+            "--expect",
+            &api,
+            "--expect",
+            &tests,
+            "-y",
+        ],
+    );
+    assert_eq!(code, 1, "{body:#}");
+    assert_eq!(body["error"]["reason"], "conflict_changed", "{body:#}");
+    // Nothing picked, nothing recorded or logged.
+    assert!(lists(&home) == before);
+    assert_eq!(cwd_of(&home, ACCOUNT_A, "Tests"), "/work/t");
+    assert_eq!(cwd_of(&home, ACCOUNT_B, "Api"), "/work/b");
+    assert!(page::presets(&home, ACCOUNT_C).is_empty());
+    // Asked again, the clash is said as it is.
+    let (body, _) = decide_json(&home, &["--use", &pick_api, "--use", &pick_tests, "-y"]);
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("start in the same folder"),
+        "{body:#}"
+    );
+}
+
+/// Where the environment `name` of `account` starts.
+#[cfg(unix)]
+fn cwd_of(home: &claude_home::Home, account: &str, name: &str) -> String {
+    use common::page_store as page;
+
+    page::preset(home, account, name).unwrap()["target"]["cwd"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_sync_decide_refuses_when_the_mirror_file_cannot_be_read_since() {
+    use common::page_store as page;
+
+    let home = claude_home::Home::new();
+    api_differs(&home);
+    shown_api_goes_stale(&home, || {
+        fs::write(page::mirror(&home), "not what the app writes").unwrap();
+    });
+    // Shown again and taken, the write still says why it changed nothing.
+    assert_eq!(cwd_of(&home, ACCOUNT_B, "Api"), "/work/b");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fingerprint_stays_when_only_the_size_of_a_value_too_large_moves() {
+    use common::page_store as page;
+
+    let home = claude_home::Home::new();
+    api_differs_with_c(&home, true, true);
+    page::add(&home, ACCOUNT_C, page::local("c1", "Docs", "/work/docs", 7));
+    page::edit(&home, ACCOUNT_C, |state| {
+        state["padding"] = json!("x".repeat(chatkeep::claude::environments::MAX_JSON_BYTES));
+    });
+    let shown = fingerprint(&home, "env:api");
+    // The app uses Docs in C: the value grows by a few bytes, and is as much too large.
+    page::edit(&home, ACCOUNT_C, |state| {
+        state["presets"][0]["lastUsedAt"] = json!(1_796_000_000_000u64);
+    });
+    assert_eq!(fingerprint(&home, "env:api"), shown);
+    // The dry run still names the size the write would have.
+    let pick = format!("env:api={ACCOUNT_A}");
+    let (body, _) = decide_json(
+        &home,
+        &[
+            "--use",
+            &pick,
+            "--expect",
+            &format!("env:api={shown}"),
+            "-n",
+        ],
+    );
+    let warnings = body["results"][0]["data"]["warnings"].to_string();
+    assert!(warnings.contains("bytes"), "{body:#}");
+}
+
 /// What a dry run of every choice about env:api answers now: a pick of each version, and
 /// keeping them apart.
 #[cfg(unix)]

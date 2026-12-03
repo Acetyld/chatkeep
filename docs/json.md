@@ -1108,13 +1108,15 @@ of that together with what this entry shows:
   the lines the run would report, and every change it would make to what chatkeep records
   about the environments;
 - per choice, whether the app's storage would take those writes: the checks the store write
-  makes of every account before it writes anything, asked of the same function, against the
-  store as this read saw it. Those are: an account that is not in the store or in a form
-  chatkeep does not know, a name twice in an account (cloud environments included), an id
-  twice, an environment the app would drop, more environments than the app keeps, a place
-  that is no folder, and the size of an
-  account's stored environments. When the store would refuse, the choice counts with the
-  words the write would say (`environments were not changed: ...`), and a write it refuses is
+  makes before it writes anything, asked of the same functions, against the store as this
+  read saw it. Those are: whether the file that mirrors the store (`ccd-session-presets.json`)
+  can be read, an account that is not in the store or in a form chatkeep does not know, a name
+  twice in an account (cloud environments included), an id twice, an environment the app
+  would drop, more environments than the app keeps, a place that is no folder, and the size of
+  an account's stored environments. When the store would refuse, the choice counts with the
+  words the write would say (`environments were not changed: ...`), but without the byte
+  count of a value that is too large: that count moves each time the app uses an environment
+  of that account, while what would be written does not. A write the store refuses is
   refused whole: nothing is written for any account;
 - per choice, a refusal of the decision itself (two picked versions that cannot both hold),
   with its reason;
@@ -1137,10 +1139,13 @@ organizations in another order. A version's `last_used` counts only through the 
 `versions`. It is a SHA-256 in hexadecimal now; compare it only as a whole text.
 
 `also_changes` comes from the same work: the other environments some pick changes along, as
-the pick would carry it out. Each `pending` read works this out once per version and once for
-keeping apart, per conflict, from what it already read: the app's store is read once, and
-each choice only plans the profile's environments again in memory, without the chats and
-scheduled tasks.
+the pick would carry it out. This work is done only where it is used: by `claude sync pending`
+(for every conflict, also in the terminal), by `claude sync` in a terminal when it asks about
+conflicts, and by `claude sync decide --expect` (only for the conflicts it names). A sync run
+without questions, the watcher and `claude sync items` do not do it. Where it is done, it is
+done once per version and once for keeping apart, per conflict, from what was already read:
+the app's store is read once, each account in it is read and measured once, and each choice
+only plans the profile's environments again in memory, without the chats and scheduled tasks.
 
 #### Environment
 

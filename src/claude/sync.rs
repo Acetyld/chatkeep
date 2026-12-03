@@ -1243,17 +1243,22 @@ impl Plan {
         }
     }
 
-    /// What every choice about each conflict does, worked out by the code a decision runs:
+    /// What every choice about the conflicts does, worked out by the code a decision runs:
     /// for each version the pick of it, and keeping the versions apart. From it each conflict
     /// gets `also_changes` (the other environments some pick changes along) and its
     /// `fingerprint`: what is shown of it and what every one of those choices does. Each
     /// choice plans the environments once more from the read this plan was made from; nothing
-    /// is read again.
-    fn examined(mut self) -> Plan {
-        let found: Vec<(Vec<String>, String)> = self
+    /// is read again. With `only`, just the conflicts of those keys; the others keep both
+    /// empty. A plan leaves them empty until this is asked for: only what shows them, or
+    /// checks a fingerprint, pays for it.
+    pub fn examine(&mut self, only: Option<&BTreeSet<String>>) {
+        let found: Vec<Option<(Vec<String>, String)>> = self
             .conflicts
             .iter()
             .map(|conflict| {
+                if only.is_some_and(|keys| !keys.contains(&conflict.key)) {
+                    return None;
+                }
                 let picks = (0..conflict.versions.len())
                     .map(Picked::Use)
                     .chain([Picked::Apart]);
@@ -1264,16 +1269,14 @@ impl Plan {
                         chosen: BTreeMap::new(),
                         picked: BTreeMap::from([(conflict.key.clone(), pick)]),
                     };
-                    let (updated, unrecorded) = decided_records(&self, &decision);
+                    let (updated, unrecorded) = decided_records(self, &decision);
                     let after = self.environments_only(&updated);
                     // The write checks for the app itself; the outcome does not depend on it.
-                    match work_out(&self, after, updated, &unrecorded, &decision, &|_| None) {
-                        Ok(decided) => {
-                            also.extend(decided.along_names());
-                            outcomes.push(decided.environment_outcome(&self));
-                        }
-                        Err(err) => outcomes.push(json!({"refused": format!("{err:#}")})),
+                    let worked = work_out(self, after, updated, &unrecorded, &decision, &|_| None);
+                    if let Ok(decided) = &worked {
+                        also.extend(decided.along_names());
                     }
+                    outcomes.push(outcome_of(&worked, self));
                 }
                 let whole = environments::canonical(&json!({
                     "shown": conflict.shown(),
@@ -1283,14 +1286,15 @@ impl Plan {
                     .iter()
                     .map(|byte| format!("{byte:02x}"))
                     .collect();
-                (also.into_iter().collect(), fingerprint)
+                Some((also.into_iter().collect(), fingerprint))
             })
             .collect();
-        for (conflict, (also, fingerprint)) in self.conflicts.iter_mut().zip(found) {
-            conflict.also_changes = also;
-            conflict.fingerprint = fingerprint;
+        for (conflict, found) in self.conflicts.iter_mut().zip(found) {
+            if let Some((also, fingerprint)) = found {
+                conflict.also_changes = also;
+                conflict.fingerprint = fingerprint;
+            }
         }
-        self
     }
 }
 
@@ -2020,8 +2024,7 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
         found,
         environments_error,
         environments_read: Some(read),
-    }
-    .examined())
+    })
 }
 
 /// The entry that stands for a chat among `holders`: the one changed last. A sync takes its
@@ -2467,7 +2470,7 @@ pub fn decide_matching(
     let home = &rt.layout.chatkeep_home;
     let config = load(home)?;
     let profile = selected(&config, Some(name))?.remove(0).1;
-    let before = plan(rt, name, &profile)?;
+    let mut before = plan(rt, name, &profile)?;
     let see_pending = || format!("Run chatkeep claude sync pending {name} to see what waits.");
     let changed = |what: &str| {
         ui::reasoned(
@@ -2475,18 +2478,17 @@ pub fn decide_matching(
             format!("{what} changed since it was shown. Look at it again before you choose."),
         )
     };
-    // The titles of the conflicts `expected` names, found as they were shown.
-    let mut held: Vec<String> = Vec::new();
-    for (spec, fingerprint) in expected {
+    // The conflicts `expected` names; only their fingerprints are worked out.
+    let mut named_keys: Vec<Option<String>> = Vec::new();
+    for (spec, _) in expected {
         match named(
             &before.conflicts,
             |conflict| conflict.key.as_str(),
             spec,
             matching,
         ) {
-            Ok(found) if found.fingerprint == *fingerprint => held.push(found.title.clone()),
-            Ok(found) => return Err(changed(&found.title)),
-            Err(0) => return Err(changed(spec)),
+            Ok(found) => named_keys.push(Some(found.key.clone())),
+            Err(0) => named_keys.push(None),
             Err(_) => {
                 return Err(ui::hinted(
                     format!(
@@ -2497,6 +2499,27 @@ pub fn decide_matching(
             }
         }
     }
+    let keys: BTreeSet<String> = named_keys.iter().flatten().cloned().collect();
+    if !keys.is_empty() {
+        before.examine(Some(&keys));
+    }
+    // The titles of those conflicts, found as they were shown.
+    let mut held: Vec<String> = Vec::new();
+    for ((spec, fingerprint), key) in expected.iter().zip(&named_keys) {
+        let Some(found) = key.as_ref().and_then(|key| {
+            before
+                .conflicts
+                .iter()
+                .find(|conflict| conflict.key == *key)
+        }) else {
+            return Err(changed(spec));
+        };
+        if found.fingerprint != *fingerprint {
+            return Err(changed(&found.title));
+        }
+        held.push(found.title.clone());
+    }
+    let before = before;
     let decision = resolve(&before, name, choices, resolutions, matching)?;
     let (updated, unrecorded) = decided_records(&before, &decision);
     // What is written comes from a second read: the one above found the conflicts as shown.
@@ -2506,16 +2529,16 @@ pub fn decide_matching(
     // is written. What the app holds now does not change what is done to the environments
     // (their write checks for the app itself), so this is asked first.
     if let Some(title) = held.first() {
-        let outcome = |after: Plan| match work_out(
-            &before,
-            after,
-            updated.clone(),
-            &unrecorded,
-            &decision,
-            &|_| None,
-        ) {
-            Ok(decided) => decided.environment_outcome(&before),
-            Err(err) => json!({"refused": format!("{err:#}")}),
+        let outcome = |after: Plan| {
+            let worked = work_out(
+                &before,
+                after,
+                updated.clone(),
+                &unrecorded,
+                &decision,
+                &|_| None,
+            );
+            outcome_of(&worked, &before)
         };
         if outcome(before.environments_only(&updated)) != outcome(after.clone())
             || after.environments_seen != before.environments_seen
@@ -3240,6 +3263,15 @@ impl Decided {
             .filter(|step| step.kind == Kind::Environment)
             .filter_map(|step| Some(self.after.along(step)?.name.clone()))
             .collect()
+    }
+}
+
+/// What a decision does to the environments, or that it is refused and why: what a
+/// fingerprint holds per choice, and what `decide --expect` compares between its two reads.
+fn outcome_of(worked: &Result<Decided>, before: &Plan) -> Value {
+    match worked {
+        Ok(decided) => decided.environment_outcome(before),
+        Err(err) => json!({"refused": format!("{err:#}")}),
     }
 }
 
@@ -3999,6 +4031,133 @@ mod tests {
             alone,
             "along, in the records"
         );
+    }
+
+    /// A decision that writes `step`, and nothing else.
+    fn writing(step: Step) -> Decided {
+        let (_, mut decided) = nothing_decided();
+        decided.run.push(step);
+        decided
+    }
+
+    fn update_of_tests() -> Step {
+        Step {
+            kind: Kind::Environment,
+            action: Action::Update,
+            chat: "env:tests".to_string(),
+            title: "Tests".to_string(),
+            account: "b/org-b".to_string(),
+            dest: PathBuf::new(),
+            content: None,
+            task: None,
+            seen: None,
+            environment: Some(json!({"id": "b2", "name": "Tests", "settings": {"modelId": "x"}})),
+            waits: false,
+            cause: None,
+            changed: vec!["model".to_string()],
+        }
+    }
+
+    #[test]
+    fn what_a_decision_does_counts_every_field_of_every_write() {
+        let (before, _) = nothing_decided();
+        let one = writing(update_of_tests()).environment_outcome(&before);
+        let changes: Vec<(&str, Step)> = vec![
+            (
+                "preset",
+                Step {
+                    environment: Some(
+                        json!({"id": "b2", "name": "Tests", "settings": {"modelId": "y"}}),
+                    ),
+                    ..update_of_tests()
+                },
+            ),
+            (
+                "changed",
+                Step {
+                    changed: vec!["effort".to_string()],
+                    ..update_of_tests()
+                },
+            ),
+            (
+                "title",
+                Step {
+                    title: "Tests2".to_string(),
+                    ..update_of_tests()
+                },
+            ),
+            (
+                "key",
+                Step {
+                    chat: "env:tests2".to_string(),
+                    ..update_of_tests()
+                },
+            ),
+        ];
+        for (field, step) in changes {
+            assert_ne!(writing(step).environment_outcome(&before), one, "{field}");
+        }
+        // Two writes that the report counts alike, once with their accounts and once with
+        // their changes the other way round.
+        let two = |first: Step, second: Step| {
+            let mut decided = writing(first);
+            decided.run.push(second);
+            decided.environment_outcome(&before)
+        };
+        let docs = |account: &str, action: Action| Step {
+            chat: "env:docs".to_string(),
+            title: "Docs".to_string(),
+            account: account.to_string(),
+            action,
+            ..update_of_tests()
+        };
+        let tests = |account: &str, action: Action| Step {
+            account: account.to_string(),
+            action,
+            ..update_of_tests()
+        };
+        let across = two(
+            docs("b/org-b", Action::Update),
+            tests("c/org-c", Action::Update),
+        );
+        assert_ne!(
+            two(
+                docs("c/org-c", Action::Update),
+                tests("b/org-b", Action::Update)
+            ),
+            across,
+            "account"
+        );
+        let within = two(
+            docs("b/org-b", Action::Add),
+            tests("b/org-b", Action::Update),
+        );
+        assert_ne!(
+            two(
+                docs("b/org-b", Action::Update),
+                tests("b/org-b", Action::Add)
+            ),
+            within,
+            "action"
+        );
+    }
+
+    #[test]
+    fn a_refused_decision_counts_with_its_reason() {
+        let (before, nothing) = nothing_decided();
+        let refused = |why: &str| -> Result<Decided> { Err(anyhow::anyhow!(why.to_string())) };
+        let one = outcome_of(
+            &refused("environments Api and Tests start in the same folder"),
+            &before,
+        );
+        assert_ne!(
+            outcome_of(
+                &refused("environments Api and Docs start in the same folder"),
+                &before
+            ),
+            one
+        );
+        assert_ne!(outcome_of(&Ok(nothing), &before), one);
     }
 
     #[test]

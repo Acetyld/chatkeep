@@ -778,7 +778,7 @@ fn run_sync(rt: &claude::Runtime, name: Option<&str>) -> Result<Outcome> {
     let config = sync::load(&rt.layout.chatkeep_home)?;
     let mut report = Report::default();
     for (name, profile) in sync::selected(&config, name)? {
-        let plan = sync::plan(rt, &name, &profile)?;
+        let mut plan = sync::plan(rt, &name, &profile)?;
         let ready: Vec<&sync::Step> = plan.ready().collect();
         if !ready.is_empty() && !rt.quiet {
             print!(
@@ -819,6 +819,8 @@ fn run_sync(rt: &claude::Runtime, name: Option<&str>) -> Result<Outcome> {
         }
         let mut done = sync::execute(rt, &plan, remove, "manual")?;
         if !plan.conflicts.is_empty() && rt.interactive && !rt.dry_run {
+            // Each question names what that pick changes along.
+            plan.examine(None);
             let resolutions = ask_about_conflicts(&name, &plan.conflicts)?;
             if !resolutions.is_empty() {
                 let decided = sync::decide_with(rt, &name, &[], &resolutions)?;
@@ -846,7 +848,9 @@ fn sync_pending(rt: &claude::Runtime, name: Option<&str>) -> Result<String> {
     let config = sync::load(&rt.layout.chatkeep_home)?;
     let mut out = String::new();
     for (name, profile) in sync::selected(&config, name)? {
-        let plan = sync::plan(rt, &name, &profile)?;
+        let mut plan = sync::plan(rt, &name, &profile)?;
+        // The table of environments that differ names what each pick changes along.
+        plan.examine(None);
         let pending = plan.pending();
         // What waits for the app needs no decision, and is said either way.
         for waiting in plan.waiting() {
