@@ -2,6 +2,14 @@
 import Foundation
 import Testing
 
+/// Expects that a call started no run. When it did, the test fails here, and the run is awaited
+/// so the calls checked after it are complete: a check of the recorded calls never passes only
+/// because a subprocess had not finished yet.
+private func expectNoRun(_ task: Task<Void, Never>?, sourceLocation: SourceLocation = #_sourceLocation) async {
+    #expect(task == nil, "a run was started", sourceLocation: sourceLocation)
+    await task?.value
+}
+
 /// A stand-in tool for `claude sync decide`: it writes the arguments of every run to `calls`, one
 /// run per line, and answers with a report, or with a failure while the file `fail` exists.
 private struct DecideTool {
@@ -126,7 +134,7 @@ struct EnvironmentCompareFlowTests {
         compare.show(conflict([work, personal]))
         compare.pick(personal)
         #expect(compare.nextStep == .preview)
-        #expect(compare.apply(with: tool.runner) == nil)
+        await expectNoRun(compare.apply(with: tool.runner))
         #expect(tool.calls.isEmpty)
 
         await compare.previewUse(with: tool.runner)?.value
@@ -153,7 +161,7 @@ struct EnvironmentCompareFlowTests {
         compare.pick(personal)
         #expect(compare.isStale)
         #expect(compare.nextStep == .preview)
-        #expect(compare.apply(with: tool.runner) == nil)
+        await expectNoRun(compare.apply(with: tool.runner))
         #expect(tool.calls.count == 1)
     }
 
@@ -175,7 +183,7 @@ struct EnvironmentCompareFlowTests {
         #expect(compare.picked == personal)
         #expect(compare.isStale)
         #expect(compare.nextStep == .preview)
-        #expect(compare.apply(with: tool.runner) == nil)
+        await expectNoRun(compare.apply(with: tool.runner))
 
         await compare.previewUse(with: tool.runner)?.value
         #expect(compare.nextStep == .apply)
@@ -221,8 +229,7 @@ struct EnvironmentCompareFlowTests {
         }
         #expect(compare.isStale)
         #expect(compare.nextStep == .preview)
-        #expect(compare.apply(with: tool.runner) == nil)
-        for _ in 0..<20 { await Task.yield() }
+        await expectNoRun(compare.apply(with: tool.runner))
         #expect(tool.calls.filter { $0.contains(" -y ") }.isEmpty)
     }
 
@@ -336,7 +343,7 @@ struct EnvironmentCompareFlowTests {
         compare.show(conflict([version(["work/o"], "haiku"), personal]))
 
         try tool.failing(false)
-        #expect(compare.tryAgain(with: tool.runner) == nil)
+        await expectNoRun(compare.tryAgain(with: tool.runner))
         #expect(compare.picked == nil)
         #expect(!compare.isFailed)
         #expect(!compare.cardsLocked)

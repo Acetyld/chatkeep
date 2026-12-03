@@ -2,6 +2,14 @@
 import Foundation
 import Testing
 
+/// Expects that a call started no run. When it did, the test fails here, and the run is awaited
+/// so the calls checked after it are complete: a check of the recorded calls never passes only
+/// because a subprocess had not finished yet.
+private func expectNoRun(_ task: Task<Void, Never>?, sourceLocation: SourceLocation = #_sourceLocation) async {
+    #expect(task == nil, "a run was started", sourceLocation: sourceLocation)
+    await task?.value
+}
+
 /// A stand-in tool for `claude sync restore-environments`. The newest backup is the text of the
 /// file `newest`; a dry run names it, and a real run with `--backup` of another one is refused
 /// with `backup_changed`, as the tool does. Every run goes to `calls`, one per line.
@@ -100,7 +108,7 @@ struct RestoreBackupFlowTests {
         await restore.check(with: tool.runner).value
         #expect(restore.backup?.id == nil)
         #expect(restore.restoreProblem == "This version of the chatkeep tool does not say which backup it would put back. Update it to restore.")
-        #expect(restore.restore(with: tool.runner) == nil)
+        await expectNoRun(restore.restore(with: tool.runner))
         #expect(tool.calls == ["--json claude sync restore-environments -n"])
     }
 }
