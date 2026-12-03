@@ -18,6 +18,8 @@ struct WriteSheet<Payload: ReportPayload, Fields: View, Extra: View>: View {
     /// What shows while the change runs, when it is not the usual text about keeping the tools
     /// closed.
     var applyingText: String?
+    /// The change takes something away, so its button is red.
+    var destructive = false
     @ViewBuilder var fields: () -> Fields
     /// What a payload shows beyond its report, such as the chats of a split.
     @ViewBuilder var extra: (Response<Payload>) -> Extra
@@ -195,10 +197,10 @@ struct WriteSheet<Payload: ReportPayload, Fields: View, Extra: View>: View {
                     .actionStyle(prominent: !canApply && queueArguments == nil)
                     .disabled(command == nil || flow.isBusy)
                     .keyboardShortcut(canApply ? nil : .defaultAction)
-                    Button(applyLabel) {
+                    Button(applyLabel, role: destructive ? .destructive : nil) {
                         flow.apply(with: app.runner) { app.dataChanged() }
                     }
-                    .actionStyle(prominent: canApply)
+                    .actionStyle(prominent: canApply, destructive: destructive)
                     .disabled(!canApply)
                     .keyboardShortcut(canApply ? .defaultAction : nil)
                     .help("Make the changes shown in the preview")
@@ -244,6 +246,7 @@ extension WriteSheet where Extra == EmptyView {
         command: WriteCommand<Payload>?,
         flow: WriteFlow<Payload>,
         previewAutomatically: Bool = false,
+        help: String? = nil,
         @ViewBuilder fields: @escaping () -> Fields
     ) {
         self.init(
@@ -253,6 +256,7 @@ extension WriteSheet where Extra == EmptyView {
             command: command,
             flow: flow,
             previewAutomatically: previewAutomatically,
+            help: help,
             fields: fields,
             extra: { _ in EmptyView() }
         )

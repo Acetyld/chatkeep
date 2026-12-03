@@ -3,43 +3,6 @@ import ChatkeepKit
 import Observation
 import SwiftUI
 
-/// The screens in the sidebar.
-enum Screen: String, Hashable, CaseIterable, Identifiable {
-    case projects
-    case queue
-    case history
-    case stats
-    case accounts
-    case connectors
-    case maintenance
-
-    var id: Self { self }
-
-    var title: String {
-        switch self {
-        case .projects: "Projects"
-        case .queue: "Queue"
-        case .history: "History"
-        case .stats: "Stats"
-        case .accounts: "Accounts & Sync"
-        case .connectors: "Connectors & Plugins"
-        case .maintenance: "Maintenance"
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .projects: "folder"
-        case .queue: "tray.full"
-        case .history: "clock.arrow.circlepath"
-        case .stats: "chart.bar"
-        case .accounts: "person.2"
-        case .connectors: "puzzlepiece.extension"
-        case .maintenance: "wrench.and.screwdriver"
-        }
-    }
-}
-
 /// Every action that changes data. Each one opens a sheet: fill in, preview, then apply.
 enum Action {
     case move(Project?, to: URL? = nil)
@@ -62,7 +25,6 @@ enum Action {
     case syncNow(profile: String?)
     case decideSync(profile: String)
     case editSyncProfile(name: String?, adding: Bool)
-    case removeFromSyncProfile(name: String, members: [String])
     case makeConnectorLocal(Connector)
     case removeLocalConnector(Connector)
     case makePluginLocal(Plugin)
@@ -153,6 +115,7 @@ final class AppModel {
     let stats: StatsModel
     let accounts: AccountsModel
     let connectors: ConnectorsModel
+    let activity: ActivityModel
     let maintenance: MaintenanceModel
 
     init(runner: ChatkeepRunner) {
@@ -163,7 +126,20 @@ final class AppModel {
         stats = StatsModel(runner: runner)
         accounts = AccountsModel(runner: runner)
         connectors = ConnectorsModel(runner: runner)
+        activity = ActivityModel(runner: runner)
         maintenance = MaintenanceModel(runner: runner)
+    }
+
+    /// What the badges in the sidebar count.
+    var sidebarCounts: SidebarCounts {
+        SidebarCounts(queue: queue.pendingCount, syncDecisions: accounts.pendingCount, todoSteps: connectors.todo.count)
+    }
+
+    /// Reads what the badges count, also for screens that were not opened yet.
+    func loadBadges() {
+        queue.load()
+        accounts.loadPending()
+        connectors.loadTodo()
     }
 
     func present(_ action: Action) {
@@ -176,7 +152,8 @@ final class AppModel {
         queue.load()
         if history.list.hasLoaded { history.load() }
         if accounts.list.hasLoaded { accounts.loadAll() } else { accounts.loadPending() }
-        if connectors.hasLoaded { connectors.loadAll() }
+        if connectors.hasLoaded { connectors.loadAll() } else { connectors.loadTodo() }
+        if activity.log.hasLoaded { activity.load() }
         if maintenance.cursorIndex.hasLoaded || maintenance.claudeIndex.hasLoaded { maintenance.load() }
     }
 

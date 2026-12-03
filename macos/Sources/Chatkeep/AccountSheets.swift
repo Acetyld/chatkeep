@@ -23,10 +23,11 @@ struct CopyAccountChatsSheet: View {
     var body: some View {
         WriteSheet(
             title: "Copy Chats to Another Account",
-            summary: "Makes the chats one desktop app account lists show up for another account too. The chats stay where they are.",
+            summary: "",
             applyLabel: "Copy Chats",
             command: command,
-            flow: flow
+            flow: flow,
+            help: "Makes the chats one desktop app account lists show up for another account too. The chats stay where they are."
         ) {
             Section {
                 Picker("From", selection: $from) {
@@ -74,12 +75,12 @@ struct SyncNowSheet: View {
     var body: some View {
         WriteSheet(
             title: "Sync Now",
-            summary: "Copies chats, scheduled tasks and saved environments between the accounts of a sync profile, so each account has the same. Anything you deleted in one account waits for your decision.",
+            summary: "",
             applyLabel: "Sync",
             command: CLI.sync(profile: profile.trimmedOrNil),
             flow: flow,
             previewAutomatically: true,
-            note: "Environments change only while the Claude app is quit.",
+            help: "Copies chats, scheduled tasks and saved environments between the accounts of a sync profile, so each account has the same. Anything you deleted in one account waits for your decision. Environments change only while the Claude app is quit.",
             fields: {
                 Section {
                     Picker("Profile", selection: $profile) {
@@ -192,10 +193,11 @@ struct SyncDecisionsSheet: View {
     var body: some View {
         WriteSheet(
             title: "\(SyncPending.deletedTitle(chats, conflicts: conflicts)) in \u{201C}\(profile)\u{201D}",
-            summary: "Choose what happens to each chat, scheduled task or environment you deleted in one account while another account still lists it.",
+            summary: "",
             applyLabel: applyLabel,
             command: command,
-            flow: flow
+            flow: flow,
+            help: "Choose what happens to each chat, scheduled task or environment you deleted in one account while another account still lists it."
         ) {
             if !chats.isEmpty {
                 Section {
@@ -433,9 +435,10 @@ struct SyncProfileSheet: View {
         return app.accounts.accounts.filter { !adding || !inProfile.contains($0.member) }
     }
 
+    /// A new or replaced profile needs two accounts to sync between; adding needs one.
     private var command: WriteCommand<Report>? {
-        guard let name = name.trimmedOrNil, !picked.isEmpty else { return nil }
         let members = choices.map(\.member).filter(picked.contains)
+        guard let name = name.trimmedOrNil, members.count >= (adding ? 1 : 2) else { return nil }
         return adding
             ? CLI.addToSyncProfile(name, accounts: members)
             : CLI.setSyncProfile(name, accounts: members)
@@ -443,25 +446,26 @@ struct SyncProfileSheet: View {
 
     var body: some View {
         WriteSheet(
-            title: adding ? "Add Accounts to \u{201C}\(name)\u{201D}" : (existingName == nil ? "New Sync Profile" : "Choose Accounts for \u{201C}\(name)\u{201D}"),
-            summary: adding
-                ? "The accounts you pick start sharing their chats, scheduled tasks and saved environments with the profile."
-                : "The accounts you pick share their chats, scheduled tasks and saved environments. A profile with this name is replaced.",
-            applyLabel: adding ? "Add" : "Save Profile",
+            title: adding ? "Add Accounts to \(name)" : (existingName == nil ? "New Sync Profile" : "Choose Accounts for \(name)"),
+            summary: "",
+            applyLabel: adding ? "Add" : (existingName == nil ? "Create" : "Save Profile"),
             command: command,
-            flow: flow
+            flow: flow,
+            help: adding
+                ? "The accounts you pick start sharing their chats, scheduled tasks and environments with the profile."
+                : "The accounts you pick get the same chats, scheduled tasks and environments."
         ) {
             if existingName == nil {
                 Section {
-                    TextField("Name", text: $name, prompt: Text("work"))
-                } footer: {
+                    TextField("Name", text: $name, prompt: Text("everything"))
                     if profile != nil {
-                        Text("A profile with this name exists. Saving replaces its accounts.")
+                        Label("A profile with this name exists. Creating it again replaces its accounts.", systemImage: "exclamationmark.triangle.fill")
                             .foregroundStyle(Theme.warning)
+                            .font(.callout)
                     }
                 }
             }
-            Section("Accounts") {
+            Section {
                 if choices.isEmpty {
                     Text(adding ? "Every account is already in this profile." : "The desktop app has no accounts on this Mac.")
                         .foregroundStyle(.secondary)
@@ -478,6 +482,13 @@ struct SyncProfileSheet: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                }
+            } header: {
+                HStack(spacing: 4) {
+                    Text("Accounts")
+                    HelpTip(text: adding
+                        ? "Pick at least one. It gets the same chats, scheduled tasks and environments as the profile."
+                        : "Pick at least two. They get the same chats, scheduled tasks and environments.")
                 }
             }
         }

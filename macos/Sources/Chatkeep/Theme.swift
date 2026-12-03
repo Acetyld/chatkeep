@@ -331,10 +331,26 @@ extension View {
         }
     }
 
-    /// Prominent when the action is the next step, plain otherwise.
+    /// Prominent when the action is the next step, plain otherwise. A destructive step is red.
     @ViewBuilder
-    func actionStyle(prominent: Bool) -> some View {
-        if prominent { primaryActionStyle() } else { secondaryActionStyle() }
+    func actionStyle(prominent: Bool, destructive: Bool = false) -> some View {
+        if prominent, destructive {
+            destructiveActionStyle()
+        } else if prominent {
+            primaryActionStyle()
+        } else {
+            secondaryActionStyle()
+        }
+    }
+
+    /// The main action when it takes something away: prominent glass in red.
+    @ViewBuilder
+    func destructiveActionStyle() -> some View {
+        if #available(macOS 26, *) {
+            buttonStyle(.glassProminent).tint(Theme.failure)
+        } else {
+            buttonStyle(.borderedProminent).tint(Theme.failure)
+        }
     }
 
     /// Other actions next to it: plain glass, or a bordered button.
