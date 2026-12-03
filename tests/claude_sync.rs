@@ -2399,6 +2399,46 @@ fn a_differing_task_in_a_list_the_app_cannot_read_is_listed_as_left_alone() {
 }
 
 #[test]
+fn a_task_copy_that_only_ran_at_another_time_is_in_sync_where_the_sync_leaves_it_alone() {
+    // B's list cannot be read, and B's copy only has an older last run.
+    let home = Home::new();
+    let mut broken = task("other", "0 1 * * *", None);
+    broken["cronExpression"] = json!(5);
+    let (_, b_dir) = two_task_lists(
+        &home,
+        &[task("mail", "0 12 * * *", Some("2026-11-27T11:09:30.230Z"))],
+        &[],
+    );
+    run(&home, false);
+    let mut older = first_task(&b_dir);
+    older["lastRunAt"] = json!("2026-11-20T11:09:30.230Z");
+    write_tasks(&b_dir, &[older, broken], 300);
+    assert_eq!(
+        task_item(&home, "task:mail"),
+        (
+            sync::ItemStatus::InSync,
+            vec![sync::Holding::Listed, sync::Holding::Listed]
+        )
+    );
+
+    // The app would not take the id, and the copy shown (A's, in the newer list) only has
+    // an older last run than B's.
+    let home = Home::new();
+    two_task_lists(
+        &home,
+        &[task("Mail", "0 12 * * *", Some("2026-11-20T11:09:30.230Z"))],
+        &[task("Mail", "0 12 * * *", Some("2026-11-27T11:09:30.230Z"))],
+    );
+    assert_eq!(
+        task_item(&home, "task:Mail"),
+        (
+            sync::ItemStatus::InSync,
+            vec![sync::Holding::Listed, sync::Holding::Listed]
+        )
+    );
+}
+
+#[test]
 fn differing_tasks_are_listed_as_left_alone_while_the_task_records_cannot_be_read() {
     let home = Home::new();
     two_task_lists(
@@ -3486,6 +3526,29 @@ mod environments {
             .unwrap();
         assert_eq!(site_conflict.versions.len(), 2);
         assert_eq!(site_conflict.differs, ["model"]);
+    }
+
+    #[test]
+    fn a_rename_the_sync_cannot_carry_out_is_not_listed_as_a_rename() {
+        let home = Home::new();
+        in_step(&home);
+        // B has a cloud environment named Backend, so A's rename cannot reach B.
+        let cloud = json!({"id": "c1", "name": "Backend", "createdAt": 1, "lastUsedAt": 2,
+            "target": {"kind": "cloud", "worker": {"type": "pool", "id": "w"}, "repos": []}});
+        page::put_organisation(
+            &home,
+            B,
+            "dddddddd-4444-4444-8444-444444444444",
+            vec![cloud],
+        );
+        page::rename(&home, A, "Api", "Backend");
+        let items = planned(&home).items();
+        let keys: Vec<(&str, Option<&str>)> = items
+            .iter()
+            .filter(|item| item.kind == sync::Kind::Environment)
+            .map(|item| (item.key.as_str(), item.renamed_from.as_deref()))
+            .collect();
+        assert_eq!(keys, [("env:api", None), ("env:backend", None)]);
     }
 
     #[test]

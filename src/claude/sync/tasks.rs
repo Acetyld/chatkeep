@@ -744,13 +744,20 @@ pub fn plan(
                 Some(own) => (Action::Update, differing(own, &target)),
                 None => (Action::Add, Vec::new()),
             };
-            // Nothing is added to or changed in a list the app cannot read: its copy stays
-            // as it is, though it is not the one the others hold.
+            // A copy that stays as it is, though it is not the one the others hold, in what
+            // every account has to agree on. Run times are no such difference: they are
+            // judged as everywhere else in the sync, in the shared form.
+            let mut hold_back = |account: &str| {
+                if own.is_some_and(|own| shared(own) != shared(&target)) {
+                    held_back
+                        .entry(chat.clone())
+                        .or_default()
+                        .insert(account.to_string());
+                }
+            };
+            // Nothing is added to or changed in a list the app cannot read.
             if file.broken.is_some() {
-                held_back
-                    .entry(chat.clone())
-                    .or_default()
-                    .insert(file.account.clone());
+                hold_back(&file.account);
                 continue;
             }
             if let Some(field) = rejected(&target) {
@@ -760,10 +767,7 @@ pub fn plan(
                         title(&target, id)
                     )
                 });
-                held_back
-                    .entry(chat.clone())
-                    .or_default()
-                    .insert(file.account.clone());
+                hold_back(&file.account);
                 continue;
             }
             steps.push(Step {
