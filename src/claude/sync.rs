@@ -2340,17 +2340,23 @@ pub fn decide_with(
     choices: &[(String, Choice)],
     resolutions: &[(String, Resolution)],
 ) -> Result<Report> {
-    decide_matching(rt, name, choices, resolutions, Matching::Start)
+    decide_matching(rt, name, choices, resolutions, Matching::Start, &[])
 }
 
 /// [`decide_with`], finding what each choice and resolution names as `matching` says. Any
 /// of them that names nothing is an error before anything changes.
+///
+/// Each of `expected` is a conflict key (found as `matching` says) with the
+/// [`Conflict::fingerprint`] it had when it was shown. Before anything else, every one of
+/// them must still be a conflict with that fingerprint; otherwise the whole run is refused
+/// with the reason `conflict_changed` and nothing changes.
 pub fn decide_matching(
     rt: &Runtime,
     name: &str,
     choices: &[(String, Choice)],
     resolutions: &[(String, Resolution)],
     matching: Matching,
+    expected: &[(String, String)],
 ) -> Result<Report> {
     let home = &rt.layout.chatkeep_home;
     let config = load(home)?;
@@ -2358,6 +2364,32 @@ pub fn decide_matching(
     let before = plan(rt, name, &profile)?;
     let pending = before.pending();
     let see_pending = || format!("Run chatkeep claude sync pending {name} to see what waits.");
+    for (spec, fingerprint) in expected {
+        let changed = |what: &str| {
+            ui::reasoned(
+                "conflict_changed",
+                format!("{what} changed since it was shown. Look at it again before you choose."),
+            )
+        };
+        match named(
+            &before.conflicts,
+            |conflict| conflict.key.as_str(),
+            spec,
+            matching,
+        ) {
+            Ok(found) if found.fingerprint() == *fingerprint => {}
+            Ok(found) => return Err(changed(&found.title)),
+            Err(0) => return Err(changed(spec)),
+            Err(_) => {
+                return Err(ui::hinted(
+                    format!(
+                        "{spec:?} is the start of more than one environment that differs in profile {name}"
+                    ),
+                    see_pending(),
+                ));
+            }
+        }
+    }
     let mut chosen: BTreeMap<String, Choice> = BTreeMap::new();
     for (spec, choice) in choices {
         let found = named(&pending, |chat| chat.chat.as_str(), spec, matching).map_err(|matches| {

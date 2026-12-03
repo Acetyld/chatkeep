@@ -21,6 +21,7 @@
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -200,9 +201,51 @@ pub struct Conflict {
     /// the same folder as that version in an account that would get it, and the app keeps
     /// those values once per folder.
     pub also_changes: Vec<String>,
+    /// The members of every account that deleted it, which a pick does not give it back to.
+    pub deleted_in: Vec<String>,
 }
 
 impl Conflict {
+    /// What this conflict is, in a short text that changes whenever anything changes that
+    /// could change what a pick or keeping the versions apart does, or what `claude sync
+    /// pending` showed of it: every version with all its settings as the accounts have to
+    /// agree on them, which accounts hold it, the order of the versions, `differs`,
+    /// `also_changes`, `waits`, `agreed_before` and who deleted it. When a version was last
+    /// used only counts through that order: it changes each time a session starts, and does
+    /// not change what a choice does. Objects count with their fields in any order, and so do
+    /// the accounts of one version and those that deleted it.
+    pub fn fingerprint(&self) -> String {
+        let sorted = |names: &[String]| {
+            let mut names = names.to_vec();
+            names.sort();
+            names
+        };
+        let versions: Vec<Value> = self
+            .versions
+            .iter()
+            .map(|version| {
+                json!({
+                    "accounts": sorted(&version.accounts),
+                    "settings": version.shared,
+                })
+            })
+            .collect();
+        let whole = canonical(&json!({
+            "key": self.key,
+            "title": self.title,
+            "agreed_before": self.agreed_before,
+            "waits": self.waits,
+            "differs": self.differs,
+            "also_changes": sorted(&self.also_changes),
+            "deleted_in": sorted(&self.deleted_in),
+            "versions": versions,
+        }));
+        Sha256::digest(whole.to_string().as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
     /// The version `account` holds: an `account/organization` of the versions, an account id,
     /// or with [`Matching::Start`] the start of one.
     pub fn version_of(&self, account: &str, matching: Matching) -> Result<usize> {
@@ -373,6 +416,25 @@ impl Preset {
 
     fn last_used(&self) -> Option<i64> {
         millis(self.json.get("lastUsedAt"))
+    }
+}
+
+/// `value` with the fields of every object in name order, so two values that only differ in
+/// that order are written alike.
+fn canonical(value: &Value) -> Value {
+    match value {
+        Value::Object(object) => {
+            let mut names: Vec<&String> = object.keys().collect();
+            names.sort();
+            Value::Object(
+                names
+                    .into_iter()
+                    .map(|name| (name.clone(), canonical(&object[name])))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.iter().map(canonical).collect()),
+        other => other.clone(),
     }
 }
 
@@ -755,6 +817,15 @@ impl Lists<'_> {
             }
         }
         names.into_iter().collect()
+    }
+
+    /// The members of every account that can be read and deleted `key`: it listed it at the
+    /// last sync and no longer does.
+    fn deleted_members(&self, key: &str) -> Vec<String> {
+        self.readable()
+            .filter(|index| self.holds(*index, key).is_none() && self.recorded(*index, key))
+            .flat_map(|index| self.accounts[index].members.iter().cloned())
+            .collect()
     }
 
     /// The versions the accounts in `holders` hold, the one used last first.
@@ -1287,6 +1358,7 @@ impl Planner<'_> {
             waits: self.waits,
             differs,
             also_changes: self.lists.also_changes(key, &versions),
+            deleted_in: self.lists.deleted_members(key),
             versions,
         }
     }
@@ -2081,6 +2153,152 @@ mod tests {
             shared: shared(&preset),
             preset,
         }
+    }
+
+    /// A version that `accounts` (`account/organization`) hold, used last at `last_used`.
+    fn held(preset: Value, accounts: &[&str], last_used: i64) -> Version {
+        Version {
+            accounts: accounts.iter().map(|member| member.to_string()).collect(),
+            summary: summary(&preset, Some(last_used)),
+            ids: accounts
+                .iter()
+                .map(|member| short(member).to_string())
+                .collect(),
+            shared: shared(&preset),
+            preset,
+        }
+    }
+
+    /// Api: A starts it in /a with a variant only `other` covers, B in /b.
+    fn api_conflict() -> Conflict {
+        let a = json!({"id": "a1", "name": "Api", "lastUsedAt": 3,
+            "target": {"kind": "local", "cwd": "/a", "variant": "one"},
+            "settings": {"modelId": "opus", "effort": "high"}});
+        let b = json!({"id": "b1", "name": "Api", "lastUsedAt": 2,
+            "target": {"kind": "local", "cwd": "/b", "variant": "two"}});
+        let versions = vec![held(a, &["a/x"], 3), held(b, &["b/y"], 2)];
+        Conflict {
+            key: "env:api".to_string(),
+            title: "Api".to_string(),
+            agreed_before: false,
+            waits: false,
+            differs: differs(&versions),
+            versions,
+            also_changes: Vec::new(),
+            deleted_in: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_fingerprint_is_the_same_for_the_same_conflict_in_any_order_of_its_fields() {
+        let one = api_conflict();
+        assert_eq!(one.fingerprint(), api_conflict().fingerprint());
+        assert!(!one.fingerprint().is_empty());
+        // The same preset with its fields, and those of its target, in another order.
+        let mut other = api_conflict();
+        let reordered = json!({"settings": {"effort": "high", "modelId": "opus"},
+            "target": {"variant": "one", "cwd": "/a", "kind": "local"},
+            "lastUsedAt": 3, "name": "Api", "id": "a1"});
+        other.versions[0] = held(reordered, &["a/x"], 3);
+        assert_eq!(one.fingerprint(), other.fingerprint());
+    }
+
+    #[test]
+    fn a_fingerprint_ignores_when_a_version_was_used_while_the_order_stays() {
+        let one = api_conflict();
+        let mut other = api_conflict();
+        other.versions[0].summary.last_used = Some(9);
+        other.versions[0].preset["lastUsedAt"] = json!(9);
+        assert_eq!(one.fingerprint(), other.fingerprint());
+    }
+
+    #[test]
+    fn a_fingerprint_changes_with_the_order_of_the_versions() {
+        let one = api_conflict();
+        let mut other = api_conflict();
+        other.versions.reverse();
+        assert_ne!(one.fingerprint(), other.fingerprint());
+    }
+
+    #[test]
+    fn a_fingerprint_changes_with_a_setting_the_summary_shows() {
+        let mut other = api_conflict();
+        let mut preset = other.versions[0].preset.clone();
+        preset["settings"]["modelId"] = json!("sonnet");
+        other.versions[0] = held(preset, &["a/x"], 3);
+        assert_ne!(api_conflict().fingerprint(), other.fingerprint());
+    }
+
+    #[test]
+    fn a_fingerprint_changes_with_a_setting_only_other_covers() {
+        let one = api_conflict();
+        let mut other = api_conflict();
+        let mut preset = other.versions[1].preset.clone();
+        preset["target"]["variant"] = json!("three");
+        other.versions[1] = held(preset, &["b/y"], 2);
+        other.differs = differs(&other.versions);
+        // What the JSON shows of it is the same.
+        assert_eq!(one.differs, other.differs);
+        assert_eq!(one.versions[1].summary, other.versions[1].summary);
+        assert_ne!(one.fingerprint(), other.fingerprint());
+    }
+
+    #[test]
+    fn a_fingerprint_changes_with_which_accounts_hold_which_version() {
+        let one = api_conflict();
+        let mut other = api_conflict();
+        other.versions[0].accounts = vec!["b/y".to_string()];
+        other.versions[1].accounts = vec!["a/x".to_string()];
+        assert_ne!(one.fingerprint(), other.fingerprint());
+        let mut more = api_conflict();
+        more.versions[1].accounts.push("b/z".to_string());
+        assert_ne!(one.fingerprint(), more.fingerprint());
+        // The order the accounts of one version are named in is no change.
+        let mut both = api_conflict();
+        both.versions[1].accounts = vec!["b/y".to_string(), "b/z".to_string()];
+        let mut swapped = api_conflict();
+        swapped.versions[1].accounts = vec!["b/z".to_string(), "b/y".to_string()];
+        assert_eq!(both.fingerprint(), swapped.fingerprint());
+    }
+
+    #[test]
+    fn a_fingerprint_changes_with_differs() {
+        let mut other = api_conflict();
+        other.differs.push("model".to_string());
+        assert_ne!(api_conflict().fingerprint(), other.fingerprint());
+    }
+
+    #[test]
+    fn a_fingerprint_changes_with_also_changes() {
+        let mut other = api_conflict();
+        other.also_changes.push("Tests".to_string());
+        assert_ne!(api_conflict().fingerprint(), other.fingerprint());
+    }
+
+    #[test]
+    fn a_fingerprint_changes_with_waits() {
+        let mut other = api_conflict();
+        other.waits = true;
+        assert_ne!(api_conflict().fingerprint(), other.fingerprint());
+    }
+
+    #[test]
+    fn a_fingerprint_changes_with_agreed_before() {
+        let mut other = api_conflict();
+        other.agreed_before = true;
+        assert_ne!(api_conflict().fingerprint(), other.fingerprint());
+    }
+
+    #[test]
+    fn a_fingerprint_changes_with_the_members_that_deleted_it() {
+        let mut other = api_conflict();
+        other.deleted_in.push("c/z".to_string());
+        assert_ne!(api_conflict().fingerprint(), other.fingerprint());
+        let mut two = api_conflict();
+        two.deleted_in = vec!["c/z".to_string(), "d/w".to_string()];
+        let mut swapped = api_conflict();
+        swapped.deleted_in = vec!["d/w".to_string(), "c/z".to_string()];
+        assert_eq!(two.fingerprint(), swapped.fingerprint());
     }
 
     #[test]

@@ -1119,6 +1119,20 @@ fn decide_sync(rt: &claude::Runtime, args: cli::SyncDecideArgs) -> Result<Outcom
             ),
         ));
     }
+    let mut expected: Vec<(String, String)> = Vec::new();
+    for pair in &args.expect {
+        // The fingerprint never holds a `=`; the name of an environment may.
+        let Some((key, fingerprint)) = pair.rsplit_once('=') else {
+            return Err(ui::hinted(
+                format!("--expect {pair} names no fingerprint"),
+                format!(
+                    "Write it as --expect KEY=FINGERPRINT, with the fingerprint chatkeep claude sync pending {} --json gives the environment.",
+                    args.name
+                ),
+            ));
+        };
+        expected.push((key.to_string(), fingerprint.to_string()));
+    }
     let matching = if args.exact {
         sync::Matching::Exact
     } else {
@@ -1127,8 +1141,14 @@ fn decide_sync(rt: &claude::Runtime, args: cli::SyncDecideArgs) -> Result<Outcom
     if !rt.dry_run && !rt.yes {
         let mut preview = rt.clone();
         preview.dry_run = true;
-        let planned =
-            sync::decide_matching(&preview, &args.name, &choices, &resolutions, matching)?;
+        let planned = sync::decide_matching(
+            &preview,
+            &args.name,
+            &choices,
+            &resolutions,
+            matching,
+            &expected,
+        )?;
         if !rt.quiet {
             for line in planned.applied.iter().chain(&planned.warnings) {
                 println!("{}", ui::info_line(Theme::stdout(), line));
@@ -1138,7 +1158,8 @@ fn decide_sync(rt: &claude::Runtime, args: cli::SyncDecideArgs) -> Result<Outcom
             bail!("aborted");
         }
     }
-    let report = sync::decide_matching(rt, &args.name, &choices, &resolutions, matching)?;
+    let report =
+        sync::decide_matching(rt, &args.name, &choices, &resolutions, matching, &expected)?;
     Ok(finished(rt, "Sync decisions (Claude Code)", report))
 }
 

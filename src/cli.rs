@@ -237,6 +237,11 @@ pub struct SyncDecideArgs {
     /// whole account id. One that matches nothing is an error, and nothing changes.
     #[arg(long)]
     pub exact: bool,
+    /// Decide only while environment KEY (matched like the other keys) still differs as it
+    /// did when it was shown: FINGERPRINT is its fingerprint in claude sync pending --json.
+    /// When it changed since, nothing changes.
+    #[arg(long, value_name = "KEY=FINGERPRINT", value_hint = ValueHint::Other)]
+    pub expect: Vec<String>,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -2744,6 +2749,11 @@ pub fn command_args(command: &Command) -> Vec<String> {
                             .flat_map(|key| ["--keep-apart".to_string(), key.clone()]),
                     )
                     .chain(args.exact.then(|| "--exact".to_string()))
+                    .chain(
+                        args.expect
+                            .iter()
+                            .flat_map(|pair| ["--expect".to_string(), pair.clone()]),
+                    )
                     .collect(),
                 Some(SyncAction::RestoreEnvironments(args)) => {
                     std::iter::once("restore-environments".to_string())
