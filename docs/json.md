@@ -1103,26 +1103,44 @@ what `--keep-apart KEY` would do, without writing anything. The fingerprint is a
 of that together with what this entry shows:
 
 - per choice, every write to the saved environments (account, add, update or removal, the
-  environment as it is written and what it replaces), the lines the run would report, and
-  every change it would make to what chatkeep records about the environments; a choice that
-  would be refused counts with the reason;
+  environment as it is written, the environment it replaces, and the folder values it
+  replaces in that account, also when no environment of that account starts in the folder),
+  the lines the run would report, and every change it would make to what chatkeep records
+  about the environments;
+- per choice, whether the app's storage would take those writes: the checks the store write
+  makes of every account before it writes anything, asked of the same function, against the
+  store as this read saw it. Those are: an account that is not in the store or in a form
+  chatkeep does not know, a name twice in an account (cloud environments included), an id
+  twice, an environment the app would drop, more environments than the app keeps, a place
+  that is no folder, and the size of an
+  account's stored environments. When the store would refuse, the choice counts with the
+  words the write would say (`environments were not changed: ...`), and a write it refuses is
+  refused whole: nothing is written for any account;
+- per choice, a refusal of the decision itself (two picked versions that cannot both hold),
+  with its reason;
 - what is shown: the versions in their order, every setting of each (also one that only
   counts as `other` in `differs`), the accounts that hold each, `differs`, `waits` and
   `agreed_before`.
 
+Not in it: whether the storage may be written right now (the app is open or another program
+holds it): that is `waits`, shown, and the write checks it itself; and anything that changes
+after this read, see `claude sync decide --expect`.
+
 So anything that changes what a choice does changes it: an account that joins, leaves, or
 can be read since; a keep that was recorded; a cloud environment of that name in an account a
-pick reaches; an account at the most environments the app keeps; another environment in the
-same folder that changes or gets a change of its own. It does not change for what changes
-neither: not from one run to the next, not for the id and times a new copy would get, not
-when the app stores fields in another order, and not when the profile names its accounts or
-an account's organizations in another order. A version's `last_used` counts only through the
-order of `versions`. It is a SHA-256 in hexadecimal now; compare it only as a whole text.
+pick reaches; an account at the most environments the app keeps, or near the size the app
+keeps per account; another environment in the same folder that changes or gets a change of
+its own; a folder value a pick replaces. It does not change for what changes neither: not
+from one run to the next, not for the id and times a new copy would get, not when the app
+stores fields in another order, and not when the profile names its accounts or an account's
+organizations in another order. A version's `last_used` counts only through the order of
+`versions`. It is a SHA-256 in hexadecimal now; compare it only as a whole text.
 
 `also_changes` comes from the same work: the other environments some pick changes along, as
 the pick would carry it out. Each `pending` read works this out once per version and once for
 keeping apart, per conflict, from what it already read: the app's store is read once, and
-each choice only plans the profile's environments again in memory.
+each choice only plans the profile's environments again in memory, without the chats and
+scheduled tasks.
 
 #### Environment
 
@@ -1428,14 +1446,18 @@ record, no log line, no page storage, also not for the other decisions of the sa
 
 A decision reads the saved environments twice: once to find the conflicts (that read is
 checked against the fingerprints), and once more to work out what to write. With `--expect`,
-it also works out what the decision asked for does from the first read and from the second,
-by the same code, and compares the two: the writes, the report lines and the changes to the
-records of the environments. When they differ, or when any list of the profile's accounts in
-the store changed between the two reads, the run fails the same way, with `conflict_changed`
-and no change. What remains is the short time between the second read and the write: right
-before it writes, chatkeep checks again that the lists of the profile's accounts are what the
-second read saw, but cloud environments and the folder values the app keeps outside any
-environment are not part of that last check, and nothing keeps two chatkeep runs apart.
+right after the second read and before anything else (before it looks at the app again, and
+before it refuses two picked versions that cannot both hold), it works out what the decision
+asked for does to the environments from the first read and from the second, by the same code,
+and compares the two: the writes, the report lines, the changes to the records, whether the
+store would take the writes, and whether the decision is refused and why. When they differ,
+or when any list of the profile's accounts in the store changed between the two reads, the
+run fails with `conflict_changed` and nothing is written. What remains is the short time
+between the second read and the write: right before it writes, chatkeep checks again that the
+lists of the profile's accounts are what the second read saw, but cloud environments and the
+folder values the app keeps outside any environment are not part of that last check, and
+nothing keeps two chatkeep runs apart. The store write itself makes its checks again then,
+and refuses the whole write for any of them.
 
 ```json
 {

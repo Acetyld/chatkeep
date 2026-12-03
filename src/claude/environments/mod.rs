@@ -93,6 +93,8 @@ pub struct Store {
     /// keeps per organisation. A name is unique within the account, so [`write`] refuses a
     /// preset that takes one of them.
     pub taken_names: BTreeMap<String, BTreeSet<String>>,
+    /// By account uuid, the value its key holds as stored, for [`refusal`].
+    values: BTreeMap<String, Vec<u8>>,
 }
 
 impl Store {
@@ -178,6 +180,11 @@ pub fn read(rt: &Runtime) -> Result<StoreRead> {
         return Ok(StoreRead::NoStore);
     };
     let contents = Contents::of(&ldb::snapshot_rows(&paths.store)?);
+    let values = contents
+        .accounts
+        .iter()
+        .map(|(uuid, row)| (uuid.clone(), row.value.clone()))
+        .collect();
     Ok(StoreRead::Store(Store {
         known_form: contents.unknown_form().is_none(),
         accounts: contents
@@ -186,6 +193,7 @@ pub fn read(rt: &Runtime) -> Result<StoreRead> {
             .map(|(uuid, row)| (uuid, row.account))
             .collect(),
         taken_names: contents.organisation_names,
+        values,
     }))
 }
 
@@ -628,36 +636,16 @@ pub fn write_observed(
         if !seen.insert(account.as_str()) {
             return Err(Refusal::AccountTwice(account.clone()).into());
         }
-        let row = contents
-            .accounts
-            .get(account)
-            .ok_or_else(|| Refusal::AccountAbsent(account.clone()))?;
-        if let Account::NotUnderstood(why) = row.account {
-            return Err(Refusal::AccountNotUnderstood {
-                account: account.clone(),
-                why,
-            }
-            .into());
-        }
-        // Understood above, so this cannot fail; asking again hands out the whole object.
-        let (mut envelope, state) =
-            understand(&row.value).map_err(|why| Refusal::AccountNotUnderstood {
-                account: account.clone(),
-                why,
-            })?;
-        check(change, contents.organisation_names.get(account))?;
-
-        let merged = rules::merged_state(&state.raw, &change.presets, &change.place_defaults);
+        let row = contents.accounts.get(account);
+        let (text, merged) = prepared(
+            change,
+            row.map(|row| (&row.account, row.value.as_slice())),
+            contents.organisation_names.get(account),
+        )?;
+        let Some(row) = row else {
+            return Err(Refusal::AccountAbsent(account.clone()).into());
+        };
         set_mirror_entry(&mut mirror, account, &merged);
-        envelope.insert("state".to_string(), Value::Object(merged));
-        let text = Value::Object(envelope).to_string();
-        if text.len() > MAX_JSON_BYTES {
-            return Err(Refusal::TooLarge {
-                account: account.clone(),
-                bytes: text.len(),
-            }
-            .into());
-        }
         let value = codec::encode_text(&text);
         if value != row.value {
             puts.insert(row.key.clone(), value);
@@ -723,6 +711,65 @@ pub fn write_observed(
     backup::prune(&root);
     outcome.app_after = app_check(rt);
     Ok(outcome)
+}
+
+/// What one account's key holds after `change`, as text, with its new state: or why the app
+/// would not take it. `row` is the account in the store and the value its key holds now;
+/// `taken` the names of its cloud environments. [`write`] asks it for every account it
+/// writes, and [`refusal`] asks it without writing.
+fn prepared(
+    change: &AccountChange,
+    row: Option<(&Account, &[u8])>,
+    taken: Option<&BTreeSet<String>>,
+) -> Result<(String, Map<String, Value>), Refusal> {
+    let account = &change.account;
+    let Some((stored, value)) = row else {
+        return Err(Refusal::AccountAbsent(account.clone()));
+    };
+    if let Account::NotUnderstood(why) = stored {
+        return Err(Refusal::AccountNotUnderstood {
+            account: account.clone(),
+            why: *why,
+        });
+    }
+    // Understood above, so this cannot fail; asking again hands out the whole object.
+    let (mut envelope, state) = understand(value).map_err(|why| Refusal::AccountNotUnderstood {
+        account: account.clone(),
+        why,
+    })?;
+    check(change, taken)?;
+    let merged = rules::merged_state(&state.raw, &change.presets, &change.place_defaults);
+    envelope.insert("state".to_string(), Value::Object(merged.clone()));
+    let text = Value::Object(envelope).to_string();
+    if text.len() > MAX_JSON_BYTES {
+        return Err(Refusal::TooLarge {
+            account: account.clone(),
+            bytes: text.len(),
+        });
+    }
+    Ok((text, merged))
+}
+
+/// Why [`write`] would refuse `changes` for what they are, against the store as `store`
+/// read it: the checks the write makes of every account before it writes anything. None
+/// when it would take them. Whether the store may be written now (the app, a lock) is not
+/// asked here.
+pub fn refusal(store: &Store, changes: &[AccountChange]) -> Option<Refusal> {
+    let mut seen = BTreeSet::new();
+    for change in changes {
+        let account = &change.account;
+        if !seen.insert(account.as_str()) {
+            return Some(Refusal::AccountTwice(account.clone()));
+        }
+        let row = store
+            .accounts
+            .get(account)
+            .zip(store.values.get(account).map(Vec::as_slice));
+        if let Err(refusal) = prepared(change, row, store.taken_names.get(account)) {
+            return Some(refusal);
+        }
+    }
+    None
 }
 
 /// What [`restore_latest`] put back, or with `dry_run` would put back.

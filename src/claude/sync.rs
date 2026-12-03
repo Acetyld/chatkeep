@@ -1203,44 +1203,44 @@ impl Plan {
             .find(|also| also.key == step.chat && also.account == step.account)
     }
 
-    /// This plan, with its environments planned again from the same read of the app's store
-    /// for the records of `profile`. Nothing is read again.
-    fn with_environments(&self, profile: &Profile) -> Plan {
-        let mut plan = self.clone();
-        plan.profile = profile.clone();
-        let Some(read) = &self.environments_read else {
-            return plan;
+    /// The environment part of this plan, planned again from the same read of the app's
+    /// store for the records of `profile`: nothing is read again, and the chats and scheduled
+    /// tasks are left out, so a decision about environments only is worked out without
+    /// copying them. What a decision does to the environments does not depend on them.
+    fn environments_only(&self, profile: &Profile) -> Plan {
+        let saved = match &self.environments_read {
+            Some(read) => environments::plan_from(
+                read,
+                &self.name,
+                &self.listings,
+                &profile.environments,
+                profile.environment_records_error.as_deref(),
+            ),
+            None => environments::EnvironmentPlan::default(),
         };
-        let saved = environments::plan_from(
-            read,
-            &self.name,
-            &self.listings,
-            &profile.environments,
-            profile.environment_records_error.as_deref(),
-        );
-        let environment = |kind: &Kind| *kind == Kind::Environment;
-        let gone: BTreeSet<String> = plan
-            .removals
-            .iter()
-            .filter(|step| environment(&step.kind))
-            .map(|step| step.chat.clone())
-            .collect();
-        plan.steps.retain(|step| !environment(&step.kind));
-        plan.removals.retain(|step| !environment(&step.kind));
-        plan.deleted.retain(|key, _| !gone.contains(key));
-        plan.found.retain(|item| !environment(&item.kind));
-        plan.steps.extend(saved.steps);
-        plan.removals.extend(saved.removals);
-        plan.deleted.extend(saved.deleted);
-        plan.found.extend(saved.items);
-        plan.conflicts = saved.conflicts;
-        plan.environment_notes = saved.notes;
-        plan.environment_summaries = saved.summaries;
-        plan.environments_seen = saved.seen;
-        plan.environment_clash = saved.clash;
-        plan.environment_also = saved.also;
-        plan.environments_error = saved.unreadable;
-        plan
+        Plan {
+            name: self.name.clone(),
+            profile: profile.clone(),
+            steps: saved.steps,
+            removals: saved.removals,
+            deleted: saved.deleted,
+            without_transcript: 0,
+            task_notes: Vec::new(),
+            task_refused: BTreeMap::new(),
+            conflicts: saved.conflicts,
+            environment_notes: saved.notes,
+            environment_summaries: saved.summaries,
+            environments_seen: saved.seen,
+            environment_clash: saved.clash,
+            environment_also: saved.also,
+            listings: self.listings.clone(),
+            organization_known: self.organization_known,
+            tasks_organization_known: self.tasks_organization_known,
+            account_unknown: self.account_unknown,
+            found: saved.items,
+            environments_error: saved.unreadable,
+            environments_read: self.environments_read.clone(),
+        }
     }
 
     /// What every choice about each conflict does, worked out by the code a decision runs:
@@ -1265,7 +1265,7 @@ impl Plan {
                         picked: BTreeMap::from([(conflict.key.clone(), pick)]),
                     };
                     let (updated, unrecorded) = decided_records(&self, &decision);
-                    let after = self.with_environments(&updated);
+                    let after = self.environments_only(&updated);
                     // The write checks for the app itself; the outcome does not depend on it.
                     match work_out(&self, after, updated, &unrecorded, &decision, &|_| None) {
                         Ok(decided) => {
@@ -2501,34 +2501,39 @@ pub fn decide_matching(
     let (updated, unrecorded) = decided_records(&before, &decision);
     // What is written comes from a second read: the one above found the conflicts as shown.
     let after = plan(rt, name, &updated)?;
+    // The checked fingerprints are of the first read. When the second read makes the same
+    // decision do anything else, or be refused for another reason, they do not hold for what
+    // is written. What the app holds now does not change what is done to the environments
+    // (their write checks for the app itself), so this is asked first.
+    if let Some(title) = held.first() {
+        let outcome = |after: Plan| match work_out(
+            &before,
+            after,
+            updated.clone(),
+            &unrecorded,
+            &decision,
+            &|_| None,
+        ) {
+            Ok(decided) => decided.environment_outcome(&before),
+            Err(err) => json!({"refused": format!("{err:#}")}),
+        };
+        if outcome(before.environments_only(&updated)) != outcome(after.clone())
+            || after.environments_seen != before.environments_seen
+        {
+            return Err(changed(title));
+        }
+    }
     // The app may have opened a list, or switched, since the plans were made: what it holds
     // now waits too, as in a sync.
     let mut app = AppState::read(rt)?;
     let decided = work_out(
         &before,
         after,
-        updated.clone(),
+        updated,
         &unrecorded,
         &decision,
         &|step: &Step| app.blocks(step),
     )?;
-    // The checked fingerprints are of the first read. When the second read makes the same
-    // decision do anything else, they do not hold for what is written.
-    if let Some(title) = held.first() {
-        let first = work_out(
-            &before,
-            before.with_environments(&updated),
-            updated.clone(),
-            &unrecorded,
-            &decision,
-            &|step: &Step| app.blocks(step),
-        )?;
-        if first.environment_outcome(&before) != decided.environment_outcome(&before)
-            || decided.after.environments_seen != before.environments_seen
-        {
-            return Err(changed(title));
-        }
-    }
     let Decided {
         after,
         mut updated,
@@ -2805,7 +2810,8 @@ struct Decided {
     described: usize,
     /// The conflicts whose versions are kept apart.
     apart: Vec<Conflict>,
-    /// The warnings about the environments, also in `report.warnings`.
+    /// The warnings about the environments, also in `report.warnings`, apart from the lines
+    /// about other environments a picked one changes along.
     environment_warnings: Vec<String>,
 }
 
@@ -3110,13 +3116,13 @@ fn work_out(
             ui::plural(held_back, "environment", "environments")
         ));
     }
+    environment_warnings.extend(later_warnings.iter().cloned());
     // Nobody asked for what a picked version does to its neighbours in the folder: say it.
     later_warnings.extend(
         run.iter()
             .filter_map(|step| Some(after.along(step)?.line.clone())),
     );
-    report.warnings.extend(later_warnings.iter().cloned());
-    environment_warnings.extend(later_warnings);
+    report.warnings.extend(later_warnings);
     let run: Vec<Step> = run.into_iter().cloned().collect();
     Ok(Decided {
         after,
@@ -3164,24 +3170,32 @@ impl Decided {
             .iter()
             .filter(|step| step.kind == Kind::Environment)
             .collect();
+        let read = self.after.environments_read.as_deref();
         let writes: Vec<Value> = environment_run
             .iter()
             .map(|step| {
-                // What an update or a removal replaces, as the plan read it.
+                let account = short(&step.account);
+                // What an update or a removal replaces, as the plan read it: the environment,
+                // and the folder values a write of it sets.
                 let replaced = step.environment.as_ref().and_then(|preset| {
                     let id = preset.get("id").and_then(Value::as_str)?;
-                    self.after
-                        .environments_seen
-                        .as_ref()?
-                        .replaced(short(&step.account), id)
+                    self.after.environments_seen.as_ref()?.replaced(account, id)
                 });
+                let folder = match step.action {
+                    Action::Remove => None,
+                    _ => step
+                        .environment
+                        .as_ref()
+                        .and_then(|preset| read?.place_values_of(account, preset)),
+                };
                 json!({
-                    "account": step.account,
+                    "account": account,
                     "action": step.action.verb(),
                     "key": step.chat,
                     "title": step.title,
                     "preset": step.environment.as_ref().map(environments::agreed_form),
                     "replaces": replaced,
+                    "replaces_folder_values": folder,
                     "changed": step.changed,
                 })
             })
@@ -3208,12 +3222,13 @@ impl Decided {
             })
             .unwrap_or(Value::Null)
         };
-        environments::canonical(&json!({
-            "writes": environments::in_any_order(&writes),
-            "applied": environments::in_any_order(&applied.applied.iter().map(|line| json!(line)).collect::<Vec<_>>()),
-            "warnings": environments::in_any_order(&self.environment_warnings.iter().map(|line| json!(line)).collect::<Vec<_>>()),
-            "records": changes(&saved(&before.profile.environments), &saved(&records)),
-        }))
+        outcome_value(OutcomeParts {
+            writes,
+            applied: applied.applied,
+            warnings: self.environment_warnings.clone(),
+            records: changes(&saved(&before.profile.environments), &saved(&records)),
+            store: read.and_then(|read| read.refusal(&environment_run)),
+        })
     }
 
     /// The names of the other environments this decision changes along with a picked one,
@@ -3226,6 +3241,38 @@ impl Decided {
             .filter_map(|step| Some(self.after.along(step)?.name.clone()))
             .collect()
     }
+}
+
+/// The parts of what a decision does to the environments, see
+/// [`Decided::environment_outcome`].
+struct OutcomeParts {
+    /// Every write: account, change, the environment written and what it replaces.
+    writes: Vec<Value>,
+    /// What the report says it applies.
+    applied: Vec<String>,
+    /// What the report warns about the environments, apart from the lines about other
+    /// environments a picked one changes along: those are in `writes` (their own write, with
+    /// the fields it changes) and in `records` (they wait for a choice of their own after).
+    warnings: Vec<String>,
+    /// Every change to the records of the environments.
+    records: Value,
+    /// Why the store would not take the writes, as the write would say it.
+    store: Option<String>,
+}
+
+/// The parts as one value, equal exactly when every part is; lists whose order means nothing
+/// in one order.
+fn outcome_value(parts: OutcomeParts) -> Value {
+    let lines = |lines: &[String]| {
+        environments::in_any_order(&lines.iter().map(|line| json!(line)).collect::<Vec<_>>())
+    };
+    environments::canonical(&json!({
+        "writes": environments::in_any_order(&parts.writes),
+        "applied": lines(&parts.applied),
+        "warnings": lines(&parts.warnings),
+        "records": parts.records,
+        "store": parts.store,
+    }))
 }
 
 /// Every place where `old` and `new` differ, by its path, with the value it has in each.
@@ -3827,6 +3874,177 @@ pub fn restore_environments(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parts() -> OutcomeParts {
+        OutcomeParts {
+            writes: vec![json!({"account": "b", "action": "update", "key": "env:api"})],
+            applied: vec!["update 1 environment (work) -> b".to_string()],
+            warnings: vec!["1 chosen environment version waits".to_string()],
+            records: json!({"/touched/env:tests": [null, ["model"]]}),
+            store: None,
+        }
+    }
+
+    #[test]
+    fn an_outcome_is_the_same_for_the_same_parts_in_any_order() {
+        let mut swapped = parts();
+        swapped
+            .writes
+            .push(json!({"account": "a", "action": "add", "key": "env:api"}));
+        let mut other = parts();
+        other.writes.insert(
+            0,
+            json!({"action": "add", "key": "env:api", "account": "a"}),
+        );
+        assert_eq!(outcome_value(swapped), outcome_value(other));
+    }
+
+    /// A plan of profile `work` with nothing in it, and a decision that does nothing.
+    fn nothing_decided() -> (Plan, Decided) {
+        let plan = Plan {
+            name: "work".to_string(),
+            profile: Profile::default(),
+            steps: Vec::new(),
+            removals: Vec::new(),
+            deleted: BTreeMap::new(),
+            without_transcript: 0,
+            task_notes: Vec::new(),
+            task_refused: BTreeMap::new(),
+            conflicts: Vec::new(),
+            environment_notes: Vec::new(),
+            environment_summaries: BTreeMap::new(),
+            environments_seen: None,
+            environment_clash: None,
+            environment_also: Vec::new(),
+            listings: Vec::new(),
+            organization_known: false,
+            tasks_organization_known: false,
+            account_unknown: false,
+            found: Vec::new(),
+            environments_error: None,
+            environments_read: None,
+        };
+        let decided = Decided {
+            after: plan.clone(),
+            updated: Profile::default(),
+            run: Vec::new(),
+            report: Report::default(),
+            described: 0,
+            apart: Vec::new(),
+            environment_warnings: Vec::new(),
+        };
+        (plan, decided)
+    }
+
+    #[test]
+    fn what_a_decision_does_counts_every_part_of_it() {
+        let (before, nothing) = nothing_decided();
+        let one = nothing.environment_outcome(&before);
+        // Only a line of the report: versions kept apart, with nothing written or recorded.
+        let (_, mut apart) = nothing_decided();
+        apart.apart.push(Conflict {
+            key: "env:api".to_string(),
+            title: "Api".to_string(),
+            agreed_before: false,
+            waits: false,
+            differs: Vec::new(),
+            versions: Vec::new(),
+            also_changes: Vec::new(),
+            fingerprint: String::new(),
+        });
+        assert_ne!(apart.environment_outcome(&before), one, "applied");
+        // Only a warning.
+        let (_, mut warned) = nothing_decided();
+        warned
+            .environment_warnings
+            .push("1 chosen environment version waits".to_string());
+        assert_ne!(warned.environment_outcome(&before), one, "warnings");
+        // Only a record.
+        let (_, mut recorded) = nothing_decided();
+        recorded
+            .updated
+            .environments
+            .touched
+            .insert("env:tests".to_string(), vec!["model".to_string()]);
+        assert_ne!(recorded.environment_outcome(&before), one, "records");
+        // What a write changes along is in the records: the same write, once said to change
+        // Tests along with a picked environment, leaves Tests waiting for a choice.
+        let step = Step {
+            kind: Kind::Environment,
+            action: Action::Update,
+            chat: "env:tests".to_string(),
+            title: "Tests".to_string(),
+            account: "b/org-b".to_string(),
+            dest: PathBuf::new(),
+            content: None,
+            task: None,
+            seen: None,
+            environment: Some(json!({"id": "b2", "name": "Tests"})),
+            waits: false,
+            cause: None,
+            changed: vec!["model".to_string()],
+        };
+        let (_, mut written) = nothing_decided();
+        written.run.push(step);
+        let alone = written.environment_outcome(&before);
+        written.after.environment_also.push(environments::Also {
+            key: "env:tests".to_string(),
+            name: "Tests".to_string(),
+            account: "b/org-b".to_string(),
+            fields: vec!["model".to_string()],
+            line: "choosing Api also changes the model of environment Tests in b/org-b".to_string(),
+        });
+        assert_ne!(
+            written.environment_outcome(&before),
+            alone,
+            "along, in the records"
+        );
+    }
+
+    #[test]
+    fn an_outcome_differs_when_only_one_of_its_parts_does() {
+        let one = outcome_value(parts());
+        let changed: Vec<(&str, OutcomeParts)> = vec![
+            (
+                "writes",
+                OutcomeParts {
+                    writes: Vec::new(),
+                    ..parts()
+                },
+            ),
+            (
+                "applied",
+                OutcomeParts {
+                    applied: Vec::new(),
+                    ..parts()
+                },
+            ),
+            (
+                "warnings",
+                OutcomeParts {
+                    warnings: Vec::new(),
+                    ..parts()
+                },
+            ),
+            (
+                "records",
+                OutcomeParts {
+                    records: json!({}),
+                    ..parts()
+                },
+            ),
+            (
+                "store",
+                OutcomeParts {
+                    store: Some("environments were not changed: too large".to_string()),
+                    ..parts()
+                },
+            ),
+        ];
+        for (part, parts) in changed {
+            assert_ne!(outcome_value(parts), one, "{part}");
+        }
+    }
 
     fn app(running: &[(&str, Option<i64>)]) -> AppState {
         AppState {

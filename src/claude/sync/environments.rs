@@ -383,8 +383,7 @@ impl Account {
     }
 }
 
-/// The accounts of a profile, in the order of their first member, each with its members in
-/// name order.
+/// The accounts of a profile, in the order of its members.
 fn accounts(listings: &[(String, PathBuf)]) -> Vec<Account> {
     let mut found: Vec<Account> = Vec::new();
     for (member, _) in listings {
@@ -396,10 +395,6 @@ fn accounts(listings: &[(String, PathBuf)]) -> Vec<Account> {
                 members: vec![member.clone()],
             }),
         }
-    }
-    // Which organization of an account a profile names first changes nothing it holds.
-    for account in &mut found {
-        account.members.sort();
     }
     found
 }
@@ -606,8 +601,8 @@ enum Found {
     /// Nothing can be used now, and why, in words for the report. With whether the store is
     /// known to hold environments of these accounts.
     Unusable(String, bool),
-    /// What each account of the profile lists.
-    Usable(Vec<Listed>),
+    /// What each account of the profile lists, and the store it was read from.
+    Usable(Vec<Listed>, Box<page::Store>),
 }
 
 fn find(rt: &Runtime, accounts: &[Account]) -> Found {
@@ -627,6 +622,7 @@ fn find(rt: &Runtime, accounts: &[Account]) -> Found {
                 .iter()
                 .map(|account| listed(&store, &account.id))
                 .collect(),
+            Box::new(store),
         ),
         Err(err) => Found::Unusable(
             format!("the Claude app's storage cannot be read right now ({err:#})"),
@@ -944,7 +940,7 @@ pub fn read(rt: &Runtime, listings: &[(String, PathBuf)]) -> Read {
     }
     let found = find(rt, &accounts);
     let busy = match found {
-        Found::Usable(_) => page::busy(rt),
+        Found::Usable(..) => page::busy(rt),
         _ => None,
     };
     Read { found, busy }
@@ -980,7 +976,7 @@ pub fn plan_from(
             plan.unreadable = Some(why.clone());
             return plan;
         }
-        Found::Usable(listed) => listed,
+        Found::Usable(listed, _) => listed,
     };
     let in_store = listed.iter().flatten().any(|held| !held.stored.is_empty());
     let lists = Lists {
@@ -1071,6 +1067,8 @@ struct Draft {
     preset: Value,
     /// The id of the preset it replaces; none for an addition.
     replaces: Option<String>,
+    /// The key the replaced preset has now: another one than `key` for a rename.
+    from: Option<String>,
     /// The user picked this version, so it goes whatever it changes.
     forced: bool,
     changed: Vec<String>,
@@ -1132,13 +1130,14 @@ impl Planner<'_> {
         let title = name_of(version).to_string();
         let draft = match own {
             Some((_, own)) if own.shared() == wanted => return,
-            Some((_, own)) => Draft {
+            Some((from, own)) => Draft {
                 index,
                 key: key.to_string(),
                 action: Action::Update,
                 title,
                 preset: placed(version, Some(&own.json), self.now),
                 replaces: Some(own.id.clone()),
+                from: Some(from.to_string()),
                 forced,
                 changed: differing(&own.shared(), &wanted),
             },
@@ -1149,6 +1148,7 @@ impl Planner<'_> {
                 title,
                 preset: placed(version, None, self.now),
                 replaces: None,
+                from: None,
                 forced,
                 changed: Vec::new(),
             },
@@ -1420,33 +1420,19 @@ impl Planner<'_> {
         let lists = self.lists;
         let mut notes = Vec::new();
         self.drafts.retain(|draft| {
-            let Some(held) = lists.held(draft.index) else {
-                return true;
-            };
-            let named = |name: &str| held.taken.contains(&page::name_key(name));
-            // The app takes no list in which a name occurs twice, cloud environments included:
-            // a copy under such a name is not made, and while one of the account's own
-            // environments already has such a name, nothing is written to that account.
-            let clash = held
-                .presets
-                .values()
-                .find(|preset| named(&preset.name))
-                .map(|preset| preset.name.clone());
-            let why = if named(&draft.title) {
-                "a cloud environment there has that name".to_string()
-            } else if let Some(clash) = clash {
-                format!(
-                    "a cloud environment there has the name of its environment {clash}, so the Claude app would not take the list"
-                )
-            } else {
-                return true;
-            };
-            notes.push(format!(
-                "environment {} is not copied to {}: {why}",
-                draft.title,
-                lists.accounts[draft.index].named()
-            ));
-            false
+            let renames = draft.from.as_deref().is_some_and(|from| from != draft.key);
+            let taken = (draft.action == Action::Add || renames)
+                && lists
+                    .held(draft.index)
+                    .is_some_and(|held| held.taken.contains(&page::name_key(&draft.title)));
+            if taken {
+                notes.push(format!(
+                    "environment {} is not copied to {}: a cloud environment there has that name",
+                    draft.title,
+                    lists.accounts[draft.index].named()
+                ));
+            }
+            !taken
         });
         self.plan.notes.extend(notes);
     }
@@ -1508,6 +1494,7 @@ impl Planner<'_> {
                     title: preset.name.clone(),
                     preset: with_place_values(&preset.json, &one.values),
                     replaces: Some(preset.id.clone()),
+                    from: Some(one.key.to_string()),
                     forced: true,
                     // In the log a chip level is named, where a conflict says `other`.
                     changed: fields
@@ -1903,7 +1890,7 @@ pub fn remember(
     if accounts.len() < 2 {
         return after;
     }
-    let Found::Usable(listed) = find(rt, &accounts) else {
+    let Found::Usable(listed, _) = find(rt, &accounts) else {
         return after;
     };
     let lists = Lists {
@@ -2058,41 +2045,9 @@ pub fn write<'a>(rt: &Runtime, seen: Option<&Seen>, run: &[&'a Step]) -> Wrote<'
             return changed_since();
         }
     }
-    let mut changes: BTreeMap<&str, AccountChange> = BTreeMap::new();
-    for step in run {
-        let Some(preset) = &step.environment else {
-            continue;
-        };
-        let id = short(&step.account);
-        let Lookup::Known(state) = store.account(id) else {
-            return changed_since();
-        };
-        let change = changes.entry(id).or_insert_with(|| AccountChange {
-            account: id.to_string(),
-            presets: state.presets.clone(),
-            place_defaults: BTreeMap::new(),
-        });
-        let own = preset.get("id");
-        let at = change.presets.iter().position(|item| item.get("id") == own);
-        match (step.action, at) {
-            (Action::Remove, Some(at)) => {
-                change.presets.remove(at);
-            }
-            (Action::Update, Some(at)) => change.presets[at] = preset.clone(),
-            (Action::Add, None) => change.presets.push(preset.clone()),
-            _ => return changed_since(),
-        }
-        if step.action != Action::Remove
-            && let Some(place) = place_of(preset)
-        {
-            // The values belong to the place: set there, they stick for this preset. A
-            // version without any takes them away from the place.
-            let values = place_values(preset);
-            let any = values != PlaceDefaults::default();
-            change.place_defaults.insert(place, any.then_some(values));
-        }
-    }
-    let changes: Vec<AccountChange> = changes.into_values().collect();
+    let Some(changes) = account_changes(&store, run) else {
+        return changed_since();
+    };
     match page::write(rt, &changes) {
         Ok(outcome) => {
             let mut warnings = Vec::new();
@@ -2117,14 +2072,94 @@ pub fn write<'a>(rt: &Runtime, seen: Option<&Seen>, run: &[&'a Step]) -> Wrote<'
                 warnings,
             }
         }
-        Err(page::Error::Refused(refusal)) if refusal.passes() => {
-            nothing(waiting_for(&refusal, run.len()))
-        }
-        Err(page::Error::Refused(refusal)) => {
-            nothing(format!("environments were not changed: {refusal}"))
-        }
+        Err(page::Error::Refused(refusal)) => nothing(refused(&refusal, run.len())),
         // The whole error: what went wrong, and what became of the store.
         Err(err) => nothing(format!("environments were not changed: {err}")),
+    }
+}
+
+/// What the store holds for every account `run` writes to, once `run` is written: its new
+/// list, and the folder values each written environment sets. None when a step does not fit
+/// the list as `store` holds it (it changed since the plan was made).
+fn account_changes(store: &page::Store, run: &[&Step]) -> Option<Vec<AccountChange>> {
+    let mut changes: BTreeMap<&str, AccountChange> = BTreeMap::new();
+    for step in run {
+        let Some(preset) = &step.environment else {
+            continue;
+        };
+        let id = short(&step.account);
+        let Lookup::Known(state) = store.account(id) else {
+            return None;
+        };
+        let change = changes.entry(id).or_insert_with(|| AccountChange {
+            account: id.to_string(),
+            presets: state.presets.clone(),
+            place_defaults: BTreeMap::new(),
+        });
+        let own = preset.get("id");
+        let at = change.presets.iter().position(|item| item.get("id") == own);
+        match (step.action, at) {
+            (Action::Remove, Some(at)) => {
+                change.presets.remove(at);
+            }
+            (Action::Update, Some(at)) => change.presets[at] = preset.clone(),
+            (Action::Add, None) => change.presets.push(preset.clone()),
+            _ => return None,
+        }
+        if step.action != Action::Remove
+            && let Some(place) = place_of(preset)
+        {
+            // The values belong to the place: set there, they stick for this preset. A
+            // version without any takes them away from the place.
+            let values = place_values(preset);
+            let any = values != PlaceDefaults::default();
+            change.place_defaults.insert(place, any.then_some(values));
+        }
+    }
+    Some(changes.into_values().collect())
+}
+
+/// What a write of `count` changes the store refused says.
+fn refused(refusal: &Refusal, count: usize) -> String {
+    if refusal.passes() {
+        waiting_for(refusal, count)
+    } else {
+        format!("environments were not changed: {refusal}")
+    }
+}
+
+impl Read {
+    /// What the store would answer to a write of the environment steps of `run`, as this
+    /// read saw it, by the checks the write itself makes before it writes anything: None
+    /// when it would take them, else what the write would say. Whether the app holds the
+    /// store is not asked: that is in the plan already.
+    pub fn refusal(&self, run: &[&Step]) -> Option<String> {
+        let Found::Usable(_, store) = &self.found else {
+            return None;
+        };
+        let saved: Vec<&Step> = run
+            .iter()
+            .copied()
+            .filter(|step| step.kind == Kind::Environment)
+            .collect();
+        if saved.is_empty() {
+            return None;
+        }
+        let changes = account_changes(store, &saved)?;
+        page::refusal(store, &changes).map(|refusal| refused(&refusal, saved.len()))
+    }
+
+    /// The folder values account `account` (an account id) keeps for the place `preset`
+    /// starts in, as this read saw them: what a write of `preset` replaces there.
+    pub fn place_values_of(&self, account: &str, preset: &Value) -> Option<Value> {
+        let Found::Usable(_, store) = &self.found else {
+            return None;
+        };
+        let place = place_of(preset)?;
+        let Lookup::Known(state) = store.account(account) else {
+            return None;
+        };
+        state.place_defaults.get(&place).cloned()
     }
 }
 
