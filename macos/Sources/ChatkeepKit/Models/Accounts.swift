@@ -4,17 +4,21 @@ import Foundation
 public struct AccountList: Codable, Sendable, Hashable, ResultPayload {
     /// What the Claude app has open, by the same look a sync takes.
     public struct App: Codable, Sendable, Hashable {
-        /// The Claude app runs.
-        public var running: Bool
+        /// The Claude app runs; `nil` when the running programs could not be read, so it is not
+        /// known.
+        public var running: Bool?
         /// The `account/organization` it has open, when that is beyond doubt.
         public var open: String?
         /// Whether `open` can be believed: true while the app is quit and when `open` is set.
         public var openKnown: Bool
+        /// Why `running` is not known; `nil` otherwise and from an older tool.
+        public var error: String?
 
-        public init(running: Bool, open: String? = nil, openKnown: Bool) {
+        public init(running: Bool?, open: String? = nil, openKnown: Bool, error: String? = nil) {
             self.running = running
             self.open = open
             self.openKnown = openKnown
+            self.error = error
         }
     }
 
@@ -113,6 +117,12 @@ public struct SyncProfiles: Codable, Sendable, Hashable, ResultPayload {
         public var accounts: [Member]
 
         public var id: String { name }
+
+        /// Why an account cannot be taken out, for the tooltip of its remove button; `nil` when
+        /// it can. A profile syncs between at least two accounts.
+        public var removeMemberProblem: String? {
+            accounts.count > 2 ? nil : "A sync profile needs at least two accounts. Remove the profile instead."
+        }
     }
 
     public struct Member: Codable, Sendable, Hashable, Identifiable {

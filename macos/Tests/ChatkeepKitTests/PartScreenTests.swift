@@ -18,19 +18,31 @@ struct PartScreenTests {
         #expect([Screen.chats, .tasks, .environments].map(\.title) == ["Chats", "Scheduled Tasks", "Environments"])
     }
 
-    /// Command-1 to Command-9 follow the sidebar from the top; a screen past the ninth has none.
-    @Test func theShortcutsFollowTheSidebar() {
-        #expect(Screen.projects.shortcutDigit == "1")
-        #expect(Screen.accounts.shortcutDigit == "5")
-        #expect(Screen.chats.shortcutDigit == "6")
-        #expect(Screen.tasks.shortcutDigit == "7")
-        #expect(Screen.environments.shortcutDigit == "8")
-        #expect(Screen.connectors.shortcutDigit == "9")
-        for screen in [Screen.plugins, .todo, .activity, .maintenance] {
-            #expect(screen.shortcutDigit == nil)
-        }
-        let digits = Screen.allCases.compactMap(\.shortcutDigit)
-        #expect(digits == ["1", "2", "3", "4", "5", "6", "7", "8", "9"])
+    /// Every screen has a shortcut: Command-1 to Command-9 for the first nine in sidebar order,
+    /// Command-0 for the tenth, then Option-Command-1 upward. No two screens share one.
+    @Test func everyScreenHasAShortcut() {
+        #expect(Screen.projects.shortcut == ScreenShortcut(key: "1"))
+        #expect(Screen.accounts.shortcut == ScreenShortcut(key: "5"))
+        #expect(Screen.connectors.shortcut == ScreenShortcut(key: "9"))
+        #expect(Screen.plugins.shortcut == ScreenShortcut(key: "0"))
+        #expect(Screen.todo.shortcut == ScreenShortcut(key: "1", option: true))
+        #expect(Screen.activity.shortcut == ScreenShortcut(key: "2", option: true))
+        #expect(Screen.maintenance.shortcut == ScreenShortcut(key: "3", option: true))
+        let shortcuts = Screen.allCases.map(\.shortcut)
+        #expect(Set(shortcuts).count == Screen.allCases.count)
+        #expect(Screen.maintenance.shortcut.spoken == "Option-Command-3")
+        #expect(Screen.plugins.shortcut.spoken == "Command-0")
+    }
+
+    /// The arrow keys go through every screen in sidebar order, the pinned ones at the bottom
+    /// too, and stop at either end.
+    @Test func theArrowKeysReachThePinnedScreens() {
+        #expect(Screen.todo.neighbor(below: true) == .activity)
+        #expect(Screen.activity.neighbor(below: true) == .maintenance)
+        #expect(Screen.maintenance.neighbor(below: true) == nil)
+        #expect(Screen.activity.neighbor(below: false) == .todo)
+        #expect(Screen.projects.neighbor(below: false) == nil)
+        #expect(Screen.stats.neighbor(below: true) == .accounts)
     }
 
     /// A decision is an orange count on the screen of its part, steps left are a grey one, and

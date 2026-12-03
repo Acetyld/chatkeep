@@ -18,6 +18,11 @@ struct ConnectorsView: View {
     var body: some View {
         content
             .safeAreaInset(edge: .top, spacing: 0) {
+                if let error = model.connectorList.error {
+                    BannerStack {
+                        ErrorNotice(error: error, retry: { model.loadAll() }, dismiss: { model.connectorList.error = nil })
+                    }
+                }
                 if model.connectorList.hasLoaded {
                     BannerStack {
                         LocalBanners(
@@ -28,12 +33,6 @@ struct ConnectorsView: View {
                         )
                         unknownBanner
                     }
-                }
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if let error = model.connectorList.error {
-                    ErrorBanner(error: error) { model.connectorList.error = nil }
-                        .padding(10)
                 }
             }
             .pageTitle("Connectors", help: Self.pageHelp)
@@ -56,7 +55,7 @@ struct ConnectorsView: View {
             let one = unknown.count == 1
             NoticeBanner(
                 kind: .wait,
-                title: "\(AccountNames.sentence(unknown.map(\.label))) \(one ? "has" : "have") not been used on this Mac for over 30 days",
+                title: "\(NameList.sentence(unknown.map(\.label))) \(one ? "has" : "have") not been used on this Mac for over 30 days",
                 text: one
                     ? "Chatkeep cannot tell which connectors it has. Open it once in the Claude app and they show here."
                     : "Chatkeep cannot tell which connectors they have. Open each of them once in the Claude app and they show here."
@@ -178,7 +177,7 @@ struct ConnectorsView: View {
             ToolbarIconButton(
                 "Make Local",
                 systemImage: "arrow.down.to.line",
-                problem: model.makeLocalProblem(on: .connectors).map(Self.cannotMakeLocal)
+                problem: model.makeLocalToolbarProblem(on: .connectors)
             ) {
                 model.makeLocal(on: .connectors, in: app)
             }
@@ -190,11 +189,6 @@ struct ConnectorsView: View {
             }
             ToolbarIconButton("Refresh", systemImage: "arrow.clockwise") { model.loadAll() }
         }
-    }
-
-    /// The tooltip of Make Local when a connector is selected that cannot be made local.
-    private static func cannotMakeLocal(_ problem: String) -> String {
-        problem.hasPrefix("Select") ? problem : "This connector cannot be made local. \(problem)"
     }
 }
 
@@ -239,7 +233,7 @@ struct LocalServerCell: View {
                 switch server.source {
                 case .claudeCode:
                     Pill(text: "Local", color: .green, systemImage: "checkmark")
-                        .help("In Claude Code as \(server.name) (\(server.transport)). Ready under every account in Claude Code and in the Code tab of the Claude app.")
+                        .help("In Claude Code as \(server.name). Ready under every account in Claude Code and in the Code tab of the Claude app.")
                 case .desktopConfig:
                     Text("Desktop app").foregroundStyle(.secondary)
                         .help("Set up in the settings of the Claude app as \(server.name). Chat and Cowork use it under every account.")
@@ -261,7 +255,7 @@ struct LocalServerCell: View {
     }
 
     private var duplicateWords: String {
-        let accounts = AccountNames.sentence(connector.duplicateIn.map { model.label(for: $0) })
+        let accounts = NameList.sentence(connector.duplicateIn.map { model.label(for: $0) })
         return "Also a connector of \(accounts). Claude Code in a terminal then uses the local one only; the Code tab of the Claude app may list its tools twice. See To Do in Claude."
     }
 }

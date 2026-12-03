@@ -19,8 +19,9 @@ public enum ClaudeAppPresence: Hashable, Sendable {
     public static func of(member: String, signedIn: Bool, app: AccountList.App?) -> Self {
         if let open = ClaudeAppOpen.account(app), open == member { return .openNow }
         guard signedIn else { return .signedOut }
-        guard let app else { return .signedIn }
-        guard app.running else { return .appQuit }
+        // From an older tool, or when the running programs could not be read: not known.
+        guard let running = app?.running else { return .signedIn }
+        guard running else { return .appQuit }
         return ClaudeAppOpen.account(app) == nil ? .signedIn : .signedInNotOpen
     }
 
@@ -59,7 +60,7 @@ public enum ClaudeAppOpen {
     /// The `account/organization` the app has open; `nil` while it is quit, when it is not known,
     /// and when the tool is too old to say.
     public static func account(_ app: AccountList.App?) -> String? {
-        guard let app, app.running, app.openKnown else { return nil }
+        guard let app, app.running == true, app.openKnown else { return nil }
         return app.open
     }
 
@@ -79,8 +80,9 @@ public enum TodoAccountState: Hashable, Sendable {
     case switchFirst
 
     public static func of(member: String, signedIn: Bool, app: AccountList.App?) -> Self {
-        guard let app else { return signedIn ? .signedIn : .switchFirst }
-        guard app.running else { return .switchFirst }
+        // From an older tool, or when the running programs could not be read: not known.
+        guard let app, let running = app.running else { return signedIn ? .signedIn : .switchFirst }
+        guard running else { return .switchFirst }
         if let open = ClaudeAppOpen.account(app) { return open == member ? .openNow : .switchFirst }
         return signedIn ? .signedIn : .switchFirst
     }

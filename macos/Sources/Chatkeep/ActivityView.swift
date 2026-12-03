@@ -60,7 +60,7 @@ struct ActivityView: View {
         } else if model.log.hasLoaded, rows.isEmpty {
             ContentUnavailableView(
                 model.filter.emptyTitle,
-                systemImage: model.filter == .all ? "waveform.path.ecg" : symbol(model.filter),
+                systemImage: symbol(model.filter),
                 description: Text(model.filter.emptyText)
             )
         } else {
@@ -109,14 +109,15 @@ struct ActivityView: View {
         }
     }
 
+    /// The icon the sidebar gives the screen of the part.
     private func symbol(_ filter: ActivityFilter) -> String {
         switch filter {
-        case .all: "waveform.path.ecg"
-        case .part(.chats): "bubble.left.and.bubble.right"
-        case .part(.tasks): "calendar.badge.clock"
-        case .part(.environments): "square.3.layers.3d"
-        case .part(.connectors): "powerplug"
-        case .part(.plugins): "puzzlepiece.extension"
+        case .all: Screen.activity.systemImage
+        case .part(.chats): Screen.chats.systemImage
+        case .part(.tasks): Screen.tasks.systemImage
+        case .part(.environments): Screen.environments.systemImage
+        case .part(.connectors): Screen.connectors.systemImage
+        case .part(.plugins): Screen.plugins.systemImage
         }
     }
 

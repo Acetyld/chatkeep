@@ -87,12 +87,9 @@ struct MenuCommands: Commands {
             // The screens in sidebar order, a divider between the groups, as in the sidebar.
             ForEach(Screen.Group.allCases, id: \.self) { group in
                 ForEach(Screen.screens(in: group)) { screen in
-                    if let digit = screen.shortcutDigit {
-                        Button(screen.title) { app.screen = screen }
-                            .keyboardShortcut(KeyEquivalent(digit), modifiers: .command)
-                    } else {
-                        Button(screen.title) { app.screen = screen }
-                    }
+                    let shortcut = screen.shortcut
+                    Button(screen.title) { app.screen = screen }
+                        .keyboardShortcut(KeyEquivalent(shortcut.key), modifiers: shortcut.option ? [.command, .option] : .command)
                 }
                 Divider()
             }
@@ -179,8 +176,9 @@ struct MenuCommands: Commands {
 
     private var accountsMenu: some Commands {
         CommandMenu("Accounts") {
-            Button("Sync Now…") { app.present(.syncNow(profile: nil)) }
+            Button(MenuTitle.make("Sync Now…", unavailable: app.accounts.syncNowProblem)) { app.present(.syncNow(profile: nil)) }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
+                .disabled(app.accounts.syncNowProblem != nil)
             Menu("Decide on Deleted Items") {
                 ForEach(app.accounts.profilesWithPending, id: \.self) { profile in
                     Button("\(profile) (\(app.accounts.waitingCount(in: profile)))…") {
@@ -200,7 +198,8 @@ struct MenuCommands: Commands {
             }
             .disabled(app.accounts.newProfileProblem != nil)
             Divider()
-            Button("Name Account…") {
+            let accountProblem = app.accounts.menuAccountProblem(screen: app.screen)
+            Button(MenuTitle.make("Name Account…", unavailable: accountProblem)) {
                 if let account = selectedAccount { app.accounts.startRenaming(account) }
             }
             .disabled(selectedAccount == nil)
@@ -208,7 +207,7 @@ struct MenuCommands: Commands {
                 app.present(.copyAccountChats(from: selectedAccount))
             }
             .disabled(app.accounts.copyChatsProblem != nil)
-            Button("Show Chat List in Finder") {
+            Button(MenuTitle.make("Show Chat List in Finder", unavailable: accountProblem)) {
                 if let account = selectedAccount { Reveal.inFinder(account.dir) }
             }
             .disabled(selectedAccount == nil)

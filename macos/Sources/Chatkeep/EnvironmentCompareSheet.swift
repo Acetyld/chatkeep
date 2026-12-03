@@ -1,25 +1,25 @@
 import ChatkeepKit
 import SwiftUI
 
-/// One environment that differs between accounts, every version side by side. Pick a version
-/// and Use This Version gives it to every account, or Keep Them Apart leaves each account its
-/// own; either runs `claude sync decide` at once.
+/// One environment that differs between accounts, every version side by side. Pick a version and
+/// Use This Version shows what it changes, the tool's own lines, before Apply gives it to every
+/// account; Keep Them Apart leaves each account its own and runs at once, as it only changes what
+/// Chatkeep records. `EnvironmentCompareFlow` keeps the pick and the run.
 struct EnvironmentCompareSheet: View {
     let profile: String
     /// `env:NAME`, as `claude sync pending` lists the environment.
     let key: String
-    /// The environment as it was when the sheet opened or last changed before a run, so the
-    /// versions stay in place after the choice is carried out.
-    @State private var conflict: SyncPending.Conflict?
-    /// The version Use This Version gives every account.
-    @State private var picked: Int?
-    /// What ran last, for the text while it runs, the result, and Try Again.
-    @State private var ran: ConflictDecision?
-    /// The accounts that were to get the version when it ran.
-    @State private var receivedBy: [String] = []
-    @State private var flow = WriteFlow<Report>()
+    @State private var compare: EnvironmentCompareFlow
+    /// How many accounts were to get the version when its preview ran.
+    @State private var receivedBy = 0
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
+
+    init(profile: String, key: String) {
+        self.profile = profile
+        self.key = key
+        _compare = State(initialValue: EnvironmentCompareFlow(profile: profile, key: key))
+    }
 
     static let help = "An environment is a saved way to start work in the Claude app: folders, model and effort. Pick the version every account gets, or keep them apart."
 
@@ -27,20 +27,8 @@ struct EnvironmentCompareSheet: View {
         app.accounts.pendingProfile(profile)?.conflicts.first { $0.key == key }
     }
 
-    private func show(_ now: SyncPending.Conflict?) {
-        conflict = now
-        guard let now else { picked = nil; return }
-        if now.hasOneVersion {
-            picked = 0
-        } else if let index = picked, !now.versions.indices.contains(index) {
-            picked = nil
-        }
-    }
-
-    private var isFailed: Bool {
-        if case .failed = flow.stage { return true }
-        return false
-    }
+    private var flow: WriteFlow<Report> { compare.flow }
+    private var conflict: SyncPending.Conflict? { compare.conflict }
 
     /// Room for two or three versions next to each other; more scroll sideways.
     private var width: CGFloat {
@@ -53,25 +41,23 @@ struct EnvironmentCompareSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(title).font(.title2.weight(.semibold))
-                    HelpTip(text: Self.help)
-                }
-                if !flow.isBusy, !flow.isFinished, let line = conflict?.agreementLine {
-                    Text(line)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+            HStack(spacing: 6) {
+                Text(title).font(.title2.weight(.semibold))
+                HelpTip(text: Self.help)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding([.horizontal, .top], 20)
             .padding(.bottom, 4)
 
-            ScrollView {
-                content
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(20)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    content
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(20)
+                }
+                .onChange(of: compare.preview != nil) { _, shown in
+                    if shown { withAnimation(.smooth) { proxy.scrollTo(Self.previewID, anchor: .top) } }
+                }
             }
             .frame(maxHeight: .infinity)
 
@@ -81,10 +67,8 @@ struct EnvironmentCompareSheet: View {
         }
         .frame(minWidth: width, idealWidth: width, maxWidth: .infinity, minHeight: 380, idealHeight: 600, maxHeight: .infinity)
         .interactiveDismissDisabled(flow.isBusy)
-        .onAppear { show(current) }
-        .onChange(of: current) { _, now in
-            if !flow.isBusy, !flow.isFinished { show(now) }
-        }
+        .onAppear { compare.show(current) }
+        .onChange(of: current) { _, now in compare.show(now) }
         .task {
             // The chips name the accounts, and the count of accounts that get a version needs
             // the members of the profile.
@@ -92,11 +76,13 @@ struct EnvironmentCompareSheet: View {
         }
     }
 
+    private static let previewID = "preview"
+
     // MARK: - Title and content
 
     private var title: String {
         guard let conflict else { return "Compare Environment" }
-        guard case .applied(let response) = flow.stage, let ran else { return conflict.compareDialogTitle }
+        guard case .applied(let response) = flow.stage, let ran = compare.ran else { return conflict.compareDialogTitle }
         switch ran {
         case .use:
             return response.results.allSatisfy(\.data.report.warnings.isEmpty)
@@ -111,7 +97,7 @@ struct EnvironmentCompareSheet: View {
     private var content: some View {
         if let conflict {
             switch flow.stage {
-            case .applying, .previewing, .queueing:
+            case .applying, .queueing:
                 InlineProgress(text: runningText(conflict))
             case .applied(let response):
                 applied(response, conflict: conflict)
@@ -120,10 +106,13 @@ struct EnvironmentCompareSheet: View {
                     ErrorBanner(error: error)
                     versions(conflict)
                 }
-            case .editing, .previewed, .queued:
+            case .editing, .previewing, .previewed, .queued:
                 VStack(alignment: .leading, spacing: 14) {
+                    if let line = conflict.agreementLine {
+                        NoticeBanner(kind: .decide, title: line, text: "")
+                    }
                     versions(conflict)
-                    if let alsoTitle = conflict.alsoChangesTitle, conflict.hasOneVersion || picked != nil {
+                    if let alsoTitle = conflict.alsoChangesTitle, compare.picked != nil {
                         NoticeBanner(kind: .decide, title: alsoTitle, text: conflict.alsoChangesText)
                     }
                     // Also for a setting a newer tool names and this app has no row for.
@@ -131,6 +120,8 @@ struct EnvironmentCompareSheet: View {
                         Text("The versions also differ in a setting not shown here.")
                             .foregroundStyle(.secondary)
                     }
+                    previewSection
+                        .id(Self.previewID)
                 }
             }
         } else {
@@ -141,10 +132,26 @@ struct EnvironmentCompareSheet: View {
         }
     }
 
+    /// The dry run of Use This Version: the tool's own lines, as the decide dialog shows them.
+    @ViewBuilder
+    private var previewSection: some View {
+        if case .previewing = flow.stage {
+            InlineProgress(text: "Checking what would change\u{2026}") { flow.stopPreview() }
+        } else if let preview = compare.preview {
+            VStack(alignment: .leading, spacing: 14) {
+                if compare.isStale {
+                    Label("You picked another version since this preview. Use This Version shows its preview.", systemImage: "arrow.triangle.2.circlepath")
+                        .foregroundStyle(Theme.warning)
+                }
+                ReportList(response: preview, heading: "Preview: nothing has changed yet")
+            }
+        }
+    }
+
     private func runningText(_ conflict: SyncPending.Conflict) -> String {
-        switch ran {
+        switch compare.ran {
         case .use:
-            switch receivedBy.count {
+            switch receivedBy {
             case 0: return "Using this version\u{2026}"
             case 1: return "Giving 1 account this version\u{2026}"
             case let count: return "Giving \(count) accounts this version\u{2026}"
@@ -158,16 +165,16 @@ struct EnvironmentCompareSheet: View {
     private func applied(_ response: Response<Report>, conflict: SyncPending.Conflict) -> some View {
         let warnings = response.results.flatMap(\.data.report.warnings)
         return VStack(alignment: .leading, spacing: 10) {
-            switch ran {
+            switch compare.ran {
             case .use(let account):
                 let holders = conflict.versions.first { $0.accounts.contains(account) }?.accounts ?? [account]
                 let names = app.accounts.shortLabels(for: holders)
                 if warnings.isEmpty {
                     NoticeBanner(
                         kind: .ok,
-                        title: receivedBy.isEmpty
+                        title: receivedBy == 0
                             ? "Every account has the version of \(names)"
-                            : "\(receivedBy.count == 1 ? "1 account" : "\(receivedBy.count) accounts") got the version of \(names)",
+                            : "\(receivedBy == 1 ? "1 account" : "\(receivedBy) accounts") got the version of \(names)",
                         text: "A backup from before this change is kept. Restore Backup puts it back."
                     )
                 } else {
@@ -216,19 +223,22 @@ struct EnvironmentCompareSheet: View {
     }
 
     /// One version: the accounts that hold it, when it was used, and its settings, the ones
-    /// that differ marked. A click picks it.
+    /// that differ marked. A click picks it, except while a run goes, after it, and while its
+    /// failure shows.
     private func card(_ index: Int, of conflict: SyncPending.Conflict) -> some View {
         let version = conflict.versions[index]
-        let isPicked = picked == index
+        let isPicked = compare.picked == version
         return Button {
-            picked = index
+            compare.pick(version)
         } label: {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .top, spacing: 8) {
                     tick(isPicked)
                     WrappingLayout(spacing: 5, lineSpacing: 5) {
                         ForEach(version.accounts, id: \.self) { member in
-                            AccountChip(name: app.accounts.label(for: member), isPicked: isPicked)
+                            let name = app.accounts.label(for: member)
+                            Pill(text: name, color: isPicked ? .green : .secondary, truncates: true)
+                                .help(name)
                         }
                     }
                 }
@@ -251,11 +261,17 @@ struct EnvironmentCompareSheet: View {
             .contentShape(RoundedRectangle(cornerRadius: 14))
         }
         .buttonStyle(.plain)
-        .disabled(flow.isBusy || flow.isFinished)
+        .disabled(compare.cardsLocked)
         .accessibilityAddTraits(isPicked ? .isSelected : [])
         .accessibilityLabel("The version of \(app.accounts.shortLabels(for: version.accounts))")
         .accessibilityHint("Picks this version")
-        .help(isPicked ? "This version is picked" : "Pick this version")
+        .help(cardHelp(isPicked: isPicked))
+    }
+
+    private func cardHelp(isPicked: Bool) -> String {
+        if compare.isFailed { return "Try Again repeats what failed. Cancel to choose again." }
+        if flow.isBusy { return "Wait until this is done." }
+        return isPicked ? "This version is picked" : "Pick this version"
     }
 
     private func tick(_ isPicked: Bool) -> some View {
@@ -367,35 +383,26 @@ struct EnvironmentCompareSheet: View {
 
     // MARK: - Buttons
 
-    /// The `account/organization` members that get the picked version.
-    private func receivers(of index: Int, in conflict: SyncPending.Conflict) -> [String] {
+    /// How many accounts get the picked version: an environment belongs to the account, so the
+    /// organizations of one account count once.
+    private func receivingAccounts(_ conflict: SyncPending.Conflict) -> Int? {
+        guard let index = compare.pickedIndex else { return nil }
         let members = app.accounts.profiles.value?.profiles.first { $0.name == profile }?.accounts.map(\.member)
         let deleted = app.accounts.pendingProfile(profile)?.chats.first { $0.chat == conflict.key }?.deletedIn ?? []
-        return conflict.receivers(of: index, profileMembers: members, deletedIn: deleted)
+        return conflict.receivingAccounts(of: index, profileMembers: members, deletedIn: deleted)
     }
 
-    private func run(_ decision: ConflictDecision, in conflict: SyncPending.Conflict) {
-        ran = decision
-        if case .use = decision, let picked {
-            receivedBy = receivers(of: picked, in: conflict)
-        }
-        flow.apply(CLI.decideSync(profile, decisions: [:], conflicts: [conflict.key: decision]), with: app.runner) {
-            app.dataChanged()
-        }
-    }
-
-    /// The version to use: any account that holds the picked one names it.
-    private func useDecision(_ conflict: SyncPending.Conflict) -> ConflictDecision? {
-        guard let picked, conflict.versions.indices.contains(picked), let account = conflict.versions[picked].accounts.first else { return nil }
-        return .use(account: account)
+    private func previewUse(_ conflict: SyncPending.Conflict) {
+        receivedBy = receivingAccounts(conflict) ?? 0
+        compare.previewUse(with: app.runner)
     }
 
     @ViewBuilder
     private var buttons: some View {
         GlassGroup(spacing: 8) {
             HStack(spacing: 8) {
-                if let conflict, !flow.isBusy, !flow.isFinished, !isFailed, !conflict.waits, let picked,
-                   let line = SyncPending.Conflict.receiversLine(receivers(of: picked, in: conflict).count) {
+                if let conflict, !flow.isBusy, !flow.isFinished, !compare.isFailed, !conflict.waits,
+                   let count = receivingAccounts(conflict), let line = SyncPending.Conflict.receiversLine(count) {
                     Text(line)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
@@ -403,7 +410,7 @@ struct EnvironmentCompareSheet: View {
                 }
                 Spacer(minLength: 0)
                 if flow.isFinished || conflict == nil {
-                    if case .use = ran, flow.isFinished {
+                    if case .use = compare.ran, flow.isFinished {
                         Button("Show in Activity") {
                             app.screen = .activity
                             dismiss()
@@ -424,52 +431,47 @@ struct EnvironmentCompareSheet: View {
 
     @ViewBuilder
     private func choiceButtons(_ conflict: SyncPending.Conflict) -> some View {
-        let useProblem = conflict.useProblem(picked: picked)
+        let step = compare.nextStep
         Button("Cancel", role: .cancel) { dismiss() }
             .secondaryActionStyle()
             .keyboardShortcut(.cancelAction)
             .disabled(flow.isBusy)
-        if isFailed, let ran {
-            // Try Again runs what failed; the other choice stays next to it.
-            if case .keepApart = ran {
-                useButton(conflict, problem: useProblem, prominent: false)
-            } else {
-                keepApartButton(conflict)
-            }
+            .help(compare.isFailed ? "Close without trying again. Nothing more changes." : "Close without choosing. Nothing changes.")
+        if compare.isFailed {
+            // Try Again repeats exactly what failed; the cards stay as they were meanwhile.
             Button("Try Again") {
-                if case .use = ran, let use = useDecision(conflict) {
-                    run(use, in: conflict)
-                } else {
-                    run(ran, in: conflict)
-                }
+                compare.tryAgain(with: app.runner) { app.dataChanged() }
             }
             .primaryActionStyle()
             .keyboardShortcut(.defaultAction)
-            .disabled(ran != .keepApart && useProblem != nil)
-            .help(ran != .keepApart ? useProblem ?? "Use the picked version again" : "Keep them apart again")
+            .help(compare.ran == .keepApart
+                ? "Keep them apart again"
+                : "Check again what using this version would change. Nothing changes yet.")
         } else {
-            keepApartButton(conflict)
-            useButton(conflict, problem: useProblem, prominent: true)
-        }
-    }
-
-    private func keepApartButton(_ conflict: SyncPending.Conflict) -> some View {
-        Button(conflict.keepApartTitle) { run(.keepApart, in: conflict) }
+            Button(conflict.keepApartTitle) {
+                compare.keepApart(with: app.runner) { app.dataChanged() }
+            }
             .secondaryActionStyle()
             .disabled(flow.isBusy)
             .help(conflict.hasOneVersion
                 ? "The accounts that do not have it go on without it. You are asked again when it changes."
                 : "Each account keeps its own version. You are asked again when one of them changes.")
-    }
-
-    private func useButton(_ conflict: SyncPending.Conflict, problem: String?, prominent: Bool) -> some View {
-        Button("Use This Version") {
-            if let use = useDecision(conflict) { run(use, in: conflict) }
+            if step == .apply {
+                Button("Apply") {
+                    compare.apply(with: app.runner) { app.dataChanged() }
+                }
+                .primaryActionStyle()
+                .keyboardShortcut(.defaultAction)
+                .help("Make the changes shown in the preview")
+            } else {
+                let problem = compare.useProblem
+                Button("Use This Version") { previewUse(conflict) }
+                    .actionStyle(prominent: problem == nil)
+                    .keyboardShortcut(step == .preview ? .defaultAction : nil)
+                    .disabled(problem != nil || flow.isBusy)
+                    .help(problem ?? "See what giving every account of \(profile) this version changes. Nothing changes yet.")
+            }
         }
-        .actionStyle(prominent: prominent && problem == nil)
-        .keyboardShortcut(prominent && problem == nil ? .defaultAction : nil)
-        .disabled(problem != nil || flow.isBusy)
-        .help(problem ?? "Every account of \(profile) gets this version")
     }
 
     // MARK: - When it was used
@@ -482,22 +484,5 @@ struct EnvironmentCompareSheet: View {
             return "Used \(Format.day(date))"
         }
         return "Used \(Format.day(date)) at \(date.formatted(date: .omitted, time: .shortened))"
-    }
-}
-
-/// An account as a small chip on a version: green on the picked one.
-private struct AccountChip: View {
-    let name: String
-    let isPicked: Bool
-
-    var body: some View {
-        Text(name)
-            .font(.caption.weight(.medium))
-            .lineLimit(1)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 2)
-            .foregroundStyle(isPicked ? Color.green : Color.secondary)
-            .background((isPicked ? Color.green : Color.secondary).opacity(0.14), in: Capsule())
-            .help(name)
     }
 }

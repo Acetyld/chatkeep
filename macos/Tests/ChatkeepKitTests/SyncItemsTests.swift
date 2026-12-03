@@ -129,7 +129,11 @@ struct SyncItemsTests {
         ])
         #expect(notices[0].text == "The Claude app has Acme team open. Its chats are written when you switch to another organization or quit the app.")
         #expect(notices[1].text == "It was at work when you switched organization. It is written once the app is quit, or has gone back to Work and away again.")
-        #expect(notices[2].text == "The reason Chatkeep gives: new reason.")
+        // A reason this app does not know waits for the Claude app, without the raw word.
+        #expect(notices[2].text == "")
+        #expect(SyncWaitNotice.make(.unknown("new_reason"), part: .tasks, count: 1, accounts: nil).statusText == "Waits for the Claude app.")
+        #expect(SyncWaitNotice.make(.appOpen, part: .chats, count: 1, accounts: "Work").statusText
+            == "The Claude app has Work open. Its chats are written when you switch to another organization or quit the app.")
 
         let log = SyncWaitNotice.make(.logIncomplete, part: .chats, count: 2, accounts: nil)
         #expect(log.title == "2 chats wait until the Claude app is quit once")
@@ -158,9 +162,11 @@ struct SyncItemsTests {
         #expect(words("30 8 * * 1-5") == "Weekdays at 08:30")
         #expect(words("0 9 * * 1") == "Mondays at 09:00")
         #expect(words("0 10 1 * *") == "Day 1 of the month at 10:00")
-        // What the words do not cover shows as written.
-        #expect(words("*/15 * * * *") == "*/15 * * * *")
-        #expect(words("0 9 1 6 *") == "0 9 1 6 *")
+        #expect(SyncItems.Schedule(cron: "0 12 * * *").customTiming(timeZone: utc, locale: en) == nil)
+        // What the words do not cover is a custom schedule; the raw timing goes in the tooltip.
+        #expect(words("*/15 * * * *") == "Custom schedule")
+        #expect(words("0 9 1 6 *") == "Custom schedule")
+        #expect(SyncItems.Schedule(cron: "0 9 1 6 *").customTiming(timeZone: utc, locale: en) == "0 9 1 6 *")
         #expect(SyncItems.Schedule().words() == nil)
         let once = SyncItems.Schedule(fireAt: Date(timeIntervalSince1970: 1_796_202_000))
         #expect(once.words(timeZone: utc, locale: en)?.hasPrefix("Once, on ") == true)

@@ -1,0 +1,241 @@
+@testable import ChatkeepKit
+import Foundation
+import Testing
+
+/// A stand-in tool for `claude sync decide`: it writes the arguments of every run to `calls`, one
+/// run per line, and answers with a report, or with a failure while the file `fail` exists.
+private struct DecideTool {
+    let folder: URL
+    let runner: ChatkeepRunner
+
+    init() throws {
+        folder = FileManager.default.temporaryDirectory.appending(path: "ChatkeepCompareTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let tool = folder.appending(path: "chatkeep")
+        let calls = folder.appending(path: "calls").path
+        let fail = folder.appending(path: "fail").path
+        let script = """
+        #!/bin/sh
+        printf '%s\\n' "$*" >> '\(calls)'
+        if [ -e '\(fail)' ]; then
+            printf '%s\\n' '{"ok":false,"command":"claude sync decide","error":{"kind":"failed","message":"It went wrong.","hint":null,"queue_args":null},"results":[]}'
+            exit 1
+        fi
+        printf '%s\\n' '{"ok":true,"command":"claude sync decide","dry_run":false,"results":[{"tool":null,"data":{"title":"Decide","warnings":[],"skipped":[],"applied":["use the version of Work"],"rewritten_keys":[]}}]}'
+        """
+        try Data(script.utf8).write(to: tool)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+        runner = ChatkeepRunner(executable: tool)
+    }
+
+    var calls: [String] {
+        let text = (try? String(contentsOf: folder.appending(path: "calls"), encoding: .utf8)) ?? ""
+        return text.split(separator: "\n").map(String.init)
+    }
+
+    func failing(_ fails: Bool) throws {
+        let fail = folder.appending(path: "fail")
+        if fails {
+            try Data().write(to: fail)
+        } else {
+            try? FileManager.default.removeItem(at: fail)
+        }
+    }
+
+    func remove() {
+        try? FileManager.default.removeItem(at: folder)
+    }
+}
+
+private func summary(_ model: String, lastUsed: Date? = nil) -> EnvironmentSummary {
+    EnvironmentSummary(
+        name: "api", target: nil, cwd: "/p/api", folders: [], folderSettings: [:],
+        model: model, effort: nil, worktree: nil, fastMode: nil, lastUsed: lastUsed
+    )
+}
+
+private func version(_ accounts: [String], _ model: String) -> SyncPending.Conflict.Version {
+    .init(accounts: accounts, environment: summary(model))
+}
+
+private func conflict(_ versions: [SyncPending.Conflict.Version], waits: Bool = false) -> SyncPending.Conflict {
+    SyncPending.Conflict(
+        key: "env:api", kind: .environment, title: "api", agreedBefore: true, waits: waits, differs: [.model],
+        versions: versions, alsoChanges: []
+    )
+}
+
+private let work = version(["work/o"], "opus")
+private let personal = version(["personal/o"], "sonnet")
+private let studio = version(["studio/o"], "haiku")
+
+/// The compare dialog of an environment that differs between accounts: which version is picked,
+/// and that Use This Version is previewed before anything changes.
+@MainActor
+struct EnvironmentCompareFlowTests {
+    /// The list is sorted "used last first" and read again whenever the app comes to the front,
+    /// so the pick follows the version, not its place in the list.
+    @Test func thePickFollowsTheVersionWhenTheOrderChanges() {
+        let compare = EnvironmentCompareFlow(profile: "work", key: "env:api")
+        compare.show(conflict([work, personal, studio]))
+        compare.pick(personal)
+        #expect(compare.pickedIndex == 1)
+
+        compare.show(conflict([personal, studio, work]))
+        #expect(compare.picked == personal)
+        #expect(compare.pickedIndex == 0)
+        #expect(compare.useCommand?.command(.apply).argv
+            == ["--json", "claude", "sync", "decide", "-y", "--exact", "--use=env:api=personal/o", "--", "work"])
+    }
+
+    @Test func thePickIsClearedWhenItsVersionIsGone() {
+        let compare = EnvironmentCompareFlow(profile: "work", key: "env:api")
+        compare.show(conflict([work, personal, studio]))
+        compare.pick(studio)
+
+        // Someone changed the studio version in the Claude app: it is no longer the one picked.
+        compare.show(conflict([work, personal, version(["studio/o"], "opus")]))
+        #expect(compare.picked == nil)
+        #expect(compare.pickedIndex == nil)
+        #expect(compare.useCommand == nil)
+        #expect(compare.useProblem == "Click a version first.")
+    }
+
+    @Test func aSingleVersionIsPickedByItself() {
+        let compare = EnvironmentCompareFlow(profile: "work", key: "env:api")
+        compare.show(conflict([work]))
+        #expect(compare.picked == work)
+        #expect(compare.nextStep == .preview)
+    }
+
+    /// Use This Version runs the dry run and shows it; only Apply runs it for real, and only the
+    /// command that was previewed.
+    @Test func useThisVersionIsPreviewedBeforeItIsApplied() async throws {
+        let tool = try DecideTool()
+        defer { tool.remove() }
+        let compare = EnvironmentCompareFlow(profile: "work", key: "env:api")
+        compare.show(conflict([work, personal]))
+        compare.pick(personal)
+        #expect(compare.nextStep == .preview)
+        #expect(compare.apply(with: tool.runner) == nil)
+        #expect(tool.calls.isEmpty)
+
+        await compare.previewUse(with: tool.runner)?.value
+        #expect(tool.calls == ["--json claude sync decide -n --exact --use=env:api=personal/o -- work"])
+        #expect(compare.preview != nil)
+        #expect(compare.nextStep == .apply)
+
+        await compare.apply(with: tool.runner)?.value
+        #expect(tool.calls.last == "--json claude sync decide -y --exact --use=env:api=personal/o -- work")
+        #expect(compare.flow.isFinished)
+        #expect(compare.nextStep == .done)
+    }
+
+    /// Return follows the next step: before a preview it previews, never applies.
+    @Test func aNewPickMakesThePreviewStale() async throws {
+        let tool = try DecideTool()
+        defer { tool.remove() }
+        let compare = EnvironmentCompareFlow(profile: "work", key: "env:api")
+        compare.show(conflict([work, personal]))
+        compare.pick(work)
+        await compare.previewUse(with: tool.runner)?.value
+        #expect(compare.nextStep == .apply)
+
+        compare.pick(personal)
+        #expect(compare.isStale)
+        #expect(compare.nextStep == .preview)
+        #expect(compare.apply(with: tool.runner) == nil)
+        #expect(tool.calls.count == 1)
+    }
+
+    /// After a failure the cards stay as they were, and Try Again runs exactly what failed.
+    @Test func afterAFailureTheCardsAreLockedAndTryAgainRepeatsIt() async throws {
+        let tool = try DecideTool()
+        defer { tool.remove() }
+        let compare = EnvironmentCompareFlow(profile: "work", key: "env:api")
+        compare.show(conflict([work, personal]))
+        compare.pick(work)
+        await compare.previewUse(with: tool.runner)?.value
+        try tool.failing(true)
+        await compare.apply(with: tool.runner)?.value
+        #expect(compare.isFailed)
+        #expect(compare.cardsLocked)
+        #expect(compare.nextStep == .tryAgain)
+
+        compare.pick(personal)
+        #expect(compare.picked == work)
+        // A list read while the failure shows leaves the cards as they were.
+        compare.show(conflict([personal]))
+        #expect(compare.conflict == conflict([work, personal]))
+
+        try tool.failing(false)
+        await compare.tryAgain(with: tool.runner)?.value
+        // Try Again shows the preview of what failed again; Apply then runs it.
+        #expect(tool.calls.last == "--json claude sync decide -n --exact --use=env:api=work/o -- work")
+        #expect(compare.nextStep == .apply)
+    }
+
+    @Test func tryAgainRepeatsAFailedKeepApart() async throws {
+        let tool = try DecideTool()
+        defer { tool.remove() }
+        let compare = EnvironmentCompareFlow(profile: "work", key: "env:api")
+        compare.show(conflict([work, personal]))
+        compare.pick(personal)
+        try tool.failing(true)
+        await compare.keepApart(with: tool.runner)?.value
+        #expect(compare.isFailed)
+        #expect(compare.ran == .keepApart)
+
+        try tool.failing(false)
+        await compare.tryAgain(with: tool.runner)?.value
+        #expect(tool.calls == [
+            "--json claude sync decide -y --exact --keep-apart=env:api -- work",
+            "--json claude sync decide -y --exact --keep-apart=env:api -- work",
+        ])
+        #expect(compare.flow.isFinished)
+    }
+
+    /// Keep Them Apart changes only what Chatkeep records, so it runs at once; it is the only
+    /// command a flow runs without a preview.
+    @Test func keepingApartIsTheOnlyChoiceThatRunsWithoutAPreview() async throws {
+        let tool = try DecideTool()
+        defer { tool.remove() }
+        let flow = WriteFlow<Report>()
+
+        await flow.recordKeepApart("env:api", in: "work", with: tool.runner)?.value
+
+        #expect(tool.calls == ["--json claude sync decide -y --exact --keep-apart=env:api -- work"])
+        #expect(flow.isFinished)
+    }
+}
+
+/// `claude sync decide --exact` takes a version only by a whole `account/organization`.
+@MainActor
+struct ExactAccountTests {
+    @Test func aVersionIsNamedOnlyByAWholeMember() {
+        let compare = EnvironmentCompareFlow(profile: "work", key: "env:api")
+        let partial = version(["9eee66ff"], "opus")
+        compare.show(conflict([partial, personal]))
+        compare.pick(partial)
+        #expect(compare.useCommand == nil)
+        #expect(compare.useProblem == "Chatkeep cannot name an account of this version in full. Choose Refresh and try again.")
+
+        compare.pick(personal)
+        #expect(compare.useProblem == nil)
+        #expect(compare.useCommand?.command(.preview).argv.contains("--use=env:api=personal/o") == true)
+    }
+}
+
+/// How many accounts get a picked version: an environment belongs to the account, so two
+/// organizations of one account count once.
+struct ReceivingAccountsTests {
+    @Test func organizationsOfOneAccountCountOnce() {
+        let two = conflict([version(["a/o", "a/o2"], "opus"), version(["b/o"], "sonnet")])
+        #expect(two.receivers(of: 0, profileMembers: nil).count == 1)
+        #expect(two.receivers(of: 1, profileMembers: nil) == ["a/o", "a/o2"])
+        #expect(two.receivingAccounts(of: 1, profileMembers: nil) == 1)
+        #expect(two.receivingAccounts(of: 0, profileMembers: ["a/o", "a/o2", "b/o", "b/o2", "c/o"]) == 2)
+        #expect(two.receivingAccounts(of: 7, profileMembers: nil) == 0)
+        #expect(SyncPending.Conflict.accountCount(["a/o", "a/o2", "b/o", "c"]) == 3)
+    }
+}

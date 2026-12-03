@@ -48,10 +48,10 @@ struct CommandTests {
         #expect(CLI.clearAccountName("31aa22bb").argv
             == ["--json", "claude", "accounts", "name", "--clear", "--", "31aa22bb"])
         #expect(CLI.decideSync("work", decisions: ["b2": .remove, "a1": .remove, "c3": .keep, "d4": .restore]).command(.preview).argv
-            == ["--json", "claude", "sync", "decide", "-n", "--remove=a1", "--remove=b2", "--keep=c3", "--restore=d4", "--", "work"])
+            == ["--json", "claude", "sync", "decide", "-n", "--exact", "--remove=a1", "--remove=b2", "--keep=c3", "--restore=d4", "--", "work"])
         #expect(CLI.decideSync("work", decisions: ["c3": .keep]).command(.apply).changesData)
         #expect(CLI.decideSync("work", decisions: ["c3": .keep]).command(.apply).argv
-            == ["--json", "claude", "sync", "decide", "-y", "--keep=c3", "--", "work"])
+            == ["--json", "claude", "sync", "decide", "-y", "--exact", "--keep=c3", "--", "work"])
         #expect(CLI.autoSync(on: true).argv == ["--json", "claude", "sync", "auto", "on"])
         #expect(CLI.autoSync(on: false).argv == ["--json", "claude", "sync", "auto", "off"])
     }
@@ -75,14 +75,14 @@ struct CommandTests {
             "--keep-apart=env:api", "--keep-apart=env:docs",
             "--", "everything",
         ]
-        #expect(decide.command(.preview).argv == ["--json", "claude", "sync", "decide", "-n"] + flags)
-        #expect(decide.command(.apply).argv == ["--json", "claude", "sync", "decide", "-y"] + flags)
+        #expect(decide.command(.preview).argv == ["--json", "claude", "sync", "decide", "-n", "--exact"] + flags)
+        #expect(decide.command(.apply).argv == ["--json", "claude", "sync", "decide", "-y", "--exact"] + flags)
         #expect(decide.command(.apply).changesData)
 
         #expect(CLI.decideSync("side-projects", decisions: [:], conflicts: ["env:sandbox": .use(account: "a1/o1")]).command(.preview).argv
-            == ["--json", "claude", "sync", "decide", "-n", "--use=env:sandbox=a1/o1", "--", "side-projects"])
+            == ["--json", "claude", "sync", "decide", "-n", "--exact", "--use=env:sandbox=a1/o1", "--", "side-projects"])
         #expect(CLI.decideSync("side-projects", decisions: [:], conflicts: ["env:sandbox": .keepApart]).command(.apply).argv
-            == ["--json", "claude", "sync", "decide", "-y", "--keep-apart=env:sandbox", "--", "side-projects"])
+            == ["--json", "claude", "sync", "decide", "-y", "--exact", "--keep-apart=env:sandbox", "--", "side-projects"])
     }
 
     @Test func previewAndApplyDifferOnlyInTheConfirmationFlag() {

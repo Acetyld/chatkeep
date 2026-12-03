@@ -1,3 +1,4 @@
+import ChatkeepKit
 import SwiftUI
 
 /// What a notice is about, which sets its symbol and color.
@@ -89,6 +90,32 @@ extension NoticeRow where Action == EmptyView {
 extension NoticeBanner where Action == EmptyView {
     init(kind: Kind, title: String, text: String) {
         self.init(kind: kind, title: title, text: text) { EmptyView() }
+    }
+}
+
+/// An error of a read or an action as a notice at the top of a screen: the tool's message, what
+/// to do about it, Try Again when reading again helps, and a button to hide it.
+struct ErrorNotice: View {
+    let error: ChatkeepError
+    var retry: (() -> Void)?
+    var dismiss: (() -> Void)?
+
+    var body: some View {
+        NoticeBanner(kind: .error, title: error.message, text: error.hint ?? "") {
+            HStack(spacing: 8) {
+                if let retry {
+                    Button("Try Again", action: retry)
+                        .secondaryActionStyle()
+                        .help("Read it again")
+                }
+                if let dismiss {
+                    Button("Dismiss", systemImage: "xmark", action: dismiss)
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .help("Hide this message")
+                }
+            }
+        }
     }
 }
 

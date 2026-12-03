@@ -1,8 +1,8 @@
 import Foundation
 
 /// `claude sync items`: every chat, scheduled task and environment any account of a sync profile
-/// lists, with how each account holds it and where it stands. One table per kind, one column per
-/// account.
+/// lists, with how each account holds it and where it stands. One screen per kind, with the
+/// accounts counted in one column.
 public struct SyncItems: Codable, Sendable, Hashable, ResultPayload {
     /// The three lists of a profile, each with a screen of its own.
     public enum Part: String, Sendable, Hashable, CaseIterable {
@@ -367,7 +367,13 @@ public enum SyncItemFilter: String, Sendable, Hashable, CaseIterable, Identifiab
 /// What waits for the Claude app on one screen, as a banner: a title and a sentence.
 public struct SyncWaitNotice: Sendable, Hashable {
     public var title: String
+    /// The sentence under the title; empty when the title says it all.
     public var text: String
+
+    /// The tooltip of the status of an item that waits for this reason.
+    public var statusText: String {
+        text.isEmpty ? "Waits for the Claude app." : text
+    }
 
     /// The banner for `count` items of `part` that wait for `reason`. `accounts` names the
     /// accounts whose lists the changes are for, as `claude sync pending` gives them: the
@@ -408,11 +414,10 @@ public struct SyncWaitNotice: Sendable, Hashable {
             )
         case .environments:
             return environments(count)
-        case .unknown(let raw):
-            return SyncWaitNotice(
-                title: "\(items) \(one ? "waits" : "wait") for the Claude app",
-                text: "The reason Chatkeep gives: \(raw.replacingOccurrences(of: "_", with: " "))."
-            )
+        case .unknown:
+            // A reason from a newer tool waits for the Claude app, as the JSON contract says;
+            // the tool's own word is not shown.
+            return SyncWaitNotice(title: "\(items) \(one ? "waits" : "wait") for the Claude app", text: "")
         }
     }
 
@@ -462,7 +467,7 @@ public struct SyncWaitNotice: Sendable, Hashable {
 extension SyncItems.Schedule {
     /// When the task runs, in words: `Every day at 12:00`, `Weekdays at 08:30`, `Mondays at
     /// 09:00`, `Day 1 of the month at 10:00`, `Once, on 3 Dec 2026 at 14:00`. A cron line these
-    /// words do not cover shows as written.
+    /// words do not cover is a `Custom schedule`; `customTiming` gives it as written.
     public func words(timeZone: TimeZone = .current, locale: Locale = .current) -> String? {
         if let fireAt {
             var style = Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale)
@@ -470,12 +475,25 @@ extension SyncItems.Schedule {
             return "Once, on \(fireAt.formatted(style))"
         }
         guard let cron = cron?.trimmingCharacters(in: .whitespaces), !cron.isEmpty else { return nil }
+        return Self.cronWords(cron) ?? Self.custom
+    }
+
+    /// The timing as written, for the tooltip, when the words cannot say it; `nil` when they can.
+    public func customTiming(timeZone: TimeZone = .current, locale: Locale = .current) -> String? {
+        guard words(timeZone: timeZone, locale: locale) == Self.custom else { return nil }
+        return cron?.trimmingCharacters(in: .whitespaces)
+    }
+
+    public static let custom = "Custom schedule"
+
+    /// The words for a cron line; `nil` for one they do not cover.
+    private static func cronWords(_ cron: String) -> String? {
         let fields = cron.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
         guard fields.count == 5,
               let minute = Int(fields[0]), (0..<60).contains(minute),
               let hour = Int(fields[1]), (0..<24).contains(hour),
               fields[3] == "*"
-        else { return cron }
+        else { return nil }
         let time = String(format: "%02d:%02d", hour, minute)
         let (day, weekday) = (fields[2], fields[4])
         if day == "*" {
@@ -484,12 +502,12 @@ extension SyncItems.Schedule {
             case "1-5", "MON-FRI", "mon-fri": return "Weekdays at \(time)"
             case "0,6", "6,0", "SAT,SUN", "sat,sun": return "Weekends at \(time)"
             default:
-                guard let number = Int(weekday), (0...7).contains(number) else { return cron }
+                guard let number = Int(weekday), (0...7).contains(number) else { return nil }
                 let names = ["Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays"]
                 return "\(names[number]) at \(time)"
             }
         }
-        guard weekday == "*", let number = Int(day), (1...31).contains(number) else { return cron }
+        guard weekday == "*", let number = Int(day), (1...31).contains(number) else { return nil }
         return "Day \(number) of the month at \(time)"
     }
 }

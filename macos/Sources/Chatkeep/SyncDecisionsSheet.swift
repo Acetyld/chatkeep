@@ -132,6 +132,8 @@ struct SyncDecisionsSheet: View {
                     Divider()
                     Button("Nothing Yet") { choices.setAll(nil, in: items) }
                 }
+                .pillMenuStyle()
+                .controlSize(.small)
                 .fixedSize()
                 .disabled(items.isEmpty)
                 .help(items.isEmpty ? "There is nothing to choose for." : "Choose the same for every row. A row where that has to wait keeps its own choice.")
@@ -181,7 +183,9 @@ struct SyncDecisionsSheet: View {
         var parts = ["Deleted in \(names(item.deletedIn))", "still listed in \(names(item.listedIn))"]
         if item.isTask, let task = app.syncItems.profiles.first(where: { $0.name == profile })?.items(.tasks).first(where: { $0.key == item.chat }),
            let words = task.schedule?.words() {
-            let runs = "runs \(words.prefix(1).lowercased())\(words.dropFirst())"
+            let runs = words == SyncItems.Schedule.custom
+                ? "runs on a custom schedule"
+                : "runs \(words.prefix(1).lowercased())\(words.dropFirst())"
             parts.append(task.enabled == false ? "\(runs), switched off" : runs)
         }
         if let brief = item.environment?.brief, !brief.isEmpty {
@@ -231,6 +235,7 @@ struct SyncDecisionsSheet: View {
             }
             Spacer(minLength: 8)
             Button("Compare\u{2026}") { comparing = CompareTarget(profile: profile, key: conflict.key) }
+                .secondaryActionStyle()
                 .help("See the versions side by side and pick one")
                 .accessibilityLabel("Compare the versions of \(conflict.title)")
         }

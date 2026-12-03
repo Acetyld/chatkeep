@@ -104,6 +104,25 @@ final class ConnectorsModel {
         }
     }
 
+    /// Why Make Local in the toolbar cannot run: as `makeLocalProblem(on:)`, and once something
+    /// is selected, saying that it cannot be made local.
+    func makeLocalToolbarProblem(on screen: Screen) -> String? {
+        let thing: String
+        switch screen {
+        case .connectors:
+            guard selectedConnector != nil else { return makeLocalProblem(on: screen) }
+            thing = "connector"
+        case .plugins:
+            guard selectedPlugin != nil else { return makeLocalProblem(on: screen) }
+            thing = "plugin"
+        default:
+            return makeLocalProblem(on: screen)
+        }
+        guard let problem = makeLocalProblem(on: screen) else { return nil }
+        let start = "This \(thing) cannot be made local."
+        return problem.hasPrefix(start) ? problem : "\(start) \(problem)"
+    }
+
     func removeLocalProblem(on screen: Screen) -> String? {
         switch screen {
         case .connectors:

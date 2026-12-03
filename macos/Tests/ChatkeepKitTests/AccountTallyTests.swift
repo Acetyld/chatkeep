@@ -62,11 +62,8 @@ struct AccountTallyTests {
         #expect(AccountTally.none.detail == "")
     }
 
-    @Test func namesInASentence() {
-        #expect(AccountNames.sentence([]) == "")
-        #expect(AccountNames.sentence(["Work"]) == "Work")
-        #expect(AccountNames.sentence(["Work", "Studio"]) == "Work and Studio")
-        #expect(AccountNames.sentence(["Work", "Studio", "Personal", "Client A"]) == "Work, Studio and 2 more")
+    @Test func namesOnAChip() {
+        #expect(AccountNames.short(["Work", "Studio"]) == "Work, Studio")
         #expect(AccountNames.short(["Work", "Studio", "Personal"]) == "Work, Studio, +1")
     }
 

@@ -30,6 +30,9 @@ enum Action {
     case compareEnvironment(profile: String, key: String)
     case restoreEnvironments
     case editSyncProfile(name: String?, adding: Bool)
+    /// Take one account (`account/organization`) out of a sync profile, or remove the whole
+    /// profile when `member` is `nil`.
+    case removeFromSyncProfile(name: String, member: String?)
     case makeConnectorLocal(Connector)
     case removeLocalConnector(Connector)
     case makePluginLocal(Plugin)

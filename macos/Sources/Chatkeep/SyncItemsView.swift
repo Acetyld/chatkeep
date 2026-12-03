@@ -69,11 +69,6 @@ final class SyncItemsModel {
     func allItems(_ part: SyncItems.Part) -> [SyncItems.Item] {
         profiles.flatMap { $0.items(part) }
     }
-
-    /// The profiles where an item of this part waits for a decision.
-    func profilesToDecide(_ part: SyncItems.Part) -> [String] {
-        profiles.filter { $0.items(part).contains { $0.status == .toDecide } }.map(\.name)
-    }
 }
 
 /// One row: an item of one profile.
@@ -92,8 +87,8 @@ struct SyncItemGroup: Identifiable {
     var id: String { profile }
 }
 
-/// The Chats, Scheduled Tasks or Environments screen: one table with a column per account of
-/// the sync profiles, and where each item stands.
+/// The Chats, Scheduled Tasks or Environments screen: one table with the accounts counted in one
+/// column, every account of the selected row by name under it, and where each item stands.
 struct SyncItemsView: View {
     let model: SyncItemsModel
     let part: SyncItems.Part
@@ -102,21 +97,22 @@ struct SyncItemsView: View {
     var body: some View {
         content
             .safeAreaInset(edge: .top, spacing: 0) {
-                if model.items.hasLoaded {
-                    SyncItemBanners(model: model, part: part)
-                }
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if let error = model.items.error {
-                    ErrorBanner(error: error) { model.items.error = nil }
-                        .padding(10)
+                VStack(spacing: 0) {
+                    if let error = model.items.error {
+                        BannerStack {
+                            ErrorNotice(error: error, retry: { model.reload(with: app.accounts) }, dismiss: { model.items.error = nil })
+                        }
+                    }
+                    if model.items.hasLoaded {
+                        SyncItemBanners(model: model, part: part)
+                    }
                 }
             }
             .pageTitle(part.screenTitle, help: part.pageHelp)
             .toolbar { toolbar }
             .task {
                 if !model.items.hasLoaded, !model.items.isLoading { model.load() }
-                // The column titles and the banners name the accounts, and Sync Now lists the
+                // The accounts column and the banners name the accounts, and Sync Now lists the
                 // profiles: both come from the accounts screen's reads.
                 if !app.accounts.list.hasLoaded { app.accounts.loadAll() }
             }
@@ -188,13 +184,8 @@ struct SyncItemsView: View {
         }
         ToolbarGap()
         ToolbarItem(placement: .primaryAction) {
-            SyncNowToolbarButton(problem: syncNowProblem) { app.present(.syncNow(profile: nil)) }
+            SyncNowToolbarButton(problem: app.accounts.syncNowProblem) { app.present(.syncNow(profile: nil)) }
         }
-    }
-
-    private var syncNowProblem: String? {
-        guard let items = model.items.value else { return "Reading the sync profiles…" }
-        return items.profiles.isEmpty ? "Make a sync profile first." : nil
     }
 
     // MARK: - Show in Projects
@@ -323,7 +314,8 @@ struct SyncItemsTable: View {
             .width(min: 160, ideal: 240)
             TableColumn("Runs") { row in
                 if let words = row.item.schedule?.words() {
-                    Text(words).foregroundStyle(.secondary).lineLimit(1).help(row.item.schedule?.cron ?? words)
+                    // A schedule the words cannot say shows as custom; its timing only here.
+                    Text(words).foregroundStyle(.secondary).lineLimit(1).help(row.item.schedule?.customTiming() ?? words)
                 }
             }
             .width(min: 110, ideal: 160)
@@ -429,7 +421,7 @@ struct SyncItemsTable: View {
     private func statusHelp(_ item: SyncItems.Item) -> String {
         // A task that stays off in an account because it runs in the cloud there.
         if part == .tasks, !item.keptOffInCloud.isEmpty {
-            let accounts = AccountNames.sentence(item.keptOffInCloud.map { app.accounts.label(for: $0) })
+            let accounts = NameList.sentence(item.keptOffInCloud.map { app.accounts.label(for: $0) })
             let one = item.keptOffInCloud.count == 1
             return "\(accounts) \(one ? "runs" : "run") this task in the cloud. Switching it on here would run it twice, so it stays off in \(one ? "that account" : "those accounts")."
         }
@@ -442,8 +434,10 @@ struct SyncItemsTable: View {
             }
         case .ready: return "The next sync makes this change."
         case .waits:
-            let reasons = item.waits.map {
-                SyncWaitNotice.make($0, part: part, count: 1, accounts: nil).text
+            var reasons: [String] = []
+            for reason in item.waits {
+                let text = SyncWaitNotice.make(reason, part: part, count: 1, accounts: nil).statusText
+                if !reasons.contains(text) { reasons.append(text) }
             }
             return reasons.isEmpty ? "Waits for the Claude app." : reasons.joined(separator: " ")
         case .toDecide: return "Waits for your decision. Nothing changes until you choose."
@@ -451,7 +445,7 @@ struct SyncItemsTable: View {
         case .leftAlone:
             return item.importedFrom != nil
                 ? "The Claude app's own import of a task of another account. The sync leaves it as it is."
-                : "The accounts do not hold it alike, and the sync leaves it as it is. chatkeep claude sync -n in a terminal says why."
+                : "The accounts do not hold it alike, and the sync leaves it as it is."
         case .unknown(let raw): return "A status this version of the app does not know: \(raw)."
         }
     }
@@ -554,7 +548,7 @@ struct SyncItemBanners: View {
         }
         return reasons.map { reason in
             UnreadNotice(
-                title: "The \(part.plural) of \(AccountNames.sentence(reason.profiles)) could not be read",
+                title: "The \(part.plural) of \(NameList.sentence(reason.profiles)) could not be read",
                 text: reason.text
             )
         }
@@ -576,7 +570,7 @@ struct SyncItemBanners: View {
 
     /// Account names in a sentence: at most two, then the rest counted.
     private func names(_ members: [String]) -> String {
-        AccountNames.sentence(members.map { app.accounts.label(for: $0) })
+        NameList.sentence(members.map { app.accounts.label(for: $0) })
     }
 
     private var waitNotices: [SyncWaitNotice] {
@@ -683,6 +677,7 @@ struct DecideButton: View {
                     Button(profile) { app.present(.decideSyncItems(profile: profile, part: part)) }
                 }
             }
+            .pillMenuStyle(prominent: true)
             .fixedSize()
             .help("Choose the profile to decide for")
         }
@@ -707,6 +702,7 @@ struct CompareButton: View {
                     Button(showsProfiles ? "\(entry.name) in \(entry.target.profile)" : entry.name) { open(entry.target) }
                 }
             }
+            .pillMenuStyle(prominent: true)
             .fixedSize()
             .help("Choose the environment to compare")
         }

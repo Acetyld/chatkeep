@@ -139,17 +139,29 @@ struct ToolbarAndRestoreTests {
     }
 
     @Test func aRefusalIsToldInPlainWords() {
-        func refusal(_ message: String) -> EnvironmentRestoreRefusal {
-            EnvironmentRestoreRefusal(ChatkeepError(kind: .failed, message: message))
+        func refusal(_ message: String, reason: String?) -> EnvironmentRestoreRefusal {
+            EnvironmentRestoreRefusal(ChatkeepError(kind: .failed, message: message, reason: reason))
         }
-        #expect(refusal("The Claude desktop app is running (pid 4242). Quit it first.") == .appRunning)
-        #expect(refusal("There is no backup of the saved environments to put back.") == .noBackup)
-        #expect(refusal("The Claude desktop app has no saved environments on this computer.") == .noEnvironments)
-        #expect(refusal("Another program has the app's page storage open (pid 7). Quit it first.") == .other)
+        #expect(refusal("The Claude desktop app is running (pid 4242). Quit it first.", reason: "app_running") == .appRunning)
+        #expect(refusal("There is no backup of the saved environments to put back.", reason: "no_backup") == .noBackup)
+        #expect(refusal("The Claude desktop app has no saved environments on this computer.", reason: "no_environments") == .noEnvironments)
+        // The sentence alone no longer decides: without a reason the tool's own message shows.
+        #expect(refusal("The Claude desktop app is running (pid 4242). Quit it first.", reason: nil) == .other)
+        #expect(refusal("Another program has the app's page storage open (pid 7). Quit it first.", reason: nil) == .other)
         #expect(EnvironmentRestoreRefusal.appRunning.words?.title == "Quit the Claude app first")
         #expect(EnvironmentRestoreRefusal.appRunning.words?.text == "Environments change only while the Claude app is quit.")
         #expect(EnvironmentRestoreRefusal.noBackup.words?.title == "There is no backup yet")
         #expect(EnvironmentRestoreRefusal.other.words == nil)
+    }
+
+    /// Without the time of the backup the sheet cannot say what goes back, so Restore stays off.
+    @Test func restoreNeedsTheTimeOfTheBackup() {
+        let dated = EnvironmentRestore.Backup(path: "/b/1", takenAt: Date(timeIntervalSince1970: 1_796_202_000))
+        #expect(EnvironmentRestoreAvailability.restoreProblem(backup: dated) == nil)
+        #expect(EnvironmentRestoreAvailability.restoreProblem(backup: EnvironmentRestore.Backup(path: "/b/1"))
+            == "Chatkeep cannot tell when this backup was made, so it cannot say what you would go back to.")
+        #expect(EnvironmentRestoreAvailability.restoreProblem(backup: nil)
+            == "Chatkeep cannot tell when this backup was made, so it cannot say what you would go back to.")
     }
 
     @Test func restoreBackupIsOffOnlyWhileTheClaudeAppIsKnownToRun() {

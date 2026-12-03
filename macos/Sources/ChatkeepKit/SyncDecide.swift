@@ -258,8 +258,8 @@ extension SyncPending.Conflict {
         "Compare \(title)"
     }
 
-    /// The line under that title: whether the accounts agreed at an earlier sync. Nothing with
-    /// one version, which has nothing to compare.
+    /// The notice in the body of that dialog: whether the accounts agreed at an earlier sync.
+    /// Nothing with one version, which has nothing to compare.
     public var agreementLine: String? {
         guard !hasOneVersion else { return nil }
         guard agreedBefore else {
@@ -309,6 +309,17 @@ extension SyncPending.Conflict {
             return versions.enumerated().filter { $0.offset != index }.flatMap(\.element.accounts)
         }
         return profileMembers.filter { !holding.contains($0) && !deletedIn.contains($0) }
+    }
+
+    /// How many accounts get version `index`, for `receiversLine(_:)`. An environment belongs to
+    /// the account, not to an organization of it, so the organizations of one account count once.
+    public func receivingAccounts(of index: Int, profileMembers: [String]?, deletedIn: [String] = []) -> Int {
+        Self.accountCount(receivers(of: index, profileMembers: profileMembers, deletedIn: deletedIn))
+    }
+
+    /// The number of accounts among `account/organization` members.
+    public static func accountCount(_ members: [String]) -> Int {
+        Set(members.map { $0.split(separator: "/", maxSplits: 1).first.map(String.init) ?? $0 }).count
     }
 
     /// `3 accounts get this version`; `nil` when no account would.

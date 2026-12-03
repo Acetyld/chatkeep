@@ -1,11 +1,18 @@
+import AppKit
 import ChatkeepKit
 import SwiftUI
 
 /// The sidebar: the screens of `Screen`, in their groups, with a count where something waits.
 /// It is the split view's own sidebar, which floats as glass over the window on macOS 26; no
 /// divider is drawn between it and the content.
+///
+/// Activity and Maintenance are pinned under the list, so the list's own arrow keys never reach
+/// them. While the list has the keyboard, Down on its last row and Up or Down on a pinned row
+/// move along `Screen.neighbor(below:)`, so every screen is reachable with the arrow keys.
 struct Sidebar: View {
     @Bindable var app: AppModel
+    @FocusState private var listHasFocus: Bool
+    @State private var keyMonitor: Any?
 
     var body: some View {
         let counts = app.sidebarCounts
@@ -23,6 +30,12 @@ struct Sidebar: View {
                 }
             }
         }
+        .focused($listHasFocus)
+        .onAppear(perform: watchArrowKeys)
+        .onDisappear {
+            if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+            keyMonitor = nil
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             // Pinned at the bottom, whatever the height of the window.
             VStack(spacing: 2) {
@@ -34,6 +47,30 @@ struct Sidebar: View {
             }
             .padding(.horizontal, 10)
             .padding(.bottom, 10)
+        }
+    }
+}
+
+extension Sidebar {
+    /// Moves across the edge between the list and the pinned rows. Inside the list the list's own
+    /// arrow keys do the work.
+    private func watchArrowKeys() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let below: Bool
+            switch event.keyCode {
+            case 125: below = true   // Down Arrow
+            case 126: below = false  // Up Arrow
+            default: return event
+            }
+            guard listHasFocus,
+                  event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+                  let next = app.screen.neighbor(below: below)
+            else { return event }
+            let pinned = Screen.screens(in: .pinned)
+            guard pinned.contains(app.screen) || pinned.contains(next) else { return event }
+            app.screen = next
+            return nil
         }
     }
 }

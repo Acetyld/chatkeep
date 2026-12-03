@@ -18,6 +18,11 @@ struct PluginsView: View {
     var body: some View {
         content
             .safeAreaInset(edge: .top, spacing: 0) {
+                if let error = model.pluginList.error {
+                    BannerStack {
+                        ErrorNotice(error: error, retry: { model.loadAll() }, dismiss: { model.pluginList.error = nil })
+                    }
+                }
                 if model.pluginList.hasLoaded {
                     BannerStack {
                         LocalBanners(
@@ -27,12 +32,6 @@ struct PluginsView: View {
                             isSame: isSame
                         )
                     }
-                }
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if let error = model.pluginList.error {
-                    ErrorBanner(error: error) { model.pluginList.error = nil }
-                        .padding(10)
                 }
             }
             .pageTitle("Plugins", help: Self.pageHelp)
@@ -132,7 +131,7 @@ struct PluginsView: View {
             ToolbarIconButton(
                 "Make Local",
                 systemImage: "arrow.down.to.line",
-                problem: model.makeLocalProblem(on: .plugins).map(Self.cannotMakeLocal)
+                problem: model.makeLocalToolbarProblem(on: .plugins)
             ) {
                 model.makeLocal(on: .plugins, in: app)
             }
@@ -148,10 +147,6 @@ struct PluginsView: View {
             }
             ToolbarIconButton("Refresh", systemImage: "arrow.clockwise") { model.loadAll() }
         }
-    }
-
-    private static func cannotMakeLocal(_ problem: String) -> String {
-        problem.hasPrefix("Select") ? problem : "This plugin cannot be made local. \(problem)"
     }
 }
 

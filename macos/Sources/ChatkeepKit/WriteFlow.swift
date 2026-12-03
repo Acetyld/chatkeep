@@ -3,7 +3,8 @@ import Observation
 
 /// The one flow every change follows: preview with `-n`, then apply with `-y` exactly what was
 /// previewed. When Cursor or Claude Code still holds the data, the command can go to the queue
-/// instead, again exactly the command that was tried.
+/// instead, again exactly the command that was tried. The one exception is
+/// `recordKeepApart(_:in:with:then:)`, which only changes what Chatkeep records.
 @MainActor
 @Observable
 public final class WriteFlow<Payload: ReportPayload> {
@@ -90,17 +91,6 @@ public final class WriteFlow<Payload: ReportPayload> {
         return task
     }
 
-    /// Runs `command` for real without a preview first, for a dialog whose button says exactly
-    /// what happens, such as Use This Version. It becomes the command of this flow, so Try Again
-    /// and the queue offer work on it as after a preview.
-    @discardableResult
-    public func apply(_ command: WriteCommand<Payload>, with runner: ChatkeepRunner, then done: @escaping @MainActor () -> Void = {}) -> Task<Void, Never>? {
-        task?.cancel()
-        previewed = command
-        tried = command
-        return apply(with: runner, then: done)
-    }
-
     /// The arguments to queue after `tool_running`, for the form as it is now (`current`).
     ///
     /// After a blocked real run they are the tool's own `queue_args`: what ran. After a blocked
@@ -156,5 +146,26 @@ public final class WriteFlow<Payload: ReportPayload> {
         stage = .editing
         previewed = nil
         tried = nil
+    }
+}
+
+extension WriteFlow where Payload == Report {
+    /// Keep Them Apart in the compare dialog: `claude sync decide --keep-apart` for one
+    /// environment, run for real at once. It changes only what Chatkeep records about the
+    /// environment, never the data of the Claude app, so it needs no preview; it is the only
+    /// command a flow runs without one. It becomes the command of this flow, so Try Again and
+    /// the queue offer work on it as after a preview.
+    @discardableResult
+    public func recordKeepApart(
+        _ key: String,
+        in profile: String,
+        with runner: ChatkeepRunner,
+        then done: @escaping @MainActor () -> Void = {}
+    ) -> Task<Void, Never>? {
+        task?.cancel()
+        let command = CLI.decideSync(profile, decisions: [:], conflicts: [key: .keepApart])
+        previewed = command
+        tried = command
+        return apply(with: runner, then: done)
     }
 }

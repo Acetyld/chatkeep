@@ -55,6 +55,7 @@ struct ActionSheetView: View {
         case .compareEnvironment(let profile, let key): EnvironmentCompareSheet(profile: profile, key: key)
         case .restoreEnvironments: EnvironmentRestoreSheet()
         case .editSyncProfile(let name, let adding): SyncProfileSheet(name: name, adding: adding)
+        case .removeFromSyncProfile(let name, let member): RemoveFromSyncProfileSheet(profile: name, member: member)
         case .makeConnectorLocal(let connector): MakeConnectorLocalSheet(connector: connector)
         case .removeLocalConnector(let connector): RemoveLocalConnectorSheet(connector: connector)
         case .makePluginLocal(let plugin): MakePluginLocalSheet(plugin: plugin)

@@ -155,7 +155,11 @@ struct SyncProfileSheet: View {
         ) {
             if existingName == nil {
                 Section {
-                    TextField("Name", text: $name, prompt: Text("everything"))
+                    LabeledContent("Name") {
+                        TextField("Name", text: $name, prompt: Text("everything"))
+                            .labelsHidden()
+                            .pillField()
+                    }
                     if profile != nil {
                         Label("A profile with this name exists. Creating it again replaces its accounts.", systemImage: "exclamationmark.triangle.fill")
                             .foregroundStyle(Theme.warning)
@@ -177,6 +181,63 @@ struct SyncProfileSheet: View {
         }
         .onAppear {
             if !adding, let profile { picked = Set(profile.accounts.map(\.member)) }
+        }
+    }
+}
+
+/// `claude sync rm`: take one account out of a sync profile, or remove the whole profile. It
+/// shows its preview first, as every change does.
+struct RemoveFromSyncProfileSheet: View {
+    let profile: String
+    /// The `account/organization` to take out; `nil` removes the profile.
+    let member: String?
+    @State private var flow = WriteFlow<Report>()
+    @Environment(AppModel.self) private var app
+
+    private var title: String {
+        guard let member else { return "Remove the Profile \u{201C}\(profile)\u{201D}" }
+        return "Remove \(app.accounts.label(for: member)) from \(profile)"
+    }
+
+    /// What stays as it is, and what stops.
+    private var help: String {
+        guard let member else {
+            return "Its accounts stop syncing with each other. Their chats, scheduled tasks and environments stay as they are."
+        }
+        let others = app.accounts.profileList.first { $0.name == profile }?.accounts.map(\.member).filter { $0 != member } ?? []
+        let stays = "Its chats, scheduled tasks and environments stay as they are."
+        guard !others.isEmpty else { return stays }
+        // Past two accounts a list of names is too long to read.
+        let following = others.count > NameList.named ? "the other \(others.count) accounts" : app.accounts.labels(for: others)
+        return "\(stays) It stops following \(following)."
+    }
+
+    var body: some View {
+        WriteSheet(
+            title: title,
+            summary: "",
+            applyLabel: "Remove",
+            command: CLI.removeFromSyncProfile(profile, accounts: member.map { [$0] } ?? []),
+            flow: flow,
+            previewAutomatically: true,
+            help: help,
+            destructive: true,
+            retriesOnFailure: true,
+            fields: {
+                if member == nil {
+                    Section {
+                        NoticeRow(
+                            kind: .decide,
+                            title: "The choices remembered for it are lost",
+                            text: "What you decided in this profile, such as items you chose to keep and environments you keep apart, goes with it. A new profile with these accounts asks again."
+                        )
+                    }
+                }
+            },
+            extra: { _ in EmptyView() }
+        )
+        .task {
+            if !app.accounts.list.hasLoaded { app.accounts.loadAll() }
         }
     }
 }

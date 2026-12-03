@@ -1,7 +1,7 @@
 import ChatkeepKit
 import SwiftUI
 
-/// The accounts of a dialog that picks several: a search over name, e-mail and organization,
+/// The accounts of a dialog that picks several: a search over name and e-mail address,
 /// Select All for what the search shows, and a list that scrolls inside a fixed height, so a
 /// dialog stays the same size with two accounts or with dozens. The count of what is picked
 /// goes next to the dialog's buttons, in the `footer` of its `WriteSheet`.
@@ -57,7 +57,7 @@ struct AccountPicker: View {
         .background(.background, in: Capsule())
         .overlay(Capsule().strokeBorder(.separator, lineWidth: 1))
         .disabled(choices.isEmpty)
-        .help(choices.isEmpty ? emptyText : "Search by name, e-mail address or organization")
+        .help(choices.isEmpty ? emptyText : "Search by name or e-mail address")
     }
 
     private var list: some View {
@@ -76,26 +76,22 @@ struct AccountPicker: View {
                     Toggle(isOn: binding(for: account)) {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(account.label)
-                            Text(Self.detail(account))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            if let detail = AccountPicking.detail(account, among: choices) {
+                                Text(detail)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                     .toggleStyle(.checkbox)
                     .padding(.vertical, 6)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .help(account.organization)
+                    .help("Account ID: \(account.member)")
                 }
             }
             .padding(.horizontal, 2)
         }
         .frame(height: Self.listHeight)
-    }
-
-    /// `me@work.test · 9f2c41d0`: the e-mail address and the organization, which tell two
-    /// organizations of one address apart.
-    static func detail(_ account: Account) -> String {
-        [account.email ?? "Unknown e-mail address", Format.shortID(account.organization)].joined(separator: " · ")
     }
 
     private func binding(for account: Account) -> Binding<Bool> {

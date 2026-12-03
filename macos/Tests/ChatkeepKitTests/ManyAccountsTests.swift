@@ -63,6 +63,25 @@ struct AccountPickerTests {
         #expect(AccountPicking.selectAllProblem([], picked: [], search: "") == "There is no account to select.")
     }
 
+    /// The picker shows no ids: the e-mail address under a name the user gave, nothing under an
+    /// address that is the name already, and a word when two unnamed accounts share an address.
+    @Test("The line under an account tells accounts of one address apart by their name")
+    func detailLine() {
+        let unnamedHome = account("me@home.test", email: "me@home.test", organization: "home-org")
+        let unnamedTwin = account("me@home.test", email: "me@home.test", organization: "twin-org")
+        let named = account("Home", email: "me@home.test", organization: "third-org", name: "Home")
+        let alone = account("solo@x.test", email: "solo@x.test", organization: "solo-org")
+        let none = account("abc12345", email: nil, organization: "none-org")
+        let all = [unnamedHome, unnamedTwin, named, alone, none]
+
+        #expect(AccountPicking.detail(named, among: all) == "me@home.test")
+        #expect(AccountPicking.detail(alone, among: all) == nil)
+        #expect(AccountPicking.detail(unnamedHome, among: all) == "Another account has this e-mail address. Name it to tell them apart.")
+        #expect(AccountPicking.detail(unnamedHome, among: [unnamedHome, named]) == nil)
+        #expect(AccountPicking.detail(none, among: all) == "Unknown e-mail address")
+        #expect(AccountPicking.detail(work, among: everyone) == "me@work.test")
+    }
+
     @Test("The count is out of every account offered, and ignores picks no longer offered")
     func summary() {
         #expect(AccountPicking.summary(picked: [], among: everyone) == "0 of 5 selected")
@@ -126,5 +145,24 @@ struct TodoFoldingTests {
         let many = todo(["Acme team", "Personal", "Studio"])
         #expect(TodoFolding.initiallyUnfolded(many, openAccount: "Studio/org") == ["Studio/org"])
         #expect(TodoFolding.initiallyUnfolded(many, openAccount: "Elsewhere/org") == ["Acme team/org"])
+    }
+}
+
+@Suite("Taking an account out of a sync profile")
+struct ProfileMemberRemovalTests {
+    private func profile(_ count: Int) -> SyncProfiles.Profile {
+        SyncProfiles.Profile(name: "work", accounts: (0..<count).map { index in
+            SyncProfiles.Member(
+                account: "a\(index)", label: "Account \(index)", name: nil, email: nil,
+                organization: "o", member: "a\(index)/o", signedIn: false
+            )
+        })
+    }
+
+    @Test("A profile keeps at least two accounts; with two, the profile is removed instead")
+    func keepsTwo() {
+        #expect(profile(3).removeMemberProblem == nil)
+        #expect(profile(2).removeMemberProblem == "A sync profile needs at least two accounts. Remove the profile instead.")
+        #expect(profile(1).removeMemberProblem == "A sync profile needs at least two accounts. Remove the profile instead.")
     }
 }

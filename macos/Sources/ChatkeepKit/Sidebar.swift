@@ -87,12 +87,46 @@ public enum Screen: String, Hashable, CaseIterable, Identifiable, Sendable {
         allCases.filter { $0.group == group }
     }
 
-    /// The digit of the Command shortcut that opens the screen: 1 to 9 for the first nine in
-    /// sidebar order, top to bottom. The rest have none.
-    public var shortcutDigit: Character? {
-        let order = Group.allCases.flatMap { Self.screens(in: $0) }
-        guard let index = order.firstIndex(of: self), index < 9 else { return nil }
-        return Character(String(index + 1))
+    /// Every screen in sidebar order, top to bottom, the pinned ones last.
+    public static var sidebarOrder: [Screen] {
+        Group.allCases.flatMap { screens(in: $0) }
+    }
+
+    /// The shortcut that opens the screen: Command-1 to Command-9 for the first nine in sidebar
+    /// order, Command-0 for the tenth, then Option-Command-1 upward for the rest. The app's menus
+    /// use none of these for anything else.
+    public var shortcut: ScreenShortcut {
+        let index = Self.sidebarOrder.firstIndex(of: self) ?? 0
+        switch index {
+        case ..<9: return ScreenShortcut(key: Character(String(index + 1)))
+        case 9: return ScreenShortcut(key: "0")
+        default: return ScreenShortcut(key: Character(String(index - 9)), option: true)
+        }
+    }
+
+    /// The screen above (`below: false`) or below this one in the sidebar, for the arrow keys:
+    /// the pinned screens follow the list. `nil` at either end.
+    public func neighbor(below: Bool) -> Screen? {
+        let order = Self.sidebarOrder
+        guard let index = order.firstIndex(of: self) else { return nil }
+        let next = below ? index + 1 : index - 1
+        return order.indices.contains(next) ? order[next] : nil
+    }
+}
+
+/// A key that opens a screen, with Command, and Option as well when `option` is set.
+public struct ScreenShortcut: Sendable, Hashable {
+    public var key: Character
+    public var option: Bool
+
+    public init(key: Character, option: Bool = false) {
+        self.key = key
+        self.option = option
+    }
+
+    /// In words: `Command-3`, `Option-Command-1`.
+    public var spoken: String {
+        (option ? "Option-Command-" : "Command-") + String(key)
     }
 }
 

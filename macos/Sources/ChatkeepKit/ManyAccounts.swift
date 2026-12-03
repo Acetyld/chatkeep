@@ -26,6 +26,19 @@ public enum AccountPicking {
         }
     }
 
+    /// The line under an account in a picker. Ids are not shown: the e-mail address goes under a
+    /// name the user gave, nothing goes under an address that is the name already, and when an
+    /// unnamed account shares its address with another one, the line says to name it, since only
+    /// a name tells them apart.
+    public static func detail(_ account: Account, among accounts: [Account]) -> String? {
+        guard let email = account.email else { return "Unknown e-mail address" }
+        if account.name?.trimmingCharacters(in: .whitespaces).isEmpty == false, account.label != email {
+            return email
+        }
+        let shared = accounts.contains { $0.member != account.member && $0.email == email && $0.name == nil }
+        return shared ? "Another account has this e-mail address. Name it to tell them apart." : nil
+    }
+
     /// The accounts the search shows, in their own order.
     public static func filter(_ accounts: [Account], search: String) -> [Account] {
         accounts.filter { matches($0, search: search) }

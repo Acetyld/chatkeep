@@ -98,32 +98,22 @@ public enum AccountTally: Sendable, Hashable {
         case .none: "Belongs to no account"
         case .all(let count): count == 1 ? "The one account has it" : "All \(count) accounts have it"
         case .missing(let have, let of, let lacking):
-            "\(have) of \(of) accounts have it. Not in \(AccountNames.sentence(lacking))"
+            "\(have) of \(of) accounts have it. Not in \(NameList.sentence(lacking))"
         case .unknown(let have, let of, let unknown):
-            "\(have) of \(of) accounts have it. Not known for \(AccountNames.sentence(unknown))"
+            "\(have) of \(of) accounts have it. Not known for \(NameList.sentence(unknown))"
         case .differs(let versions):
             versions.map { "The accounts hold \($0) versions of it" } ?? "The accounts hold other versions of it"
-        case .onlyIn(let names): "Only in \(AccountNames.sentence(names))"
+        case .onlyIn(let names): "Only in \(NameList.sentence(names))"
         }
     }
 }
 
-/// Account names in a short text: at most two by name, then the rest counted, so a sentence
-/// stays readable with dozens of accounts.
+/// Account names on a chip: at most two by name, then the rest counted, so a chip stays short
+/// with dozens of accounts. A sentence uses `NameList.sentence(_:)`.
 public enum AccountNames {
-    /// For a chip: `Personal`, `Personal, Studio`, `Personal, Studio, +3`.
+    /// `Personal`, `Personal, Studio`, `Personal, Studio, +3`.
     public static func short(_ names: [String]) -> String {
-        guard names.count > 2 else { return names.joined(separator: ", ") }
-        return "\(names[0]), \(names[1]), +\(names.count - 2)"
-    }
-
-    /// For a sentence: `Personal`, `Personal and Studio`, `Personal, Studio and 3 more`.
-    public static func sentence(_ names: [String]) -> String {
-        switch names.count {
-        case 0: return ""
-        case 1: return names[0]
-        case 2: return "\(names[0]) and \(names[1])"
-        default: return "\(names[0]), \(names[1]) and \(names.count - 2) more"
-        }
+        guard names.count > NameList.named else { return names.joined(separator: ", ") }
+        return "\(names[0]), \(names[1]), +\(names.count - NameList.named)"
     }
 }

@@ -97,7 +97,8 @@ struct MakeConnectorLocalSheet: View {
             flow: flow,
             previewAutomatically: !connector.needsUrl,
             help: "Adds it to Claude Code, for every account on this Mac. You sign in to it there once. Chat and Cowork do not use it.",
-            applyingText: "Adding it to Claude Code…"
+            applyingText: "Adding it to Claude Code…",
+            retriesOnFailure: true
         ) {
             Section {
                 LabeledContent {
@@ -211,7 +212,8 @@ struct MakePluginLocalSheet: View {
             flow: flow,
             previewAutomatically: true,
             help: "Every account on this Mac can then use it in Claude Code and in the Code tab of the Claude app. Chat and Cowork keep using the plugins of the account.",
-            applyingText: "Installing it in Claude Code…"
+            applyingText: "Installing it in Claude Code…",
+            retriesOnFailure: true
         ) {
             if !hasChoice, let only = plugin.sources.first {
                 Section {

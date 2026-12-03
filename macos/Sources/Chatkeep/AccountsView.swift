@@ -1,16 +1,6 @@
 import ChatkeepKit
 import SwiftUI
 
-/// Taking one account out of a sync profile, or removing the whole profile, while the user
-/// confirms it.
-struct ProfileRemoval: Identifiable, Hashable {
-    let profile: String
-    /// The `account/organization` to take out; `nil` removes the profile.
-    let member: String?
-
-    var id: String { "\(profile)\u{0}\(member ?? "")" }
-}
-
 @Observable
 final class AccountsModel {
     let runner: ChatkeepRunner
@@ -23,12 +13,9 @@ final class AccountsModel {
     /// page is opened.
     let pending = Loadable<SyncPending>()
     private(set) var isSwitchingAuto = false
-    /// The account whose name is being edited, and the name typed so far. Kept here so the
-    /// menu bar can start it as well as the page.
+    /// The account whose name is being edited. Kept here so the menu bar can start it as well
+    /// as the page.
     var renaming: Account?
-    var newName = ""
-    /// The removal the user is asked to confirm.
-    var removal: ProfileRemoval?
     var actionError: ChatkeepError?
 
     init(runner: ChatkeepRunner) {
@@ -147,6 +134,12 @@ final class AccountsModel {
         selectedAccount == nil ? "Select an account in the list first." : nil
     }
 
+    /// Name Account and Show Chat List in Finder in the menu bar: they act on the account
+    /// selected on the Accounts screen.
+    func menuAccountProblem(screen: Screen) -> String? {
+        screen == .accounts ? nameProblem : "Open Accounts and select an account first."
+    }
+
     var copyChatsProblem: String? {
         list.hasLoaded && accounts.count < 2 ? "Copying chats needs a second account." : nil
     }
@@ -196,7 +189,6 @@ final class AccountsModel {
     }
 
     func startRenaming(_ account: Account) {
-        newName = account.name ?? ""
         renaming = account
     }
 
@@ -213,43 +205,6 @@ final class AccountsModel {
             loadAll()
         }
     }
-
-    /// The question of the confirmation: `Remove Personal from everything?`.
-    func title(of removal: ProfileRemoval) -> String {
-        guard let member = removal.member else { return "Remove the Profile \u{201C}\(removal.profile)\u{201D}?" }
-        return "Remove \(label(for: member)) from \(removal.profile)?"
-    }
-
-    /// What stays as it is, and what stops.
-    func message(of removal: ProfileRemoval) -> String {
-        guard let member = removal.member else {
-            return "Its accounts stop syncing with each other. Their chats, scheduled tasks and environments stay as they are."
-        }
-        let others = profileList.first { $0.name == removal.profile }?.accounts.map(\.member).filter { $0 != member } ?? []
-        let stays = "Its chats, scheduled tasks and environments stay as they are."
-        if others.isEmpty { return stays }
-        // Past two accounts a list of names is too long to read in a question.
-        let following = others.count > NameList.named ? "the other \(others.count) accounts" : labels(for: others)
-        return "\(stays) They stop following \(following)."
-    }
-
-    /// `claude sync rm`: only what chatkeep stores changes, so it runs once confirmed, without a
-    /// preview, as at a terminal. Adding the account again undoes it.
-    func remove(_ removal: ProfileRemoval, then done: @escaping @MainActor () -> Void) {
-        let command = CLI.removeFromSyncProfile(removal.profile, accounts: removal.member.map { [$0] } ?? [])
-        Task {
-            do throws(ChatkeepError) {
-                let response = try await runner.run(command.command(.apply))
-                let warnings = response.results.flatMap(\.data.report.warnings)
-                if !warnings.isEmpty {
-                    actionError = ChatkeepError(kind: .failed, message: warnings.joined(separator: "\n"))
-                }
-            } catch {
-                actionError = error
-            }
-            done()
-        }
-    }
 }
 
 struct AccountsView: View {
@@ -261,38 +216,9 @@ struct AccountsView: View {
     var body: some View {
         content
             .safeAreaInset(edge: .top, spacing: 0) { banners }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if let error = model.actionError ?? model.list.error ?? model.profiles.error ?? model.pending.error {
-                    ErrorBanner(error: error) {
-                        model.actionError = nil
-                        model.list.error = nil
-                        model.profiles.error = nil
-                        model.pending.error = nil
-                    }
-                    .padding(10)
-                }
-            }
             .toolbar { toolbar }
-            .alert("Name This Account", isPresented: Binding(get: { model.renaming != nil }, set: { if !$0 { model.renaming = nil } })) {
-                TextField("Name", text: $model.newName)
-                Button("Save") {
-                    if let account = model.renaming { model.rename(account, to: model.newName) }
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("The name shows instead of the account id, here and in the chatkeep tool. Leave it empty to remove the name.")
-            }
-            .alert(
-                model.removal.map(model.title(of:)) ?? "",
-                isPresented: Binding(get: { model.removal != nil }, set: { if !$0 { model.removal = nil } }),
-                presenting: model.removal
-            ) { removal in
-                Button("Remove", role: .destructive) {
-                    model.remove(removal) { app.dataChanged() }
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: { removal in
-                Text(model.message(of: removal))
+            .sheet(item: $model.renaming) { account in
+                NameAccountSheet(model: model, account: account)
             }
             .task {
                 if !model.list.hasLoaded { model.loadAll() }
@@ -339,8 +265,17 @@ struct AccountsView: View {
         let unread = model.unreadProfiles
         let waiting = model.waitingForApp
         let isOff = model.auto.value?.state == .off && !model.profileList.isEmpty
-        if !unread.isEmpty || isOff || model.pendingCount > 0 || !waiting.isEmpty {
+        let error = model.actionError ?? model.list.error ?? model.profiles.error ?? model.pending.error
+        if error != nil || !unread.isEmpty || isOff || model.pendingCount > 0 || !waiting.isEmpty {
             BannerStack {
+                if let error {
+                    ErrorNotice(error: error, retry: { model.loadAll() }) {
+                        model.actionError = nil
+                        model.list.error = nil
+                        model.profiles.error = nil
+                        model.pending.error = nil
+                    }
+                }
                 ForEach(unread, id: \.name) { profile in
                     NoticeBanner(kind: .error, title: "\(profile.name) could not be read", text: profile.error)
                 }
@@ -372,18 +307,13 @@ struct AccountsView: View {
                         .accessibilityHidden(true)
                     Text(account.label)
                 }
-                .help("\(Format.count(account.chats)) chats, \(Format.count(account.onDisk)) of them on this Mac")
+                .help("\(Format.count(account.chats)) chats, \(Format.count(account.onDisk)) of them on this Mac. Account ID: \(account.member)")
             }
             .width(min: 140, ideal: 200)
             TableColumn("E-mail") { account in
                 Text(account.email ?? "Unknown").foregroundStyle(account.email == nil ? .tertiary : .secondary)
             }
             .width(min: 140, ideal: 200)
-            TableColumn("Organization") { account in
-                Text(Format.shortID(account.organization)).font(.callout.monospaced()).foregroundStyle(.secondary)
-                    .help(account.organization)
-            }
-            .width(min: 80, ideal: 110)
             TableColumn("Syncs In") { account in
                 let names = model.profileNames(for: account.member)
                 if names.isEmpty {
@@ -501,8 +431,8 @@ struct ProfileCard: View {
                 Divider()
                 WrappingLayout(spacing: 6) {
                     ForEach(profile.accounts) { member in
-                        MemberChip(member: member, profile: profile.name) {
-                            model.removal = ProfileRemoval(profile: profile.name, member: member.member)
+                        MemberChip(member: member, profile: profile.name, removeProblem: profile.removeMemberProblem) {
+                            app.present(.removeFromSyncProfile(name: profile.name, member: member.member))
                         }
                     }
                 }
@@ -541,9 +471,10 @@ struct ProfileCard: View {
                 Divider()
                 Button("Choose Accounts Again…") { app.present(.editSyncProfile(name: profile.name, adding: false)) }
                 Button("Remove Profile…", role: .destructive) {
-                    model.removal = ProfileRemoval(profile: profile.name, member: nil)
+                    app.present(.removeFromSyncProfile(name: profile.name, member: nil))
                 }
             }
+            .pillMenuStyle()
             .fixedSize()
             .help("Sync, decide, choose the accounts again or remove \(profile.name)")
         }
@@ -552,10 +483,13 @@ struct ProfileCard: View {
 }
 
 /// One account of a sync profile as a chip: its name, and a small button that takes it out of
-/// the profile once confirmed. The e-mail address is in the tooltip.
+/// the profile after a preview. The e-mail address is in the tooltip. A profile keeps at least
+/// two accounts, so the button is switched off, with the reason, when only two are left.
 struct MemberChip: View {
     let member: SyncProfiles.Member
     let profile: String
+    /// Why the account cannot be taken out; `nil` when it can.
+    let removeProblem: String?
     let remove: () -> Void
 
     var body: some View {
@@ -570,7 +504,9 @@ struct MemberChip: View {
                 .buttonStyle(.borderless)
                 .imageScale(.small)
                 .foregroundStyle(.secondary)
-                .help("Remove \(member.label) from \(profile)")
+                .disabled(removeProblem != nil)
+                .help(removeProblem ?? "Remove \(member.label) from \(profile)")
+                .accessibilityHint(removeProblem ?? "")
         }
         .padding(.leading, 9)
         .padding(.trailing, 7)
@@ -590,8 +526,9 @@ struct AutoSyncToggle: View {
     var body: some View {
         let status = model.auto.value
         HStack(spacing: 8) {
-            Text("Background sync")
-                .foregroundStyle(.secondary)
+            // The switch alone cannot tell stopped from off, so the state is in the words.
+            Text(title(status))
+                .foregroundStyle(status?.state == .stopped ? AnyShapeStyle(Theme.warning) : AnyShapeStyle(.secondary))
             Toggle("Background sync", isOn: Binding(
                 get: { status?.state == .on },
                 set: { model.setAuto($0) }
@@ -613,7 +550,18 @@ struct AutoSyncToggle: View {
         return nil
     }
 
-    /// The state in words, for VoiceOver: the switch alone cannot tell off from stopped.
+    /// The label next to the switch: `Background sync on`, `stopped` or `off`, as on the main
+    /// branch's Accounts page.
+    private func title(_ status: AutoSyncStatus?) -> String {
+        switch status?.state {
+        case .on: "Background sync on"
+        case .stopped: "Background sync stopped"
+        case .off, nil: "Background sync off"
+        case .unknown: "Background sync"
+        }
+    }
+
+    /// The state in words, for VoiceOver.
     private func state(_ status: AutoSyncStatus?) -> String {
         switch status?.state {
         case .on: "On"
@@ -644,18 +592,11 @@ struct PendingDecisionsBanner: View {
     var body: some View {
         let count = model.pendingCount
         let profiles = model.profilesWithPending
-        HStack(spacing: 12) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(Theme.warning)
-                .font(.title3)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("\(SyncPending.counted(model.allPending, conflicts: model.allConflicts)) \(count == 1 ? "needs" : "need") your decision")
-                    .fontWeight(.medium)
-                Text(explanation)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
+        NoticeBanner(
+            kind: .decide,
+            title: "\(SyncPending.counted(model.allPending, conflicts: model.allConflicts)) \(count == 1 ? "needs" : "need") your decision",
+            text: explanation
+        ) {
             if profiles.count == 1, let profile = profiles.first {
                 Button("Decide…") { app.present(.decideSync(profile: profile)) }
                     .primaryActionStyle()
@@ -667,13 +608,11 @@ struct PendingDecisionsBanner: View {
                         }
                     }
                 }
+                .pillMenuStyle(prominent: true)
                 .fixedSize()
                 .help("Choose the profile to decide for")
             }
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .chatkeepGlass(in: RoundedRectangle(cornerRadius: 14))
     }
 
     /// Why they wait: deleted in one account, different in each account, or some of both.
@@ -697,42 +636,63 @@ struct WaitingForAppBanner: View {
     let sentences: [String]
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Image(systemName: "hourglass")
-                .foregroundStyle(.secondary)
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(sentences, id: \.self) { sentence in
-                    Text("\(sentence).")
-                }
-            }
-            Spacer(minLength: 0)
+        if let first = sentences.first {
+            NoticeBanner(
+                kind: .wait,
+                title: "\(first).",
+                text: sentences.dropFirst().map { "\($0)." }.joined(separator: "\n")
+            )
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .chatkeepGlass(in: RoundedRectangle(cornerRadius: 14))
-        .accessibilityElement(children: .combine)
     }
 }
 
-/// What a row is when it is not a chat: a scheduled task or an environment of the desktop app,
-/// or a kind from a newer tool as it wrote it. A chat gets no pill.
-struct SyncKindPill: View {
-    let kind: SyncKind
-    /// `Task` instead of `Scheduled task`, for a narrow column.
-    var short = false
+/// `claude accounts name`: a centered sheet with the account's name in the title and one field.
+/// An empty name removes the name.
+struct NameAccountSheet: View {
+    let model: AccountsModel
+    let account: Account
+    @State private var name: String
+    @FocusState private var isFocused: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    init(model: AccountsModel, account: Account) {
+        self.model = model
+        self.account = account
+        _name = State(initialValue: account.name ?? "")
+    }
 
     var body: some View {
-        switch kind {
-        case .chat:
-            EmptyView()
-        case .task:
-            Pill(text: short ? "Task" : "Scheduled task", color: .secondary, systemImage: "clock")
-                .help("A scheduled task of the Claude desktop app")
-        case .environment:
-            Pill(text: "Environment", color: .secondary, systemImage: "slider.horizontal.3")
-                .help("A saved environment of the Claude desktop app: the folders, model and effort to start work with")
-        case .unknown(let raw):
-            Pill(text: raw, color: .secondary)
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 6) {
+                Text("Name \(account.label)").font(.title2.weight(.semibold))
+                HelpTip(text: "The name shows instead of the e-mail address, here and in the chatkeep tool. Leave it empty to remove the name.")
+            }
+            TextField("Name", text: $name, prompt: Text(account.email ?? "Name"))
+                .labelsHidden()
+                .pillField()
+                .focused($isFocused)
+                .onSubmit(save)
+            GlassGroup(spacing: 8) {
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    Button("Cancel", role: .cancel) { dismiss() }
+                        .secondaryActionStyle()
+                        .keyboardShortcut(.cancelAction)
+                    Button("Save", action: save)
+                        .primaryActionStyle()
+                        .keyboardShortcut(.defaultAction)
+                        .help(name.trimmedOrNil == nil ? "Remove the name" : "Save the name")
+                }
+                .controlSize(.large)
+            }
         }
+        .padding(20)
+        .frame(width: 420)
+        .onAppear { isFocused = true }
+    }
+
+    private func save() {
+        model.rename(account, to: name)
+        dismiss()
     }
 }

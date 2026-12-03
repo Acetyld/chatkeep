@@ -45,6 +45,9 @@ public struct ChatkeepError: Error, Sendable, Equatable, LocalizedError {
     public var hint: String?
     /// With `toolRunning`: the arguments `queue add` would store. `nil` when it cannot be queued.
     public var queueArgs: [String]?
+    /// A stable word for why the tool refused, such as `app_running`; `nil` for every other
+    /// error and from an older tool.
+    public var reason: String?
     /// The command's words, as the tool named them.
     public var command: String?
     public var exitCode: Int32?
@@ -56,6 +59,7 @@ public struct ChatkeepError: Error, Sendable, Equatable, LocalizedError {
         message: String,
         hint: String? = nil,
         queueArgs: [String]? = nil,
+        reason: String? = nil,
         command: String? = nil,
         exitCode: Int32? = nil,
         document: Data? = nil
@@ -64,6 +68,7 @@ public struct ChatkeepError: Error, Sendable, Equatable, LocalizedError {
         self.message = message
         self.hint = hint
         self.queueArgs = queueArgs
+        self.reason = reason
         self.command = command
         self.exitCode = exitCode
         self.document = document

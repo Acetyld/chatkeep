@@ -184,7 +184,7 @@ struct SyncDecideTests {
 
         let command = try #require(choices.command(profile: "everything", items: items))
         #expect(command.command(.preview).argv == [
-            "--json", "claude", "sync", "decide", "-n",
+            "--json", "claude", "sync", "decide", "-n", "--exact",
             "--remove=70aa11bb-0000-4000-8000-000000000070",
             "--keep=env:api + frontend", "--keep=local_0c1d2e3f",
             "--restore=task:daily-mail-round",
@@ -194,7 +194,7 @@ struct SyncDecideTests {
         // The Chats screen decides only on the chats it shows.
         let chats = items.filter(DecideScope.part(.chats).shows)
         #expect(try #require(choices.command(profile: "everything", items: chats)).command(.apply).argv == [
-            "--json", "claude", "sync", "decide", "-y",
+            "--json", "claude", "sync", "decide", "-y", "--exact",
             "--remove=70aa11bb-0000-4000-8000-000000000070", "--keep=local_0c1d2e3f",
             "--", "everything",
         ])
@@ -204,9 +204,9 @@ struct SyncDecideTests {
         let infra = try #require(everything.conflicts.first)
         let use = ConflictDecision.use(account: try #require(infra.versions[1].accounts.first))
         #expect(CLI.decideSync("everything", decisions: [:], conflicts: [infra.key: use]).command(.apply).argv
-            == ["--json", "claude", "sync", "decide", "-y", "--use=env:infra review=\(personal)", "--", "everything"])
+            == ["--json", "claude", "sync", "decide", "-y", "--exact", "--use=env:infra review=\(personal)", "--", "everything"])
         #expect(CLI.decideSync("everything", decisions: [:], conflicts: [infra.key: .keepApart]).command(.apply).argv
-            == ["--json", "claude", "sync", "decide", "-y", "--keep-apart=env:infra review", "--", "everything"])
+            == ["--json", "claude", "sync", "decide", "-y", "--exact", "--keep-apart=env:infra review", "--", "everything"])
     }
 
     @Test func whenUseThisVersionIsAvailable() throws {

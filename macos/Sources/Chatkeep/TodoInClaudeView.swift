@@ -13,24 +13,20 @@ struct TodoInClaudeView: View {
     var body: some View {
         let todo = model.todo
         content(todo)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
+            .safeAreaInset(edge: .top, spacing: 0) {
                 if let error = model.connectorTodo.error ?? model.pluginTodo.error {
-                    ErrorBanner(error: error) {
-                        model.connectorTodo.error = nil
-                        model.pluginTodo.error = nil
+                    BannerStack {
+                        ErrorNotice(error: error, retry: refresh) {
+                            model.connectorTodo.error = nil
+                            model.pluginTodo.error = nil
+                        }
                     }
-                    .padding(10)
                 }
             }
             .pageTitle("To Do in Claude", help: "Steps that only you can take in Claude, per account")
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
-                    Button("Refresh", systemImage: "arrow.clockwise") {
-                        model.loadAll()
-                        // What the Claude app has open sets the state of each card.
-                        app.accounts.loadList()
-                    }
-                    .help("Read connectors, plugins, the steps in Claude and what the Claude app has open again")
+                    ToolbarIconButton("Refresh", systemImage: "arrow.clockwise", action: refresh)
                 }
             }
             .task {
@@ -38,6 +34,13 @@ struct TodoInClaudeView: View {
                 // The cards show each account's e-mail address, and whether the Claude app has it open.
                 if !app.accounts.list.hasLoaded { app.accounts.loadAll() }
             }
+    }
+
+    /// Reads connectors, plugins, the steps in Claude and what the Claude app has open again.
+    private func refresh() {
+        model.loadAll()
+        // What the Claude app has open sets the state of each card.
+        app.accounts.loadList()
     }
 
     @ViewBuilder
