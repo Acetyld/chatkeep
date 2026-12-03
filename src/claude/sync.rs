@@ -14,7 +14,8 @@
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1189,6 +1190,108 @@ pub struct Plan {
     /// Why the desktop app's store of environments cannot be used now. The plan then holds
     /// no environment at all.
     pub environments_error: Option<String>,
+    /// The read of the app's store the environments were planned from, to plan them again for
+    /// a decision without reading again.
+    environments_read: Option<std::sync::Arc<environments::Read>>,
+}
+
+impl Plan {
+    /// The change to another environment that `step` makes along with a picked version.
+    fn along(&self, step: &Step) -> Option<&environments::Also> {
+        self.environment_also
+            .iter()
+            .find(|also| also.key == step.chat && also.account == step.account)
+    }
+
+    /// This plan, with its environments planned again from the same read of the app's store
+    /// for the records of `profile`. Nothing is read again.
+    fn with_environments(&self, profile: &Profile) -> Plan {
+        let mut plan = self.clone();
+        plan.profile = profile.clone();
+        let Some(read) = &self.environments_read else {
+            return plan;
+        };
+        let saved = environments::plan_from(
+            read,
+            &self.name,
+            &self.listings,
+            &profile.environments,
+            profile.environment_records_error.as_deref(),
+        );
+        let environment = |kind: &Kind| *kind == Kind::Environment;
+        let gone: BTreeSet<String> = plan
+            .removals
+            .iter()
+            .filter(|step| environment(&step.kind))
+            .map(|step| step.chat.clone())
+            .collect();
+        plan.steps.retain(|step| !environment(&step.kind));
+        plan.removals.retain(|step| !environment(&step.kind));
+        plan.deleted.retain(|key, _| !gone.contains(key));
+        plan.found.retain(|item| !environment(&item.kind));
+        plan.steps.extend(saved.steps);
+        plan.removals.extend(saved.removals);
+        plan.deleted.extend(saved.deleted);
+        plan.found.extend(saved.items);
+        plan.conflicts = saved.conflicts;
+        plan.environment_notes = saved.notes;
+        plan.environment_summaries = saved.summaries;
+        plan.environments_seen = saved.seen;
+        plan.environment_clash = saved.clash;
+        plan.environment_also = saved.also;
+        plan.environments_error = saved.unreadable;
+        plan
+    }
+
+    /// What every choice about each conflict does, worked out by the code a decision runs:
+    /// for each version the pick of it, and keeping the versions apart. From it each conflict
+    /// gets `also_changes` (the other environments some pick changes along) and its
+    /// `fingerprint`: what is shown of it and what every one of those choices does. Each
+    /// choice plans the environments once more from the read this plan was made from; nothing
+    /// is read again.
+    fn examined(mut self) -> Plan {
+        let found: Vec<(Vec<String>, String)> = self
+            .conflicts
+            .iter()
+            .map(|conflict| {
+                let picks = (0..conflict.versions.len())
+                    .map(Picked::Use)
+                    .chain([Picked::Apart]);
+                let mut also: BTreeSet<String> = BTreeSet::new();
+                let mut outcomes: Vec<Value> = Vec::new();
+                for pick in picks {
+                    let decision = Decision {
+                        chosen: BTreeMap::new(),
+                        picked: BTreeMap::from([(conflict.key.clone(), pick)]),
+                    };
+                    let (updated, unrecorded) = decided_records(&self, &decision);
+                    let after = self.with_environments(&updated);
+                    // The write checks for the app itself; the outcome does not depend on it.
+                    match work_out(&self, after, updated, &unrecorded, &decision, &|_| None) {
+                        Ok(decided) => {
+                            also.extend(decided.along_names());
+                            outcomes.push(decided.environment_outcome(&self));
+                        }
+                        Err(err) => outcomes.push(json!({"refused": format!("{err:#}")})),
+                    }
+                }
+                let whole = environments::canonical(&json!({
+                    "shown": conflict.shown(),
+                    "outcomes": outcomes,
+                }));
+                let fingerprint = Sha256::digest(whole.to_string().as_bytes())
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect();
+                (also.into_iter().collect(), fingerprint)
+            })
+            .collect();
+        for (conflict, (also, fingerprint)) in self.conflicts.iter_mut().zip(found) {
+            conflict.also_changes = also;
+            conflict.fingerprint = fingerprint;
+        }
+        self
+    }
 }
 
 impl Step {
@@ -1881,8 +1984,9 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
     steps.extend(scheduled.steps);
     removals.extend(scheduled.removals);
     deleted.extend(scheduled.deleted);
-    let saved = environments::plan(
-        rt,
+    let read = std::sync::Arc::new(environments::read(rt, &listings));
+    let saved = environments::plan_from(
+        &read,
         name,
         &listings,
         &profile.environments,
@@ -1915,7 +2019,9 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
         account_unknown: app.open && app.signed_in.is_none(),
         found,
         environments_error,
-    })
+        environments_read: Some(read),
+    }
+    .examined())
 }
 
 /// The entry that stands for a chat among `holders`: the one changed last. A sync takes its
@@ -2362,7 +2468,6 @@ pub fn decide_matching(
     let config = load(home)?;
     let profile = selected(&config, Some(name))?.remove(0).1;
     let before = plan(rt, name, &profile)?;
-    let pending = before.pending();
     let see_pending = || format!("Run chatkeep claude sync pending {name} to see what waits.");
     let changed = |what: &str| {
         ui::reasoned(
@@ -2379,7 +2484,7 @@ pub fn decide_matching(
             spec,
             matching,
         ) {
-            Ok(found) if found.fingerprint() == *fingerprint => held.push(found.title.clone()),
+            Ok(found) if found.fingerprint == *fingerprint => held.push(found.title.clone()),
             Ok(found) => return Err(changed(&found.title)),
             Err(0) => return Err(changed(spec)),
             Err(_) => {
@@ -2392,7 +2497,167 @@ pub fn decide_matching(
             }
         }
     }
-    let mut chosen: BTreeMap<String, Choice> = BTreeMap::new();
+    let decision = resolve(&before, name, choices, resolutions, matching)?;
+    let (updated, unrecorded) = decided_records(&before, &decision);
+    // What is written comes from a second read: the one above found the conflicts as shown.
+    let after = plan(rt, name, &updated)?;
+    // The app may have opened a list, or switched, since the plans were made: what it holds
+    // now waits too, as in a sync.
+    let mut app = AppState::read(rt)?;
+    let decided = work_out(
+        &before,
+        after,
+        updated.clone(),
+        &unrecorded,
+        &decision,
+        &|step: &Step| app.blocks(step),
+    )?;
+    // The checked fingerprints are of the first read. When the second read makes the same
+    // decision do anything else, they do not hold for what is written.
+    if let Some(title) = held.first() {
+        let first = work_out(
+            &before,
+            before.with_environments(&updated),
+            updated.clone(),
+            &unrecorded,
+            &decision,
+            &|step: &Step| app.blocks(step),
+        )?;
+        if first.environment_outcome(&before) != decided.environment_outcome(&before)
+            || decided.after.environments_seen != before.environments_seen
+        {
+            return Err(changed(title));
+        }
+    }
+    let Decided {
+        after,
+        mut updated,
+        run,
+        mut report,
+        described,
+        apart,
+        ..
+    } = decided;
+    let run: Vec<&Step> = run.iter().collect();
+    let seen = after.environments_seen.as_ref();
+    if rt.dry_run {
+        let (would, failed) = rehearse_environments(rt, seen, &run);
+        if would.len() < run.len() {
+            let keeps = report.applied.split_off(described);
+            report.applied.clear();
+            describe(&before, &would, &mut report);
+            report.applied.extend(keeps);
+        }
+        report.warnings.extend(failed);
+        return Ok(report);
+    }
+
+    let wrote = write_steps(rt, name, seen, &run, "manual")?;
+    app.remember(rt, &before.listings, &wrote.done);
+    if wrote.done.len() < run.len() {
+        let keeps = report.applied.split_off(described);
+        report.applied.clear();
+        describe(&before, &wrote.done, &mut report);
+        report.applied.extend(keeps);
+    }
+    report.warnings.extend(wrote.warnings);
+    updated.environments = finished_records(&after, &updated.environments, &wrote.done, &apart);
+    let at = chrono::Utc::now().to_rfc3339();
+    let keep = |chat: &str, title: &str, account: &str, kind: Kind| LogEntry {
+        at: at.clone(),
+        profile: name.to_string(),
+        action: "keep".to_string(),
+        chat: chat.to_string(),
+        title: title.to_string(),
+        account: account.to_string(),
+        kind: log_kind(kind),
+        source: "manual".to_string(),
+        changed: Vec::new(),
+        times: 1,
+    };
+    let pending = before.pending();
+    let mut entries: Vec<LogEntry> = pending
+        .iter()
+        .filter(|chat| decision.wants(&chat.chat, Choice::Keep))
+        .flat_map(|chat| {
+            per_account(chat)
+                .into_iter()
+                .map(|account| keep(&chat.chat, &chat.title, account, chat.kind))
+        })
+        .collect();
+    // Keeping versions apart: one line per account, under its first member.
+    for conflict in &apart {
+        for version in &conflict.versions {
+            for id in &version.ids {
+                if let Some(member) = version.accounts.iter().find(|member| short(member) == id) {
+                    entries.push(keep(
+                        &conflict.key,
+                        &conflict.title,
+                        member,
+                        Kind::Environment,
+                    ));
+                }
+            }
+        }
+    }
+    if !entries.is_empty()
+        && let Err(err) = append_log(home, &entries)
+    {
+        ui::warn(&format!("the sync log was not written: {err:#}"));
+    }
+    let mut config = load(home)?;
+    if let Some(stored) = config.profiles.get_mut(name) {
+        stored.known = updated.known.clone();
+        stored.kept = updated.kept.clone();
+        // A picked version is not stored: once written, the accounts agree on it. What the
+        // watcher noted stays as it recorded it.
+        if stored.environment_records_error.is_none() {
+            stored.environments = Environments {
+                chosen: BTreeMap::new(),
+                noted: std::mem::take(&mut stored.environments.noted),
+                ..updated.environments.clone()
+            };
+        }
+        report.warnings.extend(save_all(home, &config)?);
+    }
+    if let Some(warning) = remember(rt, &after)?
+        && !report.warnings.contains(&warning)
+    {
+        report.warnings.push(warning);
+    }
+    Ok(report)
+}
+
+/// What the user decided, found in the plan that showed what waits.
+#[derive(Debug, Clone, Default)]
+struct Decision {
+    /// Per chat, scheduled task or environment that waits for a decision: what to do.
+    chosen: BTreeMap<String, Choice>,
+    /// Per environment whose accounts hold different versions: what to do.
+    picked: BTreeMap<String, Picked>,
+}
+
+impl Decision {
+    fn wants(&self, chat: &str, choice: Choice) -> bool {
+        self.chosen.get(chat) == Some(&choice)
+    }
+
+    fn uses(&self, chat: &str) -> bool {
+        matches!(self.picked.get(chat), Some(Picked::Use(_)))
+    }
+}
+
+/// Find what `choices` and `resolutions` name among what `before` says waits.
+fn resolve(
+    before: &Plan,
+    name: &str,
+    choices: &[(String, Choice)],
+    resolutions: &[(String, Resolution)],
+    matching: Matching,
+) -> Result<Decision> {
+    let pending = before.pending();
+    let see_pending = || format!("Run chatkeep claude sync pending {name} to see what waits.");
+    let mut decision = Decision::default();
     for (spec, choice) in choices {
         let found = named(&pending, |chat| chat.chat.as_str(), spec, matching).map_err(|matches| {
             ui::hinted(
@@ -2408,14 +2673,13 @@ pub fn decide_matching(
                 see_pending(),
             )
         })?;
-        match chosen.insert(found.chat.clone(), *choice) {
+        match decision.chosen.insert(found.chat.clone(), *choice) {
             Some(earlier) if earlier != *choice => {
                 bail!("{} got two different decisions", found.chat)
             }
             _ => {}
         }
     }
-    let mut picked: BTreeMap<String, Picked> = BTreeMap::new();
     for (spec, resolution) in resolutions {
         let found =
             named(&before.conflicts, |conflict| conflict.key.as_str(), spec, matching).map_err(|matches| {
@@ -2437,27 +2701,32 @@ pub fn decide_matching(
             Resolution::KeepApart => Picked::Apart,
         };
         // Removing it everywhere leaves no version to pick or keep apart.
-        if chosen.get(&found.key) == Some(&Choice::Remove) {
+        if decision.chosen.get(&found.key) == Some(&Choice::Remove) {
             bail!("environment {} got two different decisions", found.key);
         }
-        match picked.insert(found.key.clone(), choice) {
+        match decision.picked.insert(found.key.clone(), choice) {
             Some(earlier) if earlier != choice => {
                 bail!("environment {} got two different decisions", found.key)
             }
             _ => {}
         }
     }
+    Ok(decision)
+}
 
-    let wants = |chat: &str, choice: Choice| chosen.get(chat) == Some(&choice);
-    let uses = |chat: &str| matches!(picked.get(chat), Some(Picked::Use(_)));
-    let mut updated = profile.clone();
-    // What a put back takes off the record of an account that deleted an environment: the
-    // account, the environment, and the id its preset had there.
-    let mut unrecorded: Vec<(String, String, String)> = Vec::new();
-    for chat in &pending {
+/// What a put back takes off the record of an account that deleted an environment: the
+/// account, the environment, and the id its preset had there.
+type Unrecorded = Vec<(String, String, String)>;
+
+/// The profile as `decision` leaves its records, before anything is written: what is kept,
+/// put back, picked or kept apart.
+fn decided_records(before: &Plan, decision: &Decision) -> (Profile, Unrecorded) {
+    let mut updated = before.profile.clone();
+    let mut unrecorded: Unrecorded = Vec::new();
+    for chat in &before.pending() {
         if chat.kind == Kind::Environment {
             let ids = environments::ids(&chat.deleted_in);
-            if wants(&chat.chat, Choice::Keep) {
+            if decision.wants(&chat.chat, Choice::Keep) {
                 updated
                     .environments
                     .kept
@@ -2465,7 +2734,7 @@ pub fn decide_matching(
                     .or_default()
                     .extend(ids.iter().cloned());
             }
-            if wants(&chat.chat, Choice::Restore) {
+            if decision.wants(&chat.chat, Choice::Restore) {
                 for id in ids {
                     let old = updated
                         .environments
@@ -2479,14 +2748,14 @@ pub fn decide_matching(
             }
             continue;
         }
-        if wants(&chat.chat, Choice::Keep) {
+        if decision.wants(&chat.chat, Choice::Keep) {
             updated
                 .kept
                 .entry(chat.chat.clone())
                 .or_default()
                 .extend(chat.deleted_in.iter().cloned());
         }
-        if wants(&chat.chat, Choice::Restore) {
+        if decision.wants(&chat.chat, Choice::Restore) {
             for account in &chat.deleted_in {
                 if let Some(keys) = updated.known.get_mut(account) {
                     keys.remove(&chat.chat);
@@ -2495,7 +2764,7 @@ pub fn decide_matching(
         }
     }
     for conflict in &before.conflicts {
-        match picked.get(&conflict.key) {
+        match decision.picked.get(&conflict.key) {
             Some(Picked::Apart) => {
                 let versions = conflict
                     .versions
@@ -2521,15 +2790,38 @@ pub fn decide_matching(
             None => {}
         }
     }
-    let mut after = plan(rt, name, &updated)?;
-    // What is written comes from this second read of the environments. When they changed
-    // since the first one, on which the conflicts were found as shown, that check no longer
-    // holds for what is written.
-    if let Some(title) = held.first()
-        && after.environments_seen != before.environments_seen
-    {
-        return Err(changed(title));
-    }
+    (updated, unrecorded)
+}
+
+/// Everything a decision does, worked out from the plan that showed what waits (`before`)
+/// and the plan made with the records it leaves (`after`). Nothing is written.
+struct Decided {
+    after: Plan,
+    updated: Profile,
+    /// The changes to make now.
+    run: Vec<Step>,
+    report: Report,
+    /// How many lines of `report.applied` describe `run`.
+    described: usize,
+    /// The conflicts whose versions are kept apart.
+    apart: Vec<Conflict>,
+    /// The warnings about the environments, also in `report.warnings`.
+    environment_warnings: Vec<String>,
+}
+
+/// What `decision` does: one way to work it out, for a real run and for the fingerprint of a
+/// conflict alike. `blocks` says why a step cannot be carried out now.
+fn work_out(
+    before: &Plan,
+    mut after: Plan,
+    mut updated: Profile,
+    unrecorded: &Unrecorded,
+    decision: &Decision,
+    blocks: &dyn Fn(&Step) -> Option<WaitReason>,
+) -> Result<Decided> {
+    let name = before.name.as_str();
+    let pending = before.pending();
+    let wants = |chat: &str, choice: Choice| decision.wants(chat, choice);
     if let Some(clash) = &after.environment_clash {
         bail!("{clash}");
     }
@@ -2587,10 +2879,7 @@ pub fn decide_matching(
     }
     after.profile = updated.clone();
 
-    // The app may have opened a list, or switched, since the plans were made: what it holds
-    // now waits too, as in a sync.
-    let mut app = AppState::read(rt)?;
-    let free = |step: &Step| !step.waits && app.blocks(step).is_none();
+    let free = |step: &Step| !step.waits && blocks(step).is_none();
     let mut run: Vec<&Step> = before
         .removals
         .iter()
@@ -2599,19 +2888,14 @@ pub fn decide_matching(
     // A picked version goes to every account that lists the environment, and to the ones
     // that never had it. With it go the changes it makes to other environments in the same
     // folder of such an account.
-    let along = |step: &Step| {
-        after
-            .environment_also
-            .iter()
-            .find(|also| also.key == step.chat && also.account == step.account)
-    };
     run.extend(after.steps.iter().filter(|step| {
         free(step)
             && ((step.action == Action::Add && wants(&step.chat, Choice::Restore))
-                || (step.kind == Kind::Environment && (uses(&step.chat) || along(step).is_some())))
+                || (step.kind == Kind::Environment
+                    && (decision.uses(&step.chat) || after.along(step).is_some())))
     }));
     let mut report = Report::default();
-    describe(&before, &run, &mut report);
+    describe(before, &run, &mut report);
     let described = report.applied.len();
     let mut keeps: BTreeMap<(&str, &str), (Kind, usize)> = BTreeMap::new();
     for chat in pending
@@ -2632,10 +2916,11 @@ pub fn decide_matching(
             short(account)
         ));
     }
-    let apart: Vec<&Conflict> = before
+    let apart: Vec<Conflict> = before
         .conflicts
         .iter()
-        .filter(|conflict| picked.get(&conflict.key) == Some(&Picked::Apart))
+        .filter(|conflict| decision.picked.get(&conflict.key) == Some(&Picked::Apart))
+        .cloned()
         .collect();
     if !apart.is_empty() {
         report.applied.push(format!(
@@ -2706,7 +2991,7 @@ pub fn decide_matching(
         chat.kind == kind
             && wants(&chat.chat, Choice::Remove)
             && before.removals.iter().any(|step| {
-                step.chat == chat.chat && step.cause.or_else(|| app.blocks(step)) == Some(reason)
+                step.chat == chat.chat && step.cause.or_else(|| blocks(step)) == Some(reason)
             })
     };
     let count = |reason: WaitReason, kind: Kind| {
@@ -2748,8 +3033,9 @@ pub fn decide_matching(
             )
         ));
     }
+    let mut environment_warnings: Vec<String> = Vec::new();
     if waiting(true) > 0 {
-        report.warnings.push(format!(
+        environment_warnings.push(format!(
             "{} until the Claude app is quit; quit the app and decide again",
             ui::plural(
                 waiting(true),
@@ -2758,7 +3044,8 @@ pub fn decide_matching(
             )
         ));
     }
-    let versions_waiting = picked
+    let versions_waiting = decision
+        .picked
         .iter()
         .filter(|(key, choice)| {
             matches!(choice, Picked::Use(_))
@@ -2769,7 +3056,7 @@ pub fn decide_matching(
         })
         .count();
     if versions_waiting > 0 {
-        report.warnings.push(format!(
+        environment_warnings.push(format!(
             "{} until the Claude app is quit; quit the app and decide again",
             ui::plural(
                 versions_waiting,
@@ -2778,6 +3065,7 @@ pub fn decide_matching(
             )
         ));
     }
+    report.warnings.extend(environment_warnings.iter().cloned());
     if let Some(count) = stuck.get(Kind::Chat.word()) {
         report.warnings.push(format!(
             "{} cannot be put back: no transcript on this machine",
@@ -2802,129 +3090,172 @@ pub fn decide_matching(
         ));
         report.warnings.extend(refused);
     }
+    let mut later_warnings: Vec<String> = Vec::new();
     if versions_differ > 0 {
-        report.warnings.push(format!(
+        later_warnings.push(format!(
             "{} cannot be put back until a version is chosen: the accounts that still list {} hold different versions; choose one with chatkeep claude sync decide {name} --use KEY=ACCOUNT, or in the Chatkeep app",
             ui::plural(versions_differ, "environment", "environments"),
             if versions_differ == 1 { "it" } else { "them" }
         ));
     }
     if app_open > 0 {
-        report.warnings.push(format!(
+        later_warnings.push(format!(
             "{} cannot be put back while the Claude app is open; quit the app and decide again",
             ui::plural(app_open, "environment", "environments")
         ));
     }
     if held_back > 0 {
-        report.warnings.push(format!(
+        later_warnings.push(format!(
             "{} cannot be put back right now; see why with chatkeep claude sync -n {name}",
             ui::plural(held_back, "environment", "environments")
         ));
     }
     // Nobody asked for what a picked version does to its neighbours in the folder: say it.
-    let said: Vec<String> = run
-        .iter()
-        .filter_map(|step| Some(along(step)?.line.clone()))
-        .collect();
-    report.warnings.extend(said);
-    let seen = after.environments_seen.as_ref();
-    if rt.dry_run {
-        let (would, failed) = rehearse_environments(rt, seen, &run);
-        if would.len() < run.len() {
-            let keeps = report.applied.split_off(described);
-            report.applied.clear();
-            describe(&before, &would, &mut report);
-            report.applied.extend(keeps);
-        }
-        report.warnings.extend(failed);
-        return Ok(report);
-    }
+    later_warnings.extend(
+        run.iter()
+            .filter_map(|step| Some(after.along(step)?.line.clone())),
+    );
+    report.warnings.extend(later_warnings.iter().cloned());
+    environment_warnings.extend(later_warnings);
+    let run: Vec<Step> = run.into_iter().cloned().collect();
+    Ok(Decided {
+        after,
+        updated,
+        run,
+        report,
+        described,
+        apart,
+        environment_warnings,
+    })
+}
 
-    let wrote = write_steps(rt, name, seen, &run, "manual")?;
-    app.remember(rt, &before.listings, &wrote.done);
-    if wrote.done.len() < run.len() {
-        let keeps = report.applied.split_off(described);
-        report.applied.clear();
-        describe(&before, &wrote.done, &mut report);
-        report.applied.extend(keeps);
-    }
-    report.warnings.extend(wrote.warnings);
-    // An environment that changed along with a picked one waits for a choice of its own
-    // from here on; one whose versions are kept apart has had it.
-    for step in &wrote.done {
-        if let Some(also) = along(step) {
-            updated
-                .environments
+/// The records of the environments once the steps of `done` are written: an environment
+/// that changed along with a picked one waits for a choice of its own from here on; one
+/// whose versions are kept apart has had it.
+fn finished_records(
+    after: &Plan,
+    records: &Environments,
+    done: &[&Step],
+    apart: &[Conflict],
+) -> Environments {
+    let mut records = records.clone();
+    for step in done {
+        if let Some(also) = after.along(step) {
+            records
                 .touched
                 .insert(also.key.clone(), also.fields.clone());
         }
     }
-    for conflict in &apart {
-        updated.environments.touched.remove(&conflict.key);
+    for conflict in apart {
+        records.touched.remove(&conflict.key);
     }
-    let at = chrono::Utc::now().to_rfc3339();
-    let keep = |chat: &str, title: &str, account: &str, kind: Kind| LogEntry {
-        at: at.clone(),
-        profile: name.to_string(),
-        action: "keep".to_string(),
-        chat: chat.to_string(),
-        title: title.to_string(),
-        account: account.to_string(),
-        kind: log_kind(kind),
-        source: "manual".to_string(),
-        changed: Vec::new(),
-        times: 1,
-    };
-    let mut entries: Vec<LogEntry> = pending
-        .iter()
-        .filter(|chat| wants(&chat.chat, Choice::Keep))
-        .flat_map(|chat| {
-            per_account(chat)
-                .into_iter()
-                .map(|account| keep(&chat.chat, &chat.title, account, chat.kind))
-        })
-        .collect();
-    // Keeping versions apart: one line per account, under its first member.
-    for conflict in &apart {
-        for version in &conflict.versions {
-            for id in &version.ids {
-                if let Some(member) = version.accounts.iter().find(|member| short(member) == id) {
-                    entries.push(keep(
-                        &conflict.key,
-                        &conflict.title,
-                        member,
-                        Kind::Environment,
-                    ));
-                }
+    records
+}
+
+impl Decided {
+    /// What this decision does to the environments, in a form that is equal exactly when
+    /// it does the same: every write (account, change, the preset as the accounts have to
+    /// agree on it), what it says about them, and every change to the records of the
+    /// environments once all of it is written. What a write makes up for a new copy (its
+    /// id and times) is left out, and lists whose order means nothing are in one order.
+    fn environment_outcome(&self, before: &Plan) -> Value {
+        let environment_run: Vec<&Step> = self
+            .run
+            .iter()
+            .filter(|step| step.kind == Kind::Environment)
+            .collect();
+        let writes: Vec<Value> = environment_run
+            .iter()
+            .map(|step| {
+                // What an update or a removal replaces, as the plan read it.
+                let replaced = step.environment.as_ref().and_then(|preset| {
+                    let id = preset.get("id").and_then(Value::as_str)?;
+                    self.after
+                        .environments_seen
+                        .as_ref()?
+                        .replaced(short(&step.account), id)
+                });
+                json!({
+                    "account": step.account,
+                    "action": step.action.verb(),
+                    "key": step.chat,
+                    "title": step.title,
+                    "preset": step.environment.as_ref().map(environments::agreed_form),
+                    "replaces": replaced,
+                    "changed": step.changed,
+                })
+            })
+            .collect();
+        let mut applied = Report::default();
+        describe(before, &environment_run, &mut applied);
+        if !self.apart.is_empty() {
+            applied.applied.push(format!(
+                "keep {} apart",
+                Kind::Environment.counted(self.apart.len())
+            ));
+        }
+        let records = finished_records(
+            &self.after,
+            &self.updated.environments,
+            &environment_run,
+            &self.apart,
+        );
+        let saved = |records: &Environments| {
+            serde_json::to_value(Environments {
+                chosen: BTreeMap::new(),
+                noted: BTreeSet::new(),
+                ..records.clone()
+            })
+            .unwrap_or(Value::Null)
+        };
+        environments::canonical(&json!({
+            "writes": environments::in_any_order(&writes),
+            "applied": environments::in_any_order(&applied.applied.iter().map(|line| json!(line)).collect::<Vec<_>>()),
+            "warnings": environments::in_any_order(&self.environment_warnings.iter().map(|line| json!(line)).collect::<Vec<_>>()),
+            "records": changes(&saved(&before.profile.environments), &saved(&records)),
+        }))
+    }
+
+    /// The names of the other environments this decision changes along with a picked one,
+    /// as its writes would carry them out once nothing waits.
+    fn along_names(&self) -> BTreeSet<String> {
+        self.after
+            .steps
+            .iter()
+            .filter(|step| step.kind == Kind::Environment)
+            .filter_map(|step| Some(self.after.along(step)?.name.clone()))
+            .collect()
+    }
+}
+
+/// Every place where `old` and `new` differ, by its path, with the value it has in each.
+fn changes(old: &Value, new: &Value) -> Value {
+    let (mut before, mut after) = (BTreeMap::new(), BTreeMap::new());
+    leaves("", old, &mut before);
+    leaves("", new, &mut after);
+    let paths: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+    let mut found = serde_json::Map::new();
+    for path in paths {
+        let (was, is) = (before.get(path), after.get(path));
+        if was != is {
+            found.insert(path.clone(), json!([was, is]));
+        }
+    }
+    Value::Object(found)
+}
+
+/// Every value in `value` that is no object, by its path of object fields.
+fn leaves(path: &str, value: &Value, out: &mut BTreeMap<String, Value>) {
+    match value {
+        Value::Object(object) => {
+            for (name, inner) in object {
+                leaves(&format!("{path}/{}", name.replace('/', "~1")), inner, out);
             }
         }
-    }
-    if !entries.is_empty()
-        && let Err(err) = append_log(home, &entries)
-    {
-        ui::warn(&format!("the sync log was not written: {err:#}"));
-    }
-    let mut config = load(home)?;
-    if let Some(stored) = config.profiles.get_mut(name) {
-        stored.known = updated.known.clone();
-        stored.kept = updated.kept.clone();
-        // A picked version is not stored: once written, the accounts agree on it. What the
-        // watcher noted stays as it recorded it.
-        if stored.environment_records_error.is_none() {
-            stored.environments = Environments {
-                chosen: BTreeMap::new(),
-                noted: std::mem::take(&mut stored.environments.noted),
-                ..updated.environments.clone()
-            };
+        other => {
+            out.insert(path.to_string(), other.clone());
         }
-        report.warnings.extend(save_all(home, &config)?);
     }
-    if let Some(warning) = remember(rt, &after)?
-        && !report.warnings.contains(&warning)
-    {
-        report.warnings.push(warning);
-    }
-    Ok(report)
 }
 
 /// Record what every account of the profile lists now. A chat an account deleted stays on
