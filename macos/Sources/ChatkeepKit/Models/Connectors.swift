@@ -12,10 +12,13 @@ public struct ConnectorAccount: Codable, Sendable, Hashable, Identifiable {
     public var email: String?
     /// Whether the desktop app is signed in with this account now.
     public var signedIn: Bool
-    /// Whether a list was found for it. Without one, nothing is known about what it has.
+    /// Whether what it lacks can be told: its newest chat that lists connectors is recent, or
+    /// (for plugins) the app keeps a plugin list for it.
     public var known: Bool
-    /// When the app last saved that list.
+    /// The last activity of that newest chat, or when the app last refreshed its plugins.
     public var seenAt: Date?
+    /// How many chat records its connectors were put together from.
+    public var records: Int?
 
     public var id: String { member }
 }
@@ -68,6 +71,8 @@ public struct Connector: Codable, Sendable, Hashable, Identifiable {
         /// The name this account gave it.
         public var name: String
         public var uuid: String
+        /// The newest chat of the account that had it.
+        public var seenAt: Date?
     }
 
     public struct Local: Codable, Sendable, Hashable {
@@ -100,6 +105,11 @@ public struct Connector: Codable, Sendable, Hashable, Identifiable {
     public var removeLocalBlocked: String?
 
     public var id: String { key }
+
+    /// When `account` last had it in a chat, as far as the records say.
+    public func lastSeen(in account: ConnectorAccount) -> Date? {
+        accounts.first { $0.member == account.member }?.seenAt
+    }
 
     public func presence(in account: ConnectorAccount) -> Presence {
         if accounts.contains(where: { $0.member == account.member }) { return .has }
@@ -307,12 +317,15 @@ public struct ConnectorReport: Sendable, Hashable, Decodable, ReportPayload {
     public var affectedAccounts: [String]
     /// What the user does next, after a run that made something local.
     public var nextStep: String?
+    /// The `claude` program that runs it, shown before the user confirms.
+    public var claudeCommand: String?
 
     private enum CodingKeys: String, CodingKey {
         case localName
         case command
         case affectedAccounts
         case nextStep
+        case claudeCommand
     }
 
     public init(from decoder: any Decoder) throws {
@@ -322,6 +335,7 @@ public struct ConnectorReport: Sendable, Hashable, Decodable, ReportPayload {
         command = try container.decodeIfPresent(String.self, forKey: .command)
         affectedAccounts = try container.decode([String].self, forKey: .affectedAccounts)
         nextStep = try container.decodeIfPresent(String.self, forKey: .nextStep)
+        claudeCommand = try container.decodeIfPresent(String.self, forKey: .claudeCommand)
     }
 }
 
@@ -333,12 +347,15 @@ public struct PluginReport: Sendable, Hashable, Decodable, ReportPayload {
     /// Where it is installed from; `nil` for a removal.
     public var source: PluginSource?
     public var affectedAccounts: [String]
+    /// The `claude` program that runs it, shown before the user confirms.
+    public var claudeCommand: String?
 
     private enum CodingKeys: String, CodingKey {
         case plugin
         case commands
         case source
         case affectedAccounts
+        case claudeCommand
     }
 
     public init(from decoder: any Decoder) throws {
@@ -348,6 +365,23 @@ public struct PluginReport: Sendable, Hashable, Decodable, ReportPayload {
         commands = try container.decode([String].self, forKey: .commands)
         source = try container.decodeIfPresent(PluginSource.self, forKey: .source)
         affectedAccounts = try container.decode([String].self, forKey: .affectedAccounts)
+        claudeCommand = try container.decodeIfPresent(String.self, forKey: .claudeCommand)
+    }
+}
+
+/// The title of a menu item. A menu cannot show a tooltip on an item that is switched off, so
+/// such an item says in its own title why it cannot be chosen.
+public enum MenuTitle {
+    /// `title` when `problem` is `nil`, else the title without its ellipsis and the reason in
+    /// brackets: `Make Local (already local as plane)`.
+    public static func make(_ title: String, unavailable problem: String?) -> String {
+        guard let problem, !problem.isEmpty else { return title }
+        var base = title
+        if base.hasSuffix("…") { base.removeLast() }
+        var reason = problem
+        if reason.hasSuffix(".") { reason.removeLast() }
+        let first = reason.prefix(1).lowercased()
+        return "\(base) (\(first)\(reason.dropFirst()))"
     }
 }
 
@@ -395,10 +429,11 @@ extension TodoList.Item {
     }
 }
 
-/// The name a local server may get in Claude Code: letters, digits, `-` and `_`.
+/// The name a local server may get in Claude Code: letters, digits, `-` and `_`, and no dash
+/// in front, so it is never read as a flag.
 public enum LocalServerName {
     public static func isValid(_ name: String) -> Bool {
-        !name.isEmpty && name.unicodeScalars.allSatisfy { scalar in
+        !name.isEmpty && !name.hasPrefix("-") && name.unicodeScalars.allSatisfy { scalar in
             scalar.isASCII && (CharacterSet.alphanumerics.contains(scalar) || scalar == "-" || scalar == "_")
         }
     }

@@ -696,6 +696,9 @@ fn clap_color(enabled: bool) -> ColorChoice {
 pub struct Tools {
     cursor: CursorSource,
     claude: Option<claude::Runtime>,
+    /// Set when Claude Code never ran here but the Claude desktop app did: the commands that
+    /// only read the app's own files (connectors, plugins) work from this.
+    desktop_only: Option<claude::Runtime>,
     /// chatkeep's own state folder: history, queue, backups.
     home: PathBuf,
     mode: Option<Mode>,
@@ -734,16 +737,23 @@ impl Tools {
     pub fn system() -> Result<Self> {
         let home = config::chatkeep_home()?;
         let layout = claude::Layout::system(home.clone())?;
-        let claude = if layout.exists() {
+        let found = layout.exists();
+        let runtime = if found || layout.desktop_dir.is_some() {
             let mut rt = claude::Runtime::system(layout.chatkeep_home.clone())?;
             rt.layout = layout;
             Some(rt)
         } else {
             None
         };
+        let (claude, desktop_only) = if found {
+            (runtime, None)
+        } else {
+            (None, runtime)
+        };
         Ok(Self {
             cursor: CursorSource::System,
             claude,
+            desktop_only,
             home,
             mode: None,
             json: false,
@@ -762,6 +772,7 @@ impl Tools {
                 None => CursorSource::Absent,
             },
             claude,
+            desktop_only: None,
             home,
             mode: None,
             json: false,
@@ -830,7 +841,15 @@ impl Tools {
     }
 
     pub fn claude(&self, common: &CommonArgs) -> Option<claude::Runtime> {
-        self.claude.clone().map(|rt| {
+        self.configured(self.claude.clone(), common)
+    }
+
+    fn configured(
+        &self,
+        runtime: Option<claude::Runtime>,
+        common: &CommonArgs,
+    ) -> Option<claude::Runtime> {
+        runtime.map(|rt| {
             let mut rt = crate::claude_cmd::configure(rt, common);
             if let Some(mode) = &self.mode {
                 if let Some(cwd) = &mode.cwd {
@@ -992,7 +1011,22 @@ pub fn route(tools: &Tools, command: Command) -> Result<Route> {
     let common = common_of(&command);
     match named_tool(&command, &common)? {
         Some(Tool::Cursor) => return Ok(Route::Cursor(tools.require_cursor(&common)?, command)),
-        Some(Tool::Claude) => return Ok(Route::Claude(tools.require_claude(&common)?, command)),
+        Some(Tool::Claude) => {
+            let reads_the_app = matches!(
+                &command,
+                Command::Claude(ClaudeArgs {
+                    command: ClaudeCommand::Connectors(_) | ClaudeCommand::Plugins(_)
+                })
+            );
+            let desktop = tools
+                .configured(tools.desktop_only.clone(), &common)
+                .filter(|_| reads_the_app);
+            let rt = match (tools.claude(&common), desktop) {
+                (Some(rt), _) | (None, Some(rt)) => rt,
+                (None, None) => tools.require_claude(&common)?,
+            };
+            return Ok(Route::Claude(rt, command));
+        }
         None => {}
     }
     let (rt, claude) = match (tools.cursor(&common)?, tools.claude(&common)) {

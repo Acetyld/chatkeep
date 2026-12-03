@@ -145,7 +145,6 @@ struct ConnectorTests {
         let plan = try #require(connector.data)
         #expect(plan.report.title == "Make connector local")
         #expect(plan.localName == "plane")
-        #expect(plan.command == "claude mcp add --transport http --scope user plane https://mcp.plane.so/http/mcp")
         #expect(plan.affectedAccounts == ["Work", "Home", "c051b75b"])
         #expect(plan.nextStep?.contains("/mcp") == true)
         #expect(plan.report.warnings.first?.contains("every account on this machine") == true)
@@ -187,11 +186,37 @@ struct ConnectorTests {
             == ["--json", "claude", "plugins", "remove-local", "-y", "--", "spark@chatkeep-local"])
     }
 
+    @Test func aMenuItemThatIsSwitchedOffSaysWhyInItsTitle() {
+        #expect(MenuTitle.make("Make Local…", unavailable: nil) == "Make Local…")
+        #expect(MenuTitle.make("Make Local…", unavailable: "Already local as plane.") == "Make Local (already local as plane)")
+        #expect(MenuTitle.make("Copy Address", unavailable: "Part of it is hidden, because it may hold a secret.")
+            == "Copy Address (part of it is hidden, because it may hold a secret)")
+        #expect(MenuTitle.make("Copy Name", unavailable: "") == "Copy Name")
+    }
+
+    @Test func theEvidenceBehindARowIsDated() throws {
+        let list = try #require(try Fixture.decode("claude-connectors-ls", as: ConnectorList.self).data)
+        let (work, home, spare) = (list.accounts[0], list.accounts[1], list.accounts[2])
+        #expect(work.records == 1 && home.records == 1 && spare.records == nil)
+        let plane = try #require(list.connectors.first { $0.name == "Plane" })
+        #expect(plane.lastSeen(in: work) == work.seenAt)
+        #expect(plane.lastSeen(in: home) == home.seenAt)
+        #expect(plane.lastSeen(in: spare) == nil)
+        // The preview names the program that would run.
+        let plan = try #require(try Fixture.decode("claude-connectors-make-local", as: ConnectorReport.self).data)
+        #expect(plan.claudeCommand == "/Users/me/bin/claude")
+        #expect(plan.command == "claude mcp add --transport http --scope user -- plane https://mcp.plane.so/http/mcp")
+        let plugin = try #require(try Fixture.decode("claude-plugins-make-local", as: PluginReport.self).data)
+        #expect(plugin.claudeCommand == "/Users/me/bin/claude")
+    }
+
     @Test func localServerNames() {
         #expect(LocalServerName.isValid("its-a_plan2"))
         #expect(!LocalServerName.isValid("Plane Test"))
         #expect(!LocalServerName.isValid(""))
         #expect(!LocalServerName.isValid("café"))
+        // A name that starts with a dash could be read as a flag.
+        #expect(!LocalServerName.isValid("-plane"))
     }
 
     @Test func aNewerToolsWordsDoNotBreakTheLists() throws {

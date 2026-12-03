@@ -16,6 +16,31 @@ use crate::claude::connectors::{People, cmd, plugins, servers};
 
 type SeenAt = BTreeMap<String, Option<SystemTime>>;
 
+/// The accounts for the connectors: what their chat records are worth as evidence.
+fn connector_accounts(overview: &servers::Overview) -> Vec<Value> {
+    let people = &overview.people;
+    people
+        .members
+        .iter()
+        .map(|member| {
+            let id = member.id();
+            let found = overview.evidence.get(&id);
+            json!({
+                "account": member.account,
+                "organization": member.organization,
+                "member": id,
+                "label": people.label(member),
+                "name": people.book.name(&member.account),
+                "email": people.book.email(&member.account),
+                "signed_in": people.is_signed_in(member),
+                "known": found.is_some_and(|found| found.fresh),
+                "seen_at": found.and_then(|found| found.newest).map(shape::system_time),
+                "records": found.map(|found| found.records),
+            })
+        })
+        .collect()
+}
+
 /// The accounts of the desktop app, each with when its list was last saved (`null`: no list).
 fn accounts(people: &People, seen_at: &SeenAt) -> Vec<Value> {
     people
@@ -33,6 +58,7 @@ fn accounts(people: &People, seen_at: &SeenAt) -> Vec<Value> {
                 "signed_in": people.is_signed_in(member),
                 "known": seen_at.contains_key(&id),
                 "seen_at": seen_at.get(&id).copied().flatten().map(shape::system_time),
+                "records": Value::Null,
             })
         })
         .collect()
@@ -57,6 +83,7 @@ fn connector(row: &servers::Row) -> Value {
             "member": seen.member,
             "name": seen.name,
             "uuid": seen.uuid,
+            "seen_at": seen.seen_at.map(shape::system_time),
         })).collect::<Vec<_>>(),
         "missing_in": row.missing_in,
         "duplicate_in": row.duplicate_in(),
@@ -64,20 +91,20 @@ fn connector(row: &servers::Row) -> Value {
             "name": server.name,
             "source": server.source.word(),
             "transport": server.transport,
-            "removable": server.source == servers::Source::ClaudeCode,
+            "removable": server.removable,
         })).collect::<Vec<_>>(),
         "suggested_name": row.suggested_name(),
         "can_make_local": row.blocked().is_none(),
         "make_local_blocked": row.blocked(),
         "needs_url": row.blocked().is_none() && row.needs_typed_url(),
-        "can_remove_local": row.in_claude_code().is_some(),
+        "can_remove_local": row.in_claude_code().is_some_and(|server| server.removable),
         "remove_local_blocked": remove_blocked,
     })
 }
 
 fn connector_list(overview: &servers::Overview) -> Value {
     json!({
-        "accounts": accounts(&overview.people, &overview.seen_at),
+        "accounts": connector_accounts(overview),
         "connectors": overview.rows.iter().map(connector).collect::<Vec<_>>(),
         "claude_command": overview.cli.as_deref().map(shape::path),
     })
@@ -107,11 +134,8 @@ fn plugin(row: &plugins::Row) -> Value {
         "sources": row.origins().iter().map(|origin| origin.word()).collect::<Vec<_>>(),
         "can_make_local": row.blocked().is_none(),
         "make_local_blocked": row.blocked(),
-        "can_remove_local": row.local.is_some(),
-        "remove_local_blocked": row
-            .local
-            .is_none()
-            .then_some("Not installed on this machine."),
+        "can_remove_local": row.can_remove(),
+        "remove_local_blocked": (!row.can_remove()).then_some("Not installed on this machine."),
     })
 }
 
@@ -181,7 +205,7 @@ pub fn connectors(rt: &claude::Runtime, args: ConnectorsArgs) -> Result<Value> {
             servers::plan_remove_local(&overview, args.name.as_deref().unwrap_or_default())?
         }
     };
-    let cli = cmd::cli_for(rt, plan.nothing)?;
+    let cli = cmd::cli_for(rt, plan.nothing, overview.cli.as_deref())?;
     let report = servers::apply(rt, cli.as_ref(), &plan)?;
     Ok(with(
         shape::report(plan.title, &report),
@@ -190,6 +214,7 @@ pub fn connectors(rt: &claude::Runtime, args: ConnectorsArgs) -> Result<Value> {
             "command": (!plan.command.is_empty()).then(|| plan.command.clone()),
             "affected_accounts": plan.affected,
             "next_step": plan.next_step.as_ref().filter(|_| !plan.nothing),
+            "claude_command": overview.cli.as_deref().map(shape::path),
         }),
     ))
 }
@@ -214,7 +239,7 @@ pub fn plugins(rt: &claude::Runtime, args: PluginsArgs) -> Result<Value> {
             plugins::plan_remove_local(rt, &overview, args.name.as_deref().unwrap_or_default())?
         }
     };
-    let cli = cmd::cli_for(rt, plan.nothing)?;
+    let cli = cmd::cli_for(rt, plan.nothing, overview.cli.as_deref())?;
     let report = plugins::apply(rt, cli.as_ref(), &plan)?;
     Ok(with(
         shape::report(plan.title, &report),
@@ -223,6 +248,7 @@ pub fn plugins(rt: &claude::Runtime, args: PluginsArgs) -> Result<Value> {
             "commands": plan.commands,
             "source": plan.origin.as_ref().map(|origin| origin.word()),
             "affected_accounts": plan.affected,
+            "claude_command": overview.cli.as_deref().map(shape::path),
         }),
     ))
 }

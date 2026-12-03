@@ -1,6 +1,7 @@
 //! `chatkeep claude connectors` and `chatkeep claude plugins` in a terminal.
 
 use anyhow::{Result, bail};
+use std::path::Path;
 
 use super::args::{
     ConnectorLocalArgs, ConnectorsAction, ConnectorsArgs, PluginsAction, PluginsArgs, TodoArgs,
@@ -24,22 +25,34 @@ fn finished(rt: &Runtime, title: &'static str, report: Report) -> Outcome {
     }
 }
 
-/// The `claude` command for a run that changes something. A dry run needs none.
-pub fn cli_for(rt: &Runtime, nothing: bool) -> Result<Option<ClaudeCli>> {
+/// The `claude` command for a run that changes something: the one the overview found and
+/// the preview showed, never another. A dry run needs none.
+pub fn cli_for(rt: &Runtime, nothing: bool, found: Option<&Path>) -> Result<Option<ClaudeCli>> {
     if rt.dry_run || nothing {
         return Ok(None);
     }
-    ClaudeCli::locate(&rt.layout).map(Some)
+    match found {
+        Some(bin) => Ok(Some(ClaudeCli::at(bin.to_path_buf(), &rt.layout))),
+        None => ClaudeCli::locate(&rt.layout).map(Some),
+    }
 }
 
-/// Show the plan and its warnings, and ask. `-y` answers; a dry run does not ask.
+/// Show the plan, the program that would carry it out, and its warnings, and ask. `-y`
+/// answers; a dry run shows the program and does not ask.
 fn confirm(
     rt: &Runtime,
+    cli: Option<&Path>,
     title: &str,
     rows: &[Vec<String>],
     warnings: &[String],
     question: &str,
 ) -> Result<()> {
+    if !rt.quiet {
+        match cli {
+            Some(bin) => ui::info(&format!("The claude that runs it: {}", bin.display())),
+            None => ui::info("The claude command was not found; a real run needs it."),
+        }
+    }
     if rt.dry_run {
         return Ok(());
     }
@@ -146,6 +159,7 @@ pub fn connectors(rt: &Runtime, args: ConnectorsArgs) -> Result<Outcome> {
             let plan = servers::plan_remove_local(&overview, &name)?;
             confirm(
                 rt,
+                overview.cli.as_deref(),
                 "Remove local connector",
                 &[vec![plan.local_name.clone(), plan.command.clone()]],
                 &plan.report.warnings,
@@ -154,7 +168,7 @@ pub fn connectors(rt: &Runtime, args: ConnectorsArgs) -> Result<Outcome> {
                     plan.local_name
                 ),
             )?;
-            let cli = cli_for(rt, plan.nothing)?;
+            let cli = cli_for(rt, plan.nothing, overview.cli.as_deref())?;
             let report = servers::apply(rt, cli.as_ref(), &plan)?;
             Ok(finished(rt, plan.title, report))
         }
@@ -170,6 +184,7 @@ fn make_connector_local(
     if !plan.nothing {
         confirm(
             rt,
+            overview.cli.as_deref(),
             "Make connector local",
             &[vec![plan.local_name.clone(), plan.command.clone()]],
             &plan.report.warnings,
@@ -179,7 +194,7 @@ fn make_connector_local(
             ),
         )?;
     }
-    let cli = cli_for(rt, plan.nothing)?;
+    let cli = cli_for(rt, plan.nothing, overview.cli.as_deref())?;
     let report = servers::apply(rt, cli.as_ref(), &plan)?;
     if let (false, false, Some(next)) = (rt.dry_run || plan.nothing, rt.quiet, &plan.next_step) {
         ui::hint(next);
@@ -229,6 +244,7 @@ pub fn plugins(rt: &Runtime, args: PluginsArgs) -> Result<Outcome> {
             let plan = plugins::plan_make_local(rt, &overview, &name, args.from)?;
             run_plugin_plan(
                 rt,
+                overview.cli.as_deref(),
                 &plan,
                 &format!("Install {} for every account on this machine?", plan.plugin),
             )
@@ -254,6 +270,7 @@ pub fn plugins(rt: &Runtime, args: PluginsArgs) -> Result<Outcome> {
             let plan = plugins::plan_remove_local(rt, &overview, &name)?;
             run_plugin_plan(
                 rt,
+                overview.cli.as_deref(),
                 &plan,
                 &format!(
                     "Uninstall {} for every account on this machine?",
@@ -264,16 +281,21 @@ pub fn plugins(rt: &Runtime, args: PluginsArgs) -> Result<Outcome> {
     }
 }
 
-fn run_plugin_plan(rt: &Runtime, plan: &plugins::Plan, question: &str) -> Result<Outcome> {
+fn run_plugin_plan(
+    rt: &Runtime,
+    cli: Option<&Path>,
+    plan: &plugins::Plan,
+    question: &str,
+) -> Result<Outcome> {
     if !plan.nothing {
         let rows: Vec<Vec<String>> = plan
             .commands
             .iter()
             .map(|command| vec![plan.plugin.clone(), command.clone()])
             .collect();
-        confirm(rt, plan.title, &rows, &plan.report.warnings, question)?;
+        confirm(rt, cli, plan.title, &rows, &plan.report.warnings, question)?;
     }
-    let cli = cli_for(rt, plan.nothing)?;
+    let cli = cli_for(rt, plan.nothing, cli)?;
     let report = plugins::apply(rt, cli.as_ref(), plan)?;
     Ok(finished(rt, plan.title, report))
 }

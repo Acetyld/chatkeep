@@ -17,9 +17,10 @@
         ],
         "rewritten_keys": [],
         "local_name": "plane",
-        "command": "claude mcp add --transport http --scope user plane https://mcp.plane.so/http/mcp",
+        "command": "claude mcp add --transport http --scope user -- plane https://mcp.plane.so/http/mcp",
         "affected_accounts": ["Work", "Home", "c051b75b"],
-        "next_step": "Sign in once: type /mcp in Claude Code, pick plane and connect. That sign-in is kept for every account."
+        "next_step": "Sign in once: type /mcp in Claude Code, pick plane and connect. That sign-in is kept for every account.",
+        "claude_command": "/Users/me/bin/claude"
       }
     }
   ]

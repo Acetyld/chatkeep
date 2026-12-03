@@ -49,6 +49,59 @@ fn footnotes(
     out
 }
 
+/// Lines under the connectors: what the account columns rest on, which accounts are too
+/// long ago to say what they lack, and which have no list at all.
+fn evidence_notes(theme: Theme, overview: &servers::Overview) -> String {
+    let mut out = String::new();
+    let fresh: Vec<SystemTime> = overview
+        .evidence
+        .values()
+        .filter(|found| found.fresh)
+        .filter_map(|found| found.newest)
+        .collect();
+    if let Some(oldest) = fresh.iter().min() {
+        out.push_str(&ui::hint_line(
+            theme,
+            &format!(
+                "accounts: from each account's chats of its last 14 days, as the app saved them; the least recent account was last active {}",
+                age(*oldest)
+            ),
+        ));
+        out.push('\n');
+    }
+    let mut stale = Vec::new();
+    let mut none = Vec::new();
+    for member in &overview.people.members {
+        match overview.evidence.get(&member.id()) {
+            Some(found) if found.fresh => {}
+            Some(found) => stale.push(format!(
+                "{} (last chat {})",
+                overview.people.label(member),
+                found
+                    .newest
+                    .map(age)
+                    .unwrap_or_else(|| "unknown".to_string())
+            )),
+            None => none.push(overview.people.label(member)),
+        }
+    }
+    if !stale.is_empty() {
+        out.push_str(&ui::info_line(
+            theme,
+            &format!("Too long ago to say what is missing: {}.", stale.join(", ")),
+        ));
+        out.push('\n');
+    }
+    if !none.is_empty() {
+        out.push_str(&ui::info_line(
+            theme,
+            &format!("No connector list was found for: {}.", none.join(", ")),
+        ));
+        out.push('\n');
+    }
+    out
+}
+
 pub fn connectors(theme: Theme, overview: &servers::Overview, width: Option<usize>) -> String {
     let heading = ui::section_line(theme, "Connectors");
     if overview.rows.is_empty() {
@@ -60,7 +113,11 @@ pub fn connectors(theme: Theme, overview: &servers::Overview, width: Option<usiz
             )
         );
     }
-    let known = overview.seen_at.len();
+    let known = overview
+        .evidence
+        .values()
+        .filter(|found| found.fresh)
+        .count();
     let mut sheet = Sheet::new(
         theme,
         &[
@@ -116,13 +173,7 @@ pub fn connectors(theme: Theme, overview: &servers::Overview, width: Option<usiz
         ]);
     }
     let mut out = format!("{heading}\n{sheet}\n");
-    out.push_str(&footnotes(
-        theme,
-        &overview.people,
-        &overview.seen_at,
-        &overview.unknown(),
-        "connector",
-    ));
+    out.push_str(&evidence_notes(theme, overview));
     out.push_str(&ui::hint_line(
         theme,
         "Make one local for every account: chatkeep claude connectors make-local NAME",

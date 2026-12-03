@@ -72,33 +72,77 @@ final class ConnectorsModel {
 
     private static let noCommand = "The claude command was not found. Install Claude Code, or open the Code tab of the Claude app once."
 
+    /// Why a connector cannot be made local, for a tooltip or a menu title; `nil` when it can.
+    func makeLocalProblem(for connector: Connector) -> String? {
+        if claudeCommandMissing { return Self.noCommand }
+        return connector.canMakeLocal ? nil : (connector.makeLocalBlocked ?? "This connector cannot be made local.")
+    }
+
+    func removeLocalProblem(for connector: Connector) -> String? {
+        if claudeCommandMissing { return Self.noCommand }
+        return connector.canRemoveLocal ? nil : (connector.removeLocalBlocked ?? "This is not local on this Mac.")
+    }
+
+    func makeLocalProblem(for plugin: Plugin) -> String? {
+        if claudeCommandMissing { return Self.noCommand }
+        return plugin.canMakeLocal ? nil : (plugin.makeLocalBlocked ?? "This plugin cannot be made local.")
+    }
+
+    func removeLocalProblem(for plugin: Plugin) -> String? {
+        if claudeCommandMissing { return Self.noCommand }
+        return plugin.canRemoveLocal ? nil : (plugin.removeLocalBlocked ?? "This is not installed on this Mac.")
+    }
+
+    static func copyAddressProblem(for connector: Connector) -> String? {
+        if connector.url == nil { return "It has no address." }
+        return connector.urlMasked ? "Part of it is hidden, because it may hold a secret." : nil
+    }
+
+    private static let noSelection = "Select a connector or a plugin on its own page first."
+
     /// Why Make Local cannot run now, for its tooltip; `nil` when it can.
     var makeLocalProblem: String? {
-        if claudeCommandMissing { return Self.noCommand }
         switch tab {
         case .connectors:
             guard let connector = selectedConnector else { return "Select a connector first." }
-            return connector.canMakeLocal ? nil : (connector.makeLocalBlocked ?? "This connector cannot be made local.")
+            return makeLocalProblem(for: connector)
         case .plugins:
             guard let plugin = selectedPlugin else { return "Select a plugin first." }
-            return plugin.canMakeLocal ? nil : (plugin.makeLocalBlocked ?? "This plugin cannot be made local.")
+            return makeLocalProblem(for: plugin)
         case .todo:
-            return "Select a connector or a plugin on its own page first."
+            return Self.noSelection
         }
     }
 
     /// Why Remove Local cannot run now, for its tooltip; `nil` when it can.
     var removeLocalProblem: String? {
-        if claudeCommandMissing { return Self.noCommand }
         switch tab {
         case .connectors:
             guard let connector = selectedConnector else { return "Select a connector first." }
-            return connector.canRemoveLocal ? nil : (connector.removeLocalBlocked ?? "This is not local on this Mac.")
+            return removeLocalProblem(for: connector)
         case .plugins:
             guard let plugin = selectedPlugin else { return "Select a plugin first." }
-            return plugin.canRemoveLocal ? nil : (plugin.removeLocalBlocked ?? "This is not installed on this Mac.")
+            return removeLocalProblem(for: plugin)
         case .todo:
-            return "Select a connector or a plugin on its own page first."
+            return Self.noSelection
+        }
+    }
+
+    /// Why there is no name or address to copy now.
+    var copyNameProblem: String? {
+        selectedName == nil ? "Select a connector or a plugin first." : nil
+    }
+
+    var copyAddressProblem: String? {
+        switch tab {
+        case .connectors:
+            guard let connector = selectedConnector else { return "Select a connector first." }
+            return Self.copyAddressProblem(for: connector)
+        case .plugins:
+            guard let plugin = selectedPlugin else { return "Select a plugin first." }
+            return plugin.upstreamUrl == nil ? "It comes from no marketplace." : nil
+        case .todo:
+            return Self.noSelection
         }
     }
 
@@ -150,7 +194,7 @@ struct ConnectorsView: View {
     @State private var showsHelp = false
 
     static let pageHelp = """
-    Connectors and account plugins belong to one account and are kept by Anthropic. Chatkeep cannot change them. It shows what the Claude app last saved about them on this Mac, which can be a little old.
+    Connectors and account plugins belong to one account and are kept by Anthropic. Chatkeep cannot change them. It shows what the Claude app saved about them on this Mac: for connectors the chats of the last 14 days of each account, taken together. A dash means none of an account's recent chats had it; a question mark means its chats are too long ago to tell.
 
     Local means set up in Claude Code on this Mac. That works under every account in Claude Code and in the Code tab of the Claude app. Chat and Cowork do not use it.
 
@@ -230,23 +274,34 @@ struct ConnectorsView: View {
             .width(min: 130, ideal: 170)
             TableColumnForEach(model.accounts(for: .connectors)) { account in
                 TableColumn(account.label) { (connector: Connector) in
-                    PresenceMark(presence: connector.presence(in: account), account: account.label, item: connector.name)
+                    PresenceMark(
+                        presence: connector.presence(in: account),
+                        account: account.label,
+                        item: connector.name,
+                        lastSeen: connector.lastSeen(in: account),
+                        lastActive: account.seenAt
+                    )
                 }
                 .width(min: 56, ideal: 92)
             }
         }
         .contextMenu(forSelectionType: Connector.ID.self) { ids in
             if let connector = model.connectors.first(where: { ids.contains($0.id) }) {
-                Button("Make Local…") { app.present(.makeConnectorLocal(connector)) }
-                    .disabled(!connector.canMakeLocal || model.claudeCommandMissing)
-                Button("Remove Local…") { app.present(.removeLocalConnector(connector)) }
-                    .disabled(!connector.canRemoveLocal || model.claudeCommandMissing)
+                // An item that is switched off says why in its own title: a menu shows no
+                // tooltip for it.
+                let make = model.makeLocalProblem(for: connector)
+                let remove = model.removeLocalProblem(for: connector)
+                let copy = ConnectorsModel.copyAddressProblem(for: connector)
+                Button(MenuTitle.make("Make Local…", unavailable: make)) { app.present(.makeConnectorLocal(connector)) }
+                    .disabled(make != nil)
+                Button(MenuTitle.make("Remove Local…", unavailable: remove)) { app.present(.removeLocalConnector(connector)) }
+                    .disabled(remove != nil)
                 Divider()
                 Button("Copy Name") { Reveal.copy(connector.name) }
-                Button("Copy Address") {
+                Button(MenuTitle.make("Copy Address", unavailable: copy)) {
                     if let url = connector.url { Reveal.copy(url) }
                 }
-                .disabled(connector.url == nil || connector.urlMasked)
+                .disabled(copy != nil)
             }
         }
         .overlay {
@@ -296,16 +351,19 @@ struct ConnectorsView: View {
         }
         .contextMenu(forSelectionType: Plugin.ID.self) { ids in
             if let plugin = model.plugins.first(where: { ids.contains($0.id) }) {
-                Button("Make Local…") { app.present(.makePluginLocal(plugin)) }
-                    .disabled(!plugin.canMakeLocal || model.claudeCommandMissing)
-                Button("Remove Local…") { app.present(.removeLocalPlugin(plugin)) }
-                    .disabled(!plugin.canRemoveLocal || model.claudeCommandMissing)
+                let make = model.makeLocalProblem(for: plugin)
+                let remove = model.removeLocalProblem(for: plugin)
+                let copy = plugin.upstreamUrl == nil ? "It comes from no marketplace." : nil
+                Button(MenuTitle.make("Make Local…", unavailable: make)) { app.present(.makePluginLocal(plugin)) }
+                    .disabled(make != nil)
+                Button(MenuTitle.make("Remove Local…", unavailable: remove)) { app.present(.removeLocalPlugin(plugin)) }
+                    .disabled(remove != nil)
                 Divider()
                 Button("Copy Name") { Reveal.copy(plugin.title) }
-                Button("Copy Marketplace Address") {
+                Button(MenuTitle.make("Copy Marketplace Address", unavailable: copy)) {
                     if let url = plugin.upstreamUrl { Reveal.copy(url) }
                 }
-                .disabled(plugin.upstreamUrl == nil)
+                .disabled(copy != nil)
             }
         }
         .overlay {
@@ -364,6 +422,10 @@ struct PresenceMark: View {
     let presence: Presence
     let account: String
     let item: String
+    /// When the account last had it in a chat, for a connector.
+    var lastSeen: Date?
+    /// The account's newest chat that lists connectors, when there is one.
+    var lastActive: Date?
 
     var body: some View {
         if let symbol {
@@ -395,9 +457,12 @@ struct PresenceMark: View {
 
     private var words: String {
         switch presence {
-        case .has: "\(account) has \(item)"
-        case .missing: "\(account) does not have \(item)"
-        case .unknown: "Not known for \(account): the Claude app saved no list for it on this Mac"
+        case .has:
+            lastSeen.map { "\(account) has \(item), last seen in a chat \(Format.day($0))" } ?? "\(account) has \(item)"
+        case .missing: "\(account) does not have \(item): none of its recent chats had it"
+        case .unknown:
+            lastActive.map { "Not known for \(account): its last chat was \(Format.day($0)), too long ago to tell" }
+                ?? "Not known for \(account): the Claude app saved no list for it on this Mac"
         case .notApplicable: ""
         }
     }
@@ -427,6 +492,7 @@ struct LocalServerCell: View {
                         .help("An extension of the Claude app: \(server.name). Chat and Cowork use it under every account.")
                 case .unknown(let raw):
                     Pill(text: raw, color: .secondary)
+                        .help("Set up on this Mac as \(server.name), in a place this version of the app does not know yet: \(raw).")
                 }
             }
             if !connector.duplicateIn.isEmpty {
@@ -580,21 +646,31 @@ struct ConnectorsMenu: Commands {
     private var model: ConnectorsModel { app.connectors }
     private var isShown: Bool { app.screen == .connectors }
 
+    /// Why an item cannot be chosen: the page is not open, or the page's own reason. The menu
+    /// bar shows no tooltip for an item that is switched off, so the reason goes in its title.
+    private func problem(_ onPage: String?) -> String? {
+        isShown ? onPage : "Open Connectors & Plugins first."
+    }
+
     var body: some Commands {
         CommandMenu("Connectors") {
-            Button("Make Local…") { model.makeLocal(in: app) }
-                .disabled(!isShown || model.makeLocalProblem != nil)
-            Button("Remove Local…") { model.removeLocal(in: app) }
-                .disabled(!isShown || model.removeLocalProblem != nil)
+            let make = problem(model.makeLocalProblem)
+            let remove = problem(model.removeLocalProblem)
+            let name = problem(model.copyNameProblem)
+            let address = problem(model.copyAddressProblem)
+            Button(MenuTitle.make("Make Local…", unavailable: make)) { model.makeLocal(in: app) }
+                .disabled(make != nil)
+            Button(MenuTitle.make("Remove Local…", unavailable: remove)) { model.removeLocal(in: app) }
+                .disabled(remove != nil)
             Divider()
-            Button("Copy Name") {
+            Button(MenuTitle.make("Copy Name", unavailable: name)) {
                 if let name = model.selectedName { Reveal.copy(name) }
             }
-            .disabled(!isShown || model.selectedName == nil)
-            Button("Copy Address") {
+            .disabled(name != nil)
+            Button(MenuTitle.make("Copy Address", unavailable: address)) {
                 if let address = model.selectedAddress { Reveal.copy(address) }
             }
-            .disabled(!isShown || model.selectedAddress == nil)
+            .disabled(address != nil)
             Divider()
             Button("Show To Do in Claude") { model.show(.todo, in: app) }
             Divider()

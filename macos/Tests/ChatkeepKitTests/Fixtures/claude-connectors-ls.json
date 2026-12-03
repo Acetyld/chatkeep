@@ -16,7 +16,8 @@
             "email": null,
             "signed_in": true,
             "known": true,
-            "seen_at": "2026-12-02T17:00:00Z"
+            "seen_at": "2026-12-02T17:00:00Z",
+            "records": 1
           },
           {
             "account": "9efbfc68-3574-4c71-94bc-b94c905d05d0",
@@ -27,7 +28,8 @@
             "email": null,
             "signed_in": false,
             "known": true,
-            "seen_at": "2026-12-01T17:00:00Z"
+            "seen_at": "2026-12-01T17:00:00Z",
+            "records": 1
           },
           {
             "account": "c051b75b-a5b7-4612-b2d0-f33553cc774f",
@@ -38,7 +40,8 @@
             "email": null,
             "signed_in": false,
             "known": false,
-            "seen_at": null
+            "seen_at": null,
+            "records": null
           }
         ],
         "connectors": [
@@ -67,7 +70,7 @@
             "remove_local_blocked": "Set up in the desktop app settings. Remove it in the Claude app."
           },
           {
-            "key": "https://hooks.example.com/mcp",
+            "key": "https://hooks.example.com/mcp?...",
             "name": "Hooks",
             "url": "https://hooks.example.com/mcp?...",
             "url_masked": true,
@@ -76,7 +79,8 @@
               {
                 "member": "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
                 "name": "Hooks",
-                "uuid": "9c1d2b7a-3f64-4e0b-8a43-6d1f0c2e5b90"
+                "uuid": "9c1d2b7a-3f64-4e0b-8a43-6d1f0c2e5b90",
+                "seen_at": "2026-12-01T17:00:00Z"
               }
             ],
             "missing_in": [
@@ -125,12 +129,14 @@
               {
                 "member": "310c27f1-df40-42ae-b1c7-e12574811802/d68212da-94ca-4311-9743-1c72b0f9362b",
                 "name": "Plane",
-                "uuid": "830053a4-72e6-4470-a7de-8aed4521eb48"
+                "uuid": "830053a4-72e6-4470-a7de-8aed4521eb48",
+                "seen_at": "2026-12-02T17:00:00Z"
               },
               {
                 "member": "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
                 "name": "Plane",
-                "uuid": "e7ffc820-a150-47ef-977c-cb5089a0b3ea"
+                "uuid": "e7ffc820-a150-47ef-977c-cb5089a0b3ea",
+                "seen_at": "2026-12-01T17:00:00Z"
               }
             ],
             "missing_in": [],
@@ -153,7 +159,8 @@
               {
                 "member": "310c27f1-df40-42ae-b1c7-e12574811802/d68212da-94ca-4311-9743-1c72b0f9362b",
                 "name": "Staff MCP",
-                "uuid": "04db0fc3-fa77-4039-a883-4ce0aac55f92"
+                "uuid": "04db0fc3-fa77-4039-a883-4ce0aac55f92",
+                "seen_at": "2026-12-02T17:00:00Z"
               }
             ],
             "missing_in": [
@@ -178,7 +185,8 @@
               {
                 "member": "310c27f1-df40-42ae-b1c7-e12574811802/d68212da-94ca-4311-9743-1c72b0f9362b",
                 "name": "Tracker",
-                "uuid": "5d0c6f2e-0d57-4a8e-9a55-2f1c0a6b7e11"
+                "uuid": "5d0c6f2e-0d57-4a8e-9a55-2f1c0a6b7e11",
+                "seen_at": "2026-12-02T17:00:00Z"
               }
             ],
             "missing_in": [
@@ -203,21 +211,23 @@
             "remove_local_blocked": null
           },
           {
-            "key": "https://api.anthropic.com/v1/pages/mcp",
+            "key": "https://api.anthropic.com/v1/.../mcp",
             "name": "Claude Docs",
-            "url": "https://api.anthropic.com/v1/pages/mcp",
-            "url_masked": false,
+            "url": "https://api.anthropic.com/v1/.../mcp",
+            "url_masked": true,
             "built_in": true,
             "accounts": [
               {
                 "member": "310c27f1-df40-42ae-b1c7-e12574811802/d68212da-94ca-4311-9743-1c72b0f9362b",
                 "name": "Claude Docs",
-                "uuid": "1a59c906-04da-521d-bda7-7f71b9f9e01c"
+                "uuid": "1a59c906-04da-521d-bda7-7f71b9f9e01c",
+                "seen_at": "2026-12-02T17:00:00Z"
               },
               {
                 "member": "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
                 "name": "Claude Docs",
-                "uuid": "1a59c906-04da-521d-bda7-7f71b9f9e01c"
+                "uuid": "1a59c906-04da-521d-bda7-7f71b9f9e01c",
+                "seen_at": "2026-12-01T17:00:00Z"
               }
             ],
             "missing_in": [],

@@ -16,7 +16,8 @@
             "email": null,
             "signed_in": true,
             "known": true,
-            "seen_at": "2026-12-01T10:13:28Z"
+            "seen_at": "2026-12-01T10:13:28Z",
+            "records": null
           },
           {
             "account": "9efbfc68-3574-4c71-94bc-b94c905d05d0",
@@ -27,7 +28,8 @@
             "email": null,
             "signed_in": false,
             "known": true,
-            "seen_at": "2026-12-02T17:42:29Z"
+            "seen_at": "2026-12-02T17:42:29Z",
+            "records": null
           },
           {
             "account": "c051b75b-a5b7-4612-b2d0-f33553cc774f",
@@ -38,7 +40,8 @@
             "email": null,
             "signed_in": false,
             "known": false,
-            "seen_at": null
+            "seen_at": null,
+            "records": null
           }
         ],
         "plugins": [

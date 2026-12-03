@@ -149,10 +149,16 @@ pub fn members(layout: &Layout) -> Result<Vec<Member>> {
     Ok(found.into_iter().collect())
 }
 
-pub(crate) fn from_millis(millis: i64) -> Option<SystemTime> {
-    u64::try_from(millis)
+/// A time a file of the app gives in milliseconds. A value no clock can hold, or one from
+/// before these files existed or from the future, is no time: the caller falls back.
+pub(crate) fn record_time(millis: i64) -> Option<SystemTime> {
+    const YEAR_2000: u64 = 946_684_800_000;
+    let millis = u64::try_from(millis)
         .ok()
-        .map(|millis| UNIX_EPOCH + Duration::from_millis(millis))
+        .filter(|millis| *millis >= YEAR_2000)?;
+    let at = UNIX_EPOCH.checked_add(Duration::from_millis(millis))?;
+    let limit = SystemTime::now().checked_add(Duration::from_secs(24 * 60 * 60))?;
+    (at <= limit).then_some(at)
 }
 
 /// How long ago `at` was, in words.

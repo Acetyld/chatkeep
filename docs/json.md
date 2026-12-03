@@ -1268,8 +1268,18 @@ but not running; `off`), `installed`, `running`, and `log_path`.
 `chatkeep claude connectors ls --json` (also `claude connectors`)
 
 One result, `tool: "claude"`. It reads only: the connectors each desktop app account has on
-Anthropic's side, as the newest chat record of that account wrote them down, next to the servers
-that are local on this machine. chatkeep reads no token, cookie or Keychain entry for it. `data`:
+Anthropic's side, next to the servers that are local on this machine. chatkeep reads no token,
+cookie or Keychain entry for it.
+
+What an account has comes from its chat records. One record holds the connectors that chat was
+started with: the app hands them over per chat, without the ones that were switched off or not
+connected then, so two chats of one day can differ. chatkeep therefore takes the records of the
+last 14 days of the account together (counted back from its newest record, by `lastActivityAt`,
+not by the date of the file) and leaves out records that list nothing. An account has a connector
+when one of those records has it. It lacks one only when its newest record is at most 30 days old
+and none of those records has it; otherwise that is unknown.
+
+Text read from the app's files has its control characters removed before it is printed. `data`:
 
 | Field            | Type           | Meaning                                                                       |
 | ---------------- | -------------- | ----------------------------------------------------------------------------- |
@@ -1279,37 +1289,47 @@ that are local on this machine. chatkeep reads no token, cookie or Keychain entr
 
 #### Connector account
 
-| Field          | Type           | Meaning                                                                             |
-| -------------- | -------------- | ----------------------------------------------------------------------------------- |
-| `account`      | string         | Account id.                                                                         |
-| `organization` | string         | Organization id.                                                                    |
-| `member`       | string         | `account/organization`.                                                             |
-| `label`        | string         | How chatkeep shows it; with `(org ...)` when the account has several organizations. |
-| `name`         | string or null | The name given with `claude accounts name`.                                         |
-| `email`        | string or null | Its e-mail address, when a login showed it.                                         |
-| `signed_in`    | bool           | The app is signed in with this account.                                             |
-| `known`        | bool           | A list was found for it. `false`: nothing is known, so it is in no `missing_in`.    |
-| `seen_at`      | time or null   | When the app saved that list. The list can be out of date; this says how old it is. |
+| Field          | Type           | Meaning                                                                                      |
+| -------------- | -------------- | -------------------------------------------------------------------------------------------- |
+| `account`      | string         | Account id.                                                                                  |
+| `organization` | string         | Organization id.                                                                             |
+| `member`       | string         | `account/organization`.                                                                      |
+| `label`        | string         | How chatkeep shows it; with `(org ...)` when the account has several organizations.          |
+| `name`         | string or null | The name given with `claude accounts name`.                                                  |
+| `email`        | string or null | Its e-mail address, when a login showed it.                                                  |
+| `signed_in`    | bool           | The app is signed in with this account.                                                      |
+| `known`        | bool           | Its newest record that lists connectors is at most 30 days old, so `missing_in` can name it. |
+| `seen_at`      | time or null   | The last activity of that newest record. `null`: no record lists connectors.                 |
+| `records`      | int or null    | How many records its list was put together from. `null` in `claude plugins ls`.              |
 
-A connector row. Entries with the same address are one row, whatever each account calls it:
+A connector row. Entries with exactly the same address are one row, whatever each account calls
+it; entries that differ anywhere, also in a part that is not shown, are different rows.
 
-| Field                  | Type           | Meaning                                                                                                                             |
-| ---------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `key`                  | string         | What identifies the row: the address without query, or `local:SOURCE:NAME` for a local server without one. Accepted by the writes.  |
-| `name`                 | string         | The name most accounts use, or the local name.                                                                                      |
-| `url`                  | string or null | The address without sign-in data, without its query, and with path parts that look like a key replaced by `...`.                    |
-| `url_masked`           | bool           | `url` leaves something out, so it is not the address to connect to.                                                                 |
-| `built_in`             | bool           | Anthropic runs it; it comes with the account and cannot be made local.                                                              |
-| `accounts`             | array          | `member`, `name` (as that account calls it) and `uuid` per account that has it.                                                     |
-| `missing_in`           | array          | The `member` of each account whose list is known and lacks it. Empty for a `built_in` row and for a row no account has.             |
-| `duplicate_in`         | array          | The accounts that have it while it is also local in Claude Code: there the Code tab may list its tools twice.                       |
-| `local`                | array          | `name`, `source` (`claude_code`, `desktop_config`, `extension`), `transport` (`http`, `sse`, `stdio`), `removable` per local entry. |
-| `suggested_name`       | string         | The local name `make-local` gives it by default.                                                                                    |
-| `can_make_local`       | bool           | `make-local` can run for it.                                                                                                        |
-| `make_local_blocked`   | string or null | Why not, in a sentence.                                                                                                             |
-| `needs_url`            | bool           | `make-local` needs `--url`: the known address is masked.                                                                            |
-| `can_remove_local`     | bool           | `remove-local` can run for it: Claude Code has it at user scope.                                                                    |
-| `remove_local_blocked` | string or null | Why not, in a sentence.                                                                                                             |
+Of an address only what is certainly no secret is shown: the scheme, the last two labels of the
+host and labels before them that are plain words, the port, and path parts from a short list of
+plain words (`mcp`, `sse`, `api`, `http`, `v1`, ...). Every other path part and host label is
+`...`, a query is `?...`, sign-in data and a fragment are left out. An address that is no http or
+https address is `(not a web address)`. When anything was left out, `url_masked` is `true`, and
+the address is never offered for copying, never put in a link, and only made local when the user
+types it.
+
+| Field                  | Type           | Meaning                                                                                                                                                                                                            |
+| ---------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `key`                  | string         | What names the row: the shown address, with ` #2` and so on when rows look the same once their hidden parts are left out, or `local:SOURCE:NAME` for a local server without a web address. Accepted by the writes. |
+| `name`                 | string         | The name most accounts use, or the local name.                                                                                                                                                                     |
+| `url`                  | string or null | The address as far as it is shown, see above.                                                                                                                                                                      |
+| `url_masked`           | bool           | `url` leaves something out, so it is not the address to connect to.                                                                                                                                                |
+| `built_in`             | bool           | Anthropic runs it; it comes with the account and cannot be made local.                                                                                                                                             |
+| `accounts`             | array          | `member`, `name` (as that account calls it), `uuid`, and `seen_at` (the newest record of the account that had it) per account that has it.                                                                         |
+| `missing_in`           | array          | The `member` of each account that is `known` and has it in none of its records. Empty for a `built_in` row and for a row no account has.                                                                           |
+| `duplicate_in`         | array          | The accounts that have it while it is also local in Claude Code: there the Code tab may list its tools twice.                                                                                                      |
+| `local`                | array          | `name`, `source` (`claude_code`, `desktop_config`, `extension`), `transport` (`http`, `sse`, `stdio`), `removable` per local entry.                                                                                |
+| `suggested_name`       | string         | The local name `make-local` gives it by default.                                                                                                                                                                   |
+| `can_make_local`       | bool           | `make-local` can run for it.                                                                                                                                                                                       |
+| `make_local_blocked`   | string or null | Why not, in a sentence.                                                                                                                                                                                            |
+| `needs_url`            | bool           | `make-local` needs `--url`: the known address is masked.                                                                                                                                                           |
+| `can_remove_local`     | bool           | `remove-local` can run for it: Claude Code has it at user scope, under a name of letters, digits, `-` and `_`.                                                                                                     |
+| `remove_local_blocked` | string or null | Why not, in a sentence.                                                                                                                                                                                            |
 
 ```json
 {
@@ -1330,7 +1350,8 @@ A connector row. Entries with the same address are one row, whatever each accoun
             "email": null,
             "signed_in": true,
             "known": true,
-            "seen_at": "2026-12-02T17:00:00Z"
+            "seen_at": "2026-12-02T17:00:00Z",
+            "records": 1
           },
           {
             "account": "9efbfc68-3574-4c71-94bc-b94c905d05d0",
@@ -1341,7 +1362,8 @@ A connector row. Entries with the same address are one row, whatever each accoun
             "email": null,
             "signed_in": false,
             "known": true,
-            "seen_at": "2026-12-01T17:00:00Z"
+            "seen_at": "2026-12-01T17:00:00Z",
+            "records": 1
           },
           {
             "account": "c051b75b-a5b7-4612-b2d0-f33553cc774f",
@@ -1352,7 +1374,8 @@ A connector row. Entries with the same address are one row, whatever each accoun
             "email": null,
             "signed_in": false,
             "known": false,
-            "seen_at": null
+            "seen_at": null,
+            "records": null
           }
         ],
         "connectors": [
@@ -1381,7 +1404,7 @@ A connector row. Entries with the same address are one row, whatever each accoun
             "remove_local_blocked": "Set up in the desktop app settings. Remove it in the Claude app."
           },
           {
-            "key": "https://hooks.example.com/mcp",
+            "key": "https://hooks.example.com/mcp?...",
             "name": "Hooks",
             "url": "https://hooks.example.com/mcp?...",
             "url_masked": true,
@@ -1390,7 +1413,8 @@ A connector row. Entries with the same address are one row, whatever each accoun
               {
                 "member": "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
                 "name": "Hooks",
-                "uuid": "9c1d2b7a-3f64-4e0b-8a43-6d1f0c2e5b90"
+                "uuid": "9c1d2b7a-3f64-4e0b-8a43-6d1f0c2e5b90",
+                "seen_at": "2026-12-01T17:00:00Z"
               }
             ],
             "missing_in": [
@@ -1439,12 +1463,14 @@ A connector row. Entries with the same address are one row, whatever each accoun
               {
                 "member": "310c27f1-df40-42ae-b1c7-e12574811802/d68212da-94ca-4311-9743-1c72b0f9362b",
                 "name": "Plane",
-                "uuid": "830053a4-72e6-4470-a7de-8aed4521eb48"
+                "uuid": "830053a4-72e6-4470-a7de-8aed4521eb48",
+                "seen_at": "2026-12-02T17:00:00Z"
               },
               {
                 "member": "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
                 "name": "Plane",
-                "uuid": "e7ffc820-a150-47ef-977c-cb5089a0b3ea"
+                "uuid": "e7ffc820-a150-47ef-977c-cb5089a0b3ea",
+                "seen_at": "2026-12-01T17:00:00Z"
               }
             ],
             "missing_in": [],
@@ -1467,7 +1493,8 @@ A connector row. Entries with the same address are one row, whatever each accoun
               {
                 "member": "310c27f1-df40-42ae-b1c7-e12574811802/d68212da-94ca-4311-9743-1c72b0f9362b",
                 "name": "Staff MCP",
-                "uuid": "04db0fc3-fa77-4039-a883-4ce0aac55f92"
+                "uuid": "04db0fc3-fa77-4039-a883-4ce0aac55f92",
+                "seen_at": "2026-12-02T17:00:00Z"
               }
             ],
             "missing_in": [
@@ -1492,7 +1519,8 @@ A connector row. Entries with the same address are one row, whatever each accoun
               {
                 "member": "310c27f1-df40-42ae-b1c7-e12574811802/d68212da-94ca-4311-9743-1c72b0f9362b",
                 "name": "Tracker",
-                "uuid": "5d0c6f2e-0d57-4a8e-9a55-2f1c0a6b7e11"
+                "uuid": "5d0c6f2e-0d57-4a8e-9a55-2f1c0a6b7e11",
+                "seen_at": "2026-12-02T17:00:00Z"
               }
             ],
             "missing_in": [
@@ -1517,21 +1545,23 @@ A connector row. Entries with the same address are one row, whatever each accoun
             "remove_local_blocked": null
           },
           {
-            "key": "https://api.anthropic.com/v1/pages/mcp",
+            "key": "https://api.anthropic.com/v1/.../mcp",
             "name": "Claude Docs",
-            "url": "https://api.anthropic.com/v1/pages/mcp",
-            "url_masked": false,
+            "url": "https://api.anthropic.com/v1/.../mcp",
+            "url_masked": true,
             "built_in": true,
             "accounts": [
               {
                 "member": "310c27f1-df40-42ae-b1c7-e12574811802/d68212da-94ca-4311-9743-1c72b0f9362b",
                 "name": "Claude Docs",
-                "uuid": "1a59c906-04da-521d-bda7-7f71b9f9e01c"
+                "uuid": "1a59c906-04da-521d-bda7-7f71b9f9e01c",
+                "seen_at": "2026-12-02T17:00:00Z"
               },
               {
                 "member": "9efbfc68-3574-4c71-94bc-b94c905d05d0/3ab1ac9b-9a6b-4b53-9ca1-4205d57ee19d",
                 "name": "Claude Docs",
-                "uuid": "1a59c906-04da-521d-bda7-7f71b9f9e01c"
+                "uuid": "1a59c906-04da-521d-bda7-7f71b9f9e01c",
+                "seen_at": "2026-12-01T17:00:00Z"
               }
             ],
             "missing_in": [],
@@ -1566,23 +1596,23 @@ with a skills cache its `member`, `total`, and `own` (the names of the ones not 
 
 A plugin row:
 
-| Field                  | Type           | Meaning                                                                                                     |
-| ---------------------- | -------------- | ----------------------------------------------------------------------------------------------------------- |
-| `key`                  | string         | `NAME@MARKETPLACE`. Accepted by the writes.                                                                 |
-| `name`                 | string         | The name the account's list gives it; for a plugin from a catalog that can be an id.                        |
-| `install_name`         | string or null | The name it gets in Claude Code: the one its own manifest declares. `null`: chatkeep cannot tell.           |
-| `title`                | string         | The name to show.                                                                                           |
-| `marketplace`          | string or null | The marketplace the account got it from.                                                                    |
-| `kind`                 | string or null | How the account got it, in the app's word: `anthropic_catalog`, `other_catalog`, `account_uploads`.         |
-| `upstream_url`         | string or null | The repository of its marketplace.                                                                          |
-| `accounts`             | array          | `member`, `enabled` (bool or null) and `cached` (the app keeps a copy on this machine) per account.         |
-| `missing_in`           | array          | The `member` of each account whose plugins are known and that lacks it.                                     |
-| `local`                | object or null | The plugin in Claude Code: `id` (`NAME@MARKETPLACE`), `marketplace`, `version` (or null), `enabled`.        |
-| `sources`              | array          | Where it can be installed from, the default first: `upstream` (its marketplace), `cached` (the app's copy). |
-| `can_make_local`       | bool           | `make-local` can run for it.                                                                                |
-| `make_local_blocked`   | string or null | Why not, in a sentence.                                                                                     |
-| `can_remove_local`     | bool           | `remove-local` can run for it.                                                                              |
-| `remove_local_blocked` | string or null | Why not, in a sentence.                                                                                     |
+| Field                  | Type           | Meaning                                                                                                                 |
+| ---------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `key`                  | string         | `NAME@MARKETPLACE`. Accepted by the writes.                                                                             |
+| `name`                 | string         | The name the account's list gives it; for a plugin from a catalog that can be an id.                                    |
+| `install_name`         | string or null | The name it gets in Claude Code: the one its own manifest declares. `null`: chatkeep cannot tell.                       |
+| `title`                | string         | The name to show.                                                                                                       |
+| `marketplace`          | string or null | The marketplace the account got it from.                                                                                |
+| `kind`                 | string or null | How the account got it, in the app's word: `anthropic_catalog`, `other_catalog`, `account_uploads`.                     |
+| `upstream_url`         | string or null | The repository of its marketplace.                                                                                      |
+| `accounts`             | array          | `member`, `enabled` (bool or null) and `cached` (the app keeps a copy on this machine that is safe to use) per account. |
+| `missing_in`           | array          | The `member` of each account whose plugins are known and that lacks it.                                                 |
+| `local`                | object or null | The plugin in Claude Code: `id` (`NAME@MARKETPLACE`), `marketplace`, `version` (or null), `enabled`.                    |
+| `sources`              | array          | Where it can be installed from, the default first: `upstream` (its marketplace), `cached` (the app's copy).             |
+| `can_make_local`       | bool           | `make-local` can run for it.                                                                                            |
+| `make_local_blocked`   | string or null | Why not, in a sentence.                                                                                                 |
+| `can_remove_local`     | bool           | `remove-local` can run for it: it is installed, or an earlier removal left its copy behind.                             |
+| `remove_local_blocked` | string or null | Why not, in a sentence.                                                                                                 |
 
 ```json
 {
@@ -1603,7 +1633,8 @@ A plugin row:
             "email": null,
             "signed_in": true,
             "known": true,
-            "seen_at": "2026-12-01T10:13:28Z"
+            "seen_at": "2026-12-01T10:13:28Z",
+            "records": null
           },
           {
             "account": "9efbfc68-3574-4c71-94bc-b94c905d05d0",
@@ -1614,7 +1645,8 @@ A plugin row:
             "email": null,
             "signed_in": false,
             "known": true,
-            "seen_at": "2026-12-02T17:42:29Z"
+            "seen_at": "2026-12-02T17:42:29Z",
+            "records": null
           },
           {
             "account": "c051b75b-a5b7-4612-b2d0-f33553cc774f",
@@ -1625,7 +1657,8 @@ A plugin row:
             "email": null,
             "signed_in": false,
             "known": false,
-            "seen_at": null
+            "seen_at": null,
+            "records": null
           }
         ],
         "plugins": [
@@ -1996,19 +2029,29 @@ Notes:
 `chatkeep claude connectors remove-local --json (-n | -y) NAME`
 
 `make-local` adds a connector of an account to Claude Code at user scope, so it is there under
-every account on this machine; `remove-local` takes such a server out again. `CONNECTOR` and
-`NAME` are a row's `key`, its name, or its address.
+every account on this machine; `remove-local` takes such a server out again. `CONNECTOR` is a
+row's `key`, its name, or its whole address. `NAME` is the name of a local server: exactly that
+server is removed, never another one with the same address. A `key` or an address works too when
+only one local server has it.
 
 Both change Claude Code's settings only through Claude Code's own command
-(`claude mcp add --transport ... --scope user NAME URL`, `claude mcp remove --scope user NAME`),
-because Claude Code rewrites `.claude.json` while it runs. chatkeep then reads the settings back:
-the run fails when the server is not there (or still there). It copies no sign-in: the user
-connects once in Claude Code afterwards. They never wait for Claude Code to be closed, so they
-give no `tool_running`. `-n` runs nothing.
+(`claude mcp add --transport ... --scope user -- NAME URL`,
+`claude mcp remove --scope user -- NAME`), because Claude Code rewrites `.claude.json` while it
+runs. A name never starts with a dash and always stands behind `--`. Only an http or https
+address, trimmed and written out again by the parser, is handed over. chatkeep then reads the
+settings back: the run fails when the server is not there with that address (or still there). It
+copies no sign-in: the user connects once in Claude Code afterwards. They never wait for Claude
+Code to be closed, so they give no `tool_running`. `-n` runs nothing.
 
 A connector whose `needs_url` is `true` fails with `missing_argument` without `--url`: the address
-chatkeep knows is masked, so the user types it. A typed address is never echoed whole: not in
-`command`, not in the report, not in an error, and not in the history.
+chatkeep knows is masked, so the user types it (or gives the whole address as `CONNECTOR`). The
+typed address has to be exactly the address the connector has in the account; then the row shows
+as local afterwards. Another address fails, unless `--name` is given: then it is added as a
+separate local server, and `warnings` says it is not linked to the connector.
+
+A typed address is never repeated: `command`, the report, an error (`error.message` too) and the
+history show it only as far as `url` would. When `claude` fails and its answer names the address,
+in any spelling or in part, those lines are left out of the error.
 
 `data` is the [Report](#report) plus:
 
@@ -2018,6 +2061,7 @@ chatkeep knows is masked, so the user types it. A typed address is never echoed 
 | `command`           | string or null | What Claude Code is asked to run, for display. `null` when there is nothing to do. |
 | `affected_accounts` | array          | The label of every account on this machine: the change reaches all of them.        |
 | `next_step`         | string or null | What the user does after `make-local`: connect once.                               |
+| `claude_command`    | string or null | The `claude` that runs it. Show it before the user confirms.                       |
 
 `warnings` always says under which accounts it will be used, and that the rules of one of their
 organizations may not allow it; show it before the user confirms. It also names the accounts that
@@ -2043,9 +2087,10 @@ keep their own connector for the same server.
         ],
         "rewritten_keys": [],
         "local_name": "plane",
-        "command": "claude mcp add --transport http --scope user plane https://mcp.plane.so/http/mcp",
+        "command": "claude mcp add --transport http --scope user -- plane https://mcp.plane.so/http/mcp",
         "affected_accounts": ["Work", "Home", "c051b75b"],
-        "next_step": "Sign in once: type /mcp in Claude Code, pick plane and connect. That sign-in is kept for every account."
+        "next_step": "Sign in once: type /mcp in Claude Code, pick plane and connect. That sign-in is kept for every account.",
+        "claude_command": "/Users/me/bin/claude"
       }
     }
   ]
@@ -2060,17 +2105,30 @@ keep their own connector for the same server.
 `make-local` installs a plugin of an account in Claude Code at user scope; `remove-local`
 uninstalls one. `PLUGIN` is a row's `key`, its name or title, or the local `id`.
 
-From `upstream` it runs `claude plugin install NAME --marketplace URL --scope user`. From `cached`
-(the only way for an uploaded plugin) it first copies the folder the app cached into chatkeep's
-own marketplace, `claude-plugins` in chatkeep's home, named `chatkeep-local`, and installs from
-there; Claude Code reads that folder in place. `remove-local` runs
-`claude plugin uninstall ID --scope user`, deletes such a copy, and lets Claude Code forget the
-marketplace when the last copy goes. A failed install leaves no copy behind. `-n` copies and runs
-nothing.
+From `upstream` it runs `claude plugin install --marketplace URL --scope user -- NAME`. From
+`cached` (the only way for an uploaded plugin) it first copies the folder the app cached into
+chatkeep's own marketplace, `claude-plugins` in chatkeep's home, named `chatkeep-local`, and
+installs from there; Claude Code reads that folder in place. A plugin name starts with a letter or
+a digit and always stands behind `--`.
+
+The cached folder is only used when its real path lies in the app's own cache and it is no link
+itself. A plugin that holds a link to a place outside its own folder is refused. Links that stay
+inside the plugin are left out of the copy, and `warnings` says how many. chatkeep writes down
+which account plugin each copy was made from (`origins.json` next to the copies), so two plugins
+of one name never replace each other: the second one is refused until the first is removed.
+
+`remove-local` runs `claude plugin uninstall --scope user -- ID`, lets Claude Code forget the
+marketplace when the last copy goes (`claude plugin marketplace remove -- chatkeep-local`), and
+deletes the copy. A removal that stopped half way can be finished: a row with a copy left behind
+has `can_remove_local: true`, and `remove-local` then only cleans up. A failed install leaves
+nothing behind: no copy, and no marketplace in Claude Code when no other copy uses it. `-n` copies
+and runs nothing. After a run chatkeep reads Claude Code's list again and fails when the plugin
+is not installed under the id it expected (or still is).
 
 `data` is the [Report](#report) plus `plugin` (the name in Claude Code), `commands` (what Claude
 Code is asked to run, for display), `source` (`upstream`, `cached`, or `null` for a removal or when
-there is nothing to do) and `affected_accounts`.
+there is nothing to do), `affected_accounts` and `claude_command` (the `claude` that runs it; show
+it before the user confirms).
 
 ```json
 {
@@ -2095,10 +2153,11 @@ there is nothing to do) and `affected_accounts`.
         "rewritten_keys": [],
         "plugin": "spark",
         "commands": [
-          "claude plugin install spark --marketplace /Users/me/.chatkeep/claude-plugins --scope user"
+          "claude plugin install --marketplace /Users/me/.chatkeep/claude-plugins --scope user -- spark"
         ],
         "source": "cached",
-        "affected_accounts": ["Work", "Home", "c051b75b"]
+        "affected_accounts": ["Work", "Home", "c051b75b"],
+        "claude_command": "/Users/me/bin/claude"
       }
     }
   ]

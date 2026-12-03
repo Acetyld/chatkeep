@@ -19,9 +19,22 @@ struct HelpLabel: View {
 struct AffectedAccounts: View {
     let accounts: [String]
     var nextStep: String?
+    /// The `claude` program that carries the change out.
+    var program: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if let program {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("The claude that runs it").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(Format.path(program))
+                        .font(.callout.monospaced())
+                        .textSelection(.enabled)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .help(program)
+                }
+            }
             if !accounts.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Accounts on this Mac it reaches").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
@@ -91,10 +104,10 @@ struct MakeConnectorLocalSheet: View {
                     TextField("Name in Claude Code", text: $name)
                         .labelsHidden()
                 } label: {
-                    HelpLabel(title: "Name in Claude Code", help: "Claude Code lists the server under this name. Use letters, digits, - and _.")
+                    HelpLabel(title: "Name in Claude Code", help: "Claude Code lists the server under this name. Use letters, digits, - and _, and start with a letter or a digit.")
                 }
                 if !LocalServerName.isValid(name) {
-                    Label("Use letters, digits, - and _ only.", systemImage: "exclamationmark.circle.fill")
+                    Label("Use letters, digits, - and _ only, and start with a letter or a digit.", systemImage: "exclamationmark.circle.fill")
                         .foregroundStyle(Theme.failure)
                         .font(.callout)
                 }
@@ -122,7 +135,7 @@ struct MakeConnectorLocalSheet: View {
             }
         } extra: { response in
             if let report = response.data {
-                AffectedAccounts(accounts: report.affectedAccounts, nextStep: report.nextStep)
+                AffectedAccounts(accounts: report.affectedAccounts, nextStep: report.nextStep, program: report.claudeCommand)
             }
         }
     }
@@ -149,7 +162,7 @@ struct RemoveLocalConnectorSheet: View {
             EmptyView()
         } extra: { response in
             if let report = response.data {
-                AffectedAccounts(accounts: report.affectedAccounts)
+                AffectedAccounts(accounts: report.affectedAccounts, program: report.claudeCommand)
             }
         }
     }
@@ -196,7 +209,7 @@ struct MakePluginLocalSheet: View {
             }
         } extra: { response in
             if let report = response.data {
-                AffectedAccounts(accounts: report.affectedAccounts)
+                AffectedAccounts(accounts: report.affectedAccounts, program: report.claudeCommand)
             }
         }
     }
@@ -229,7 +242,7 @@ struct RemoveLocalPluginSheet: View {
             EmptyView()
         } extra: { response in
             if let report = response.data {
-                AffectedAccounts(accounts: report.affectedAccounts)
+                AffectedAccounts(accounts: report.affectedAccounts, program: report.claudeCommand)
             }
         }
     }

@@ -20,10 +20,11 @@
         "rewritten_keys": [],
         "plugin": "spark",
         "commands": [
-          "claude plugin install spark --marketplace /Users/me/.chatkeep/claude-plugins --scope user"
+          "claude plugin install --marketplace /Users/me/.chatkeep/claude-plugins --scope user -- spark"
         ],
         "source": "cached",
-        "affected_accounts": ["Work", "Home", "c051b75b"]
+        "affected_accounts": ["Work", "Home", "c051b75b"],
+        "claude_command": "/Users/me/bin/claude"
       }
     }
   ]
