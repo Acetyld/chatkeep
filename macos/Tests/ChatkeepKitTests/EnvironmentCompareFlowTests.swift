@@ -148,7 +148,57 @@ struct EnvironmentCompareFlowTests {
         #expect(tool.calls.count == 1)
     }
 
-    /// After a failure the cards stay as they were, and Try Again runs exactly what failed.
+    /// A reload that changes anything the preview was taken on makes it stale, also when the
+    /// command stays the same: a version not picked, a setting, or the members of the profile.
+    @Test func aReloadOfAnyKindMakesThePreviewStale() async throws {
+        let tool = try DecideTool()
+        defer { tool.remove() }
+        let compare = EnvironmentCompareFlow(profile: "work", key: "env:api")
+        compare.show(conflict([work, personal]), members: ["work/o", "personal/o"])
+        compare.pick(personal)
+        await compare.previewUse(with: tool.runner)?.value
+        #expect(compare.nextStep == .apply)
+
+        // Work changes to haiku in the Claude app; the pick and the command stay the same.
+        let workNow = version(["work/o"], "haiku")
+        compare.show(conflict([workNow, personal]), members: ["work/o", "personal/o"])
+        #expect(compare.conflict == conflict([workNow, personal]))
+        #expect(compare.picked == personal)
+        #expect(compare.isStale)
+        #expect(compare.nextStep == .preview)
+        #expect(compare.apply(with: tool.runner) == nil)
+
+        await compare.previewUse(with: tool.runner)?.value
+        #expect(compare.nextStep == .apply)
+        // A new member of the profile would also get the version.
+        compare.show(conflict([workNow, personal]), members: ["work/o", "personal/o", "studio/o"])
+        #expect(compare.isStale)
+        await compare.previewUse(with: tool.runner)?.value
+        // Whether the app waits is part of it too.
+        compare.show(conflict([workNow, personal], waits: true), members: ["work/o", "personal/o", "studio/o"])
+        #expect(compare.nextStep != .apply)
+        #expect(tool.calls.filter { $0.contains(" -y ") }.isEmpty)
+    }
+
+    /// A reload that lands while the dry run runs is kept, and makes that preview stale once
+    /// it is there.
+    @Test func aReloadDuringTheDryRunMakesItStale() async throws {
+        let tool = try DecideTool()
+        defer { tool.remove() }
+        let compare = EnvironmentCompareFlow(profile: "work", key: "env:api")
+        compare.show(conflict([work, personal]))
+        compare.pick(personal)
+        let running = try #require(compare.previewUse(with: tool.runner))
+        let workNow = version(["work/o"], "haiku")
+        compare.show(conflict([workNow, personal]))
+        await running.value
+        #expect(compare.conflict == conflict([workNow, personal]))
+        #expect(compare.isStale)
+        #expect(compare.nextStep == .preview)
+    }
+
+    /// After a failure the cards cannot be clicked, and Try Again runs exactly what failed on
+    /// the newest list: a reload that came meanwhile is taken first.
     @Test func afterAFailureTheCardsAreLockedAndTryAgainRepeatsIt() async throws {
         let tool = try DecideTool()
         defer { tool.remove() }
@@ -164,15 +214,39 @@ struct EnvironmentCompareFlowTests {
 
         compare.pick(personal)
         #expect(compare.picked == work)
-        // A list read while the failure shows leaves the cards as they were.
-        compare.show(conflict([personal]))
-        #expect(compare.conflict == conflict([work, personal]))
+        // A list read while the failure shows is kept for Try Again. Here only Personal changed.
+        let personalNow = version(["personal/o"], "haiku")
+        compare.show(conflict([work, personalNow]))
 
         try tool.failing(false)
         await compare.tryAgain(with: tool.runner)?.value
-        // Try Again shows the preview of what failed again; Apply then runs it.
+        #expect(compare.conflict == conflict([work, personalNow]))
+        // Try Again shows the preview of what failed again, on the new list; Apply then runs it.
         #expect(tool.calls.last == "--json claude sync decide -n --exact --use=env:api=work/o -- work")
         #expect(compare.nextStep == .apply)
+        #expect(!compare.isStale)
+    }
+
+    /// When the picked version itself changed meanwhile, Try Again clears the pick and runs
+    /// nothing: the user picks again.
+    @Test func tryAgainClearsAPickWhoseVersionChanged() async throws {
+        let tool = try DecideTool()
+        defer { tool.remove() }
+        let compare = EnvironmentCompareFlow(profile: "work", key: "env:api")
+        compare.show(conflict([work, personal]))
+        compare.pick(work)
+        try tool.failing(true)
+        await compare.previewUse(with: tool.runner)?.value
+        #expect(compare.isFailed)
+        compare.show(conflict([version(["work/o"], "haiku"), personal]))
+
+        try tool.failing(false)
+        #expect(compare.tryAgain(with: tool.runner) == nil)
+        #expect(compare.picked == nil)
+        #expect(!compare.isFailed)
+        #expect(!compare.cardsLocked)
+        #expect(compare.nextStep == .none)
+        #expect(tool.calls.count == 1)
     }
 
     @Test func tryAgainRepeatsAFailedKeepApart() async throws {
@@ -218,7 +292,7 @@ struct ExactAccountTests {
         compare.show(conflict([partial, personal]))
         compare.pick(partial)
         #expect(compare.useCommand == nil)
-        #expect(compare.useProblem == "Chatkeep cannot name an account of this version in full. Choose Refresh and try again.")
+        #expect(compare.useProblem == "Chatkeep cannot name an account of this version in full, so it cannot use this version.")
 
         compare.pick(personal)
         #expect(compare.useProblem == nil)

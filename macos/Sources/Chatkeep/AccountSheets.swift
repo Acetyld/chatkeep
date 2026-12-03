@@ -33,13 +33,13 @@ struct CopyAccountChatsSheet: View {
                 Picker("From", selection: $from) {
                     Text("Choose an account").tag("")
                     ForEach(accounts) { account in
-                        Text(Self.title(account)).tag(account.member)
+                        Text(title(account)).tag(account.member)
                     }
                 }
                 Picker("To", selection: $to) {
                     Text("The signed-in account").tag("")
                     ForEach(accounts.filter { $0.member != from }) { account in
-                        Text(Self.title(account)).tag(account.member)
+                        Text(title(account)).tag(account.member)
                     }
                 }
             }
@@ -49,9 +49,10 @@ struct CopyAccountChatsSheet: View {
         }
     }
 
-    static func title(_ account: Account) -> String {
-        let email = account.email.map { " (\($0))" } ?? ""
-        return "\(account.label)\(email), \(account.chats) chats" + (account.signedIn ? ", signed in" : "")
+    private func title(_ account: Account) -> String {
+        let label = app.accounts.label(for: account.member)
+        let email = account.email.flatMap { $0 == account.label ? nil : " (\($0))" } ?? ""
+        return "\(label)\(email), \(account.chats) chats" + (account.signedIn ? ", signed in" : "")
     }
 }
 
@@ -173,7 +174,8 @@ struct SyncProfileSheet: View {
                 help: adding
                     ? "Pick at least one. It gets the same chats, scheduled tasks and environments as the profile."
                     : "Pick at least two. They get the same chats, scheduled tasks and environments.",
-                emptyText: adding ? "Every account is already in this profile." : "The desktop app has no accounts on this Mac."
+                emptyText: adding ? "Every account is already in this profile." : "The desktop app has no accounts on this Mac.",
+                label: { app.accounts.label(for: $0.member) }
             )
         }
         .task {

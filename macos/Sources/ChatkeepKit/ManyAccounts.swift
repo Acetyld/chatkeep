@@ -12,15 +12,68 @@ public enum NameList {
     }
 }
 
-/// Picking accounts in a dialog: the search over name, e-mail and organization, Select All on
-/// what the search shows, and the count of what is picked.
+/// The label of an account where one account has several organizations: `Work (organization
+/// 1)`, `Work (organization 2)`. A name belongs to the account, so only this tells its
+/// organizations apart. They are numbered in the order of their organization ids, among every
+/// account the app knows, so each screen shows the same label. An account with one organization
+/// keeps its label as it is.
+public struct AccountLabels: Sendable {
+    /// The organizations of each account that has more than one, sorted.
+    private let organizations: [String: [String]]
+
+    /// `members` are `account/organization` values; repeats count once.
+    public init(members: [String]) {
+        var found: [String: Set<String>] = [:]
+        for member in members {
+            guard let (account, organization) = Self.split(member) else { continue }
+            found[account, default: []].insert(organization)
+        }
+        organizations = found.filter { $0.value.count > 1 }.mapValues { $0.sorted() }
+    }
+
+    public func label(_ base: String, member: String) -> String {
+        guard let (account, organization) = Self.split(member),
+              let index = organizations[account]?.firstIndex(of: organization)
+        else { return base }
+        return "\(base) (organization \(index + 1))"
+    }
+
+    private static func split(_ member: String) -> (String, String)? {
+        let parts = member.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else { return nil }
+        return (String(parts[0]), String(parts[1]))
+    }
+}
+
+/// One run at a time, such as a save that Return and a click could both start.
+public struct InFlight: Sendable {
+    public private(set) var isRunning = false
+
+    public init() {}
+
+    /// Starts a run; `false` while one runs already.
+    public mutating func start() -> Bool {
+        guard !isRunning else { return false }
+        isRunning = true
+        return true
+    }
+
+    public mutating func finish() {
+        isRunning = false
+    }
+}
+
+/// Picking accounts in a dialog: the search over what each row shows, Select All on what the
+/// search shows, and the count of what is picked.
 public enum AccountPicking {
-    /// Whether an account matches every word of the search, each word in its name, e-mail
-    /// address or organization, ignoring case and accents. An empty search matches every account.
-    public static func matches(_ account: Account, search: String) -> Bool {
+    /// Whether an account matches every word of the search, each word in the label the row
+    /// shows (`label`, with the organization in words where that tells accounts apart), its name
+    /// or its e-mail address, ignoring case and accents. Ids are not searched: the rows do not
+    /// show them. An empty search matches every account.
+    public static func matches(_ account: Account, search: String, label: String? = nil) -> Bool {
         let words = search.split(whereSeparator: \.isWhitespace).map(String.init)
         guard !words.isEmpty else { return true }
-        let fields = [account.label, account.name, account.email, account.organization].compactMap(\.self)
+        let fields = [label ?? account.label, account.name, account.email].compactMap(\.self)
         return words.allSatisfy { word in
             fields.contains { $0.range(of: word, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
         }
@@ -40,8 +93,8 @@ public enum AccountPicking {
     }
 
     /// The accounts the search shows, in their own order.
-    public static func filter(_ accounts: [Account], search: String) -> [Account] {
-        accounts.filter { matches($0, search: search) }
+    public static func filter(_ accounts: [Account], search: String, label: (Account) -> String = \.label) -> [Account] {
+        accounts.filter { matches($0, search: search, label: label($0)) }
     }
 
     /// Select All: every shown account is added to what is picked, and what the search hides

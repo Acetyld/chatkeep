@@ -31,12 +31,15 @@ struct AccountPickerTests {
         #expect(AccountPicking.filter(everyone, search: "  ") == everyone)
     }
 
-    @Test("The search looks at the name, the e-mail address and the organization")
+    @Test("The search looks at what the rows show: the name and the e-mail address, not ids")
     func searchFields() {
         #expect(AccountPicking.filter(everyone, search: "acme") == [acme])
         #expect(AccountPicking.filter(everyone, search: "WORK.TEST") == [work, acme])
-        #expect(AccountPicking.filter(everyone, search: "studio-org") == [studio])
-        #expect(AccountPicking.filter(everyone, search: "personal-org") == [work, personal])
+        #expect(AccountPicking.filter(everyone, search: "studio-org").isEmpty)
+        #expect(AccountPicking.filter(everyone, search: "id-Work").isEmpty)
+        // The label the row shows, with the organization in words.
+        let shown: (Account) -> String = { $0 == acme ? "Acme team (organization 2)" : $0.label }
+        #expect(AccountPicking.filter(everyone, search: "organization 2", label: shown) == [acme])
     }
 
     @Test("Every word has to match, ignoring case and accents")
@@ -164,5 +167,35 @@ struct ProfileMemberRemovalTests {
         #expect(profile(3).removeMemberProblem == nil)
         #expect(profile(2).removeMemberProblem == "A sync profile needs at least two accounts. Remove the profile instead.")
         #expect(profile(1).removeMemberProblem == "A sync profile needs at least two accounts. Remove the profile instead.")
+    }
+}
+
+@Suite("Organizations of one account")
+struct AccountLabelsTests {
+    @Test("Organizations of one account are numbered by organization id; others stay as they are")
+    func numbered() {
+        let labels = AccountLabels(members: ["a/zeta", "b/o", "a/alpha", "a/alpha"])
+        #expect(labels.label("Work", member: "a/alpha") == "Work (organization 1)")
+        #expect(labels.label("Work", member: "a/zeta") == "Work (organization 2)")
+        #expect(labels.label("Personal", member: "b/o") == "Personal")
+        #expect(labels.label("Unknown", member: "c/o") == "Unknown")
+        #expect(labels.label("Odd", member: "no-slash") == "Odd")
+        #expect(AccountLabels(members: []).label("Work", member: "a/alpha") == "Work")
+    }
+}
+
+@Suite("One save at a time")
+struct InFlightTests {
+    @Test("A second start while the first runs is refused")
+    func once() {
+        var saving = InFlight()
+        let first = saving.start()
+        let second = saving.start()
+        #expect(first)
+        #expect(!second)
+        #expect(saving.isRunning)
+        saving.finish()
+        let again = saving.start()
+        #expect(again)
     }
 }

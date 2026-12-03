@@ -108,13 +108,24 @@ final class AccountsModel {
         profiles.value?.names(containing: member) ?? []
     }
 
-    /// The best name for an `account/organization` value, as the accounts list shows it.
-    func label(for member: String?) -> String {
+    /// Every `account/organization` the app knows, for `AccountLabels`.
+    var knownMembers: [String] {
+        accounts.map(\.member) + profileList.flatMap(\.accounts).map(\.member)
+    }
+
+    /// The best name for an `account/organization` value, as the accounts list shows it, with
+    /// the organization in words where one account has several: the label every screen shows.
+    func label(for member: String?, among more: [String] = []) -> String {
         guard let member else { return "" }
-        if let account = accounts.first(where: { $0.member == member }) { return account.label }
-        // The accounts list loads with this page; the profiles know the same names.
-        let members = profileList.flatMap(\.accounts)
-        return members.first { $0.member == member }?.label ?? Format.shortID(member)
+        let base: String
+        if let account = accounts.first(where: { $0.member == member }) {
+            base = account.label
+        } else {
+            // The accounts list loads with this page; the profiles know the same names.
+            let members = profileList.flatMap(\.accounts)
+            base = members.first { $0.member == member }?.label ?? Format.shortID(member)
+        }
+        return AccountLabels(members: knownMembers + more).label(base, member: member)
     }
 
     /// Several accounts in a sentence: `Work`, `Work and Personal`.
@@ -269,7 +280,7 @@ struct AccountsView: View {
         if error != nil || !unread.isEmpty || isOff || model.pendingCount > 0 || !waiting.isEmpty {
             BannerStack {
                 if let error {
-                    ErrorNotice(error: error, retry: { model.loadAll() }) {
+                    ErrorNotice(error: error, retryTitle: "Refresh", retry: { model.loadAll() }) {
                         model.actionError = nil
                         model.list.error = nil
                         model.profiles.error = nil
@@ -305,7 +316,7 @@ struct AccountsView: View {
                     Image(systemName: "person.crop.circle")
                         .foregroundStyle(account.signedIn ? Theme.teal : .secondary)
                         .accessibilityHidden(true)
-                    Text(account.label)
+                    Text(model.label(for: account.member))
                 }
                 .help("\(Format.count(account.chats)) chats, \(Format.count(account.onDisk)) of them on this Mac. Account ID: \(account.member)")
             }
@@ -431,7 +442,7 @@ struct ProfileCard: View {
                 Divider()
                 WrappingLayout(spacing: 6) {
                     ForEach(profile.accounts) { member in
-                        MemberChip(member: member, profile: profile.name, removeProblem: profile.removeMemberProblem) {
+                        MemberChip(member: member, label: model.label(for: member.member), profile: profile.name, removeProblem: profile.removeMemberProblem) {
                             app.present(.removeFromSyncProfile(name: profile.name, member: member.member))
                         }
                     }
@@ -487,6 +498,8 @@ struct ProfileCard: View {
 /// two accounts, so the button is switched off, with the reason, when only two are left.
 struct MemberChip: View {
     let member: SyncProfiles.Member
+    /// Its name as every screen shows it.
+    let label: String
     let profile: String
     /// Why the account cannot be taken out; `nil` when it can.
     let removeProblem: String?
@@ -497,15 +510,15 @@ struct MemberChip: View {
             Image(systemName: "person.crop.circle")
                 .foregroundStyle(member.signedIn ? Theme.teal : .secondary)
                 .accessibilityHidden(true)
-            Text(member.label)
+            Text(label)
                 .lineLimit(1)
-            Button("Remove \(member.label) from \(profile)", systemImage: "xmark", action: remove)
+            Button("Remove \(label) from \(profile)", systemImage: "xmark", action: remove)
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
                 .imageScale(.small)
                 .foregroundStyle(.secondary)
                 .disabled(removeProblem != nil)
-                .help(removeProblem ?? "Remove \(member.label) from \(profile)")
+                .help(removeProblem ?? "Remove \(label) from \(profile)")
                 .accessibilityHint(removeProblem ?? "")
         }
         .padding(.leading, 9)
@@ -514,7 +527,7 @@ struct MemberChip: View {
         .background(Color.primary.opacity(0.045), in: Capsule())
         .help(member.email ?? "Unknown e-mail address")
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(member.email.map { "\(member.label), \($0)" } ?? member.label)
+        .accessibilityLabel(member.email.map { "\(label), \($0)" } ?? label)
     }
 }
 
@@ -652,6 +665,7 @@ struct NameAccountSheet: View {
     let model: AccountsModel
     let account: Account
     @State private var name: String
+    @State private var saving = InFlight()
     @FocusState private var isFocused: Bool
     @Environment(\.dismiss) private var dismiss
 
@@ -664,23 +678,24 @@ struct NameAccountSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 6) {
-                Text("Name \(account.label)").font(.title2.weight(.semibold))
+                Text("Name \(model.label(for: account.member))").font(.title2.weight(.semibold))
                 HelpTip(text: "The name shows instead of the e-mail address, here and in the chatkeep tool. Leave it empty to remove the name.")
             }
             TextField("Name", text: $name, prompt: Text(account.email ?? "Name"))
                 .labelsHidden()
                 .pillField()
                 .focused($isFocused)
-                .onSubmit(save)
             GlassGroup(spacing: 8) {
                 HStack(spacing: 8) {
                     Spacer(minLength: 0)
                     Button("Cancel", role: .cancel) { dismiss() }
                         .secondaryActionStyle()
                         .keyboardShortcut(.cancelAction)
+                    // Return in the field presses this button: the one way to save.
                     Button("Save", action: save)
                         .primaryActionStyle()
                         .keyboardShortcut(.defaultAction)
+                        .disabled(saving.isRunning)
                         .help(name.trimmedOrNil == nil ? "Remove the name" : "Save the name")
                 }
                 .controlSize(.large)
@@ -692,6 +707,7 @@ struct NameAccountSheet: View {
     }
 
     private func save() {
+        guard saving.start() else { return }
         model.rename(account, to: name)
         dismiss()
     }

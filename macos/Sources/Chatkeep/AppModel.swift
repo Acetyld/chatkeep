@@ -138,6 +138,7 @@ final class AppModel {
         accounts = AccountsModel(runner: runner)
         syncItems = SyncItemsModel(runner: runner)
         connectors = ConnectorsModel(runner: runner)
+        connectors.accountsModel = accounts
         activity = ActivityModel(runner: runner)
         maintenance = MaintenanceModel(runner: runner)
     }

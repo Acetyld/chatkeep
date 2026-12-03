@@ -1,4 +1,3 @@
-import AppKit
 import ChatkeepKit
 import SwiftUI
 
@@ -7,12 +6,11 @@ import SwiftUI
 /// divider is drawn between it and the content.
 ///
 /// Activity and Maintenance are pinned under the list, so the list's own arrow keys never reach
-/// them. While the list has the keyboard, Down on its last row and Up or Down on a pinned row
-/// move along `Screen.neighbor(below:)`, so every screen is reachable with the arrow keys.
+/// them. The sidebar's own key handling (`Screen.arrowKey(from:below:)`) moves across that edge
+/// and between the pinned rows; it only sees keys while the sidebar has the keyboard focus, so a
+/// sheet or another window in front keeps its arrow keys.
 struct Sidebar: View {
     @Bindable var app: AppModel
-    @FocusState private var listHasFocus: Bool
-    @State private var keyMonitor: Any?
 
     var body: some View {
         let counts = app.sidebarCounts
@@ -30,12 +28,8 @@ struct Sidebar: View {
                 }
             }
         }
-        .focused($listHasFocus)
-        .onAppear(perform: watchArrowKeys)
-        .onDisappear {
-            if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
-            keyMonitor = nil
-        }
+        .onKeyPress(.downArrow) { arrowKey(below: true) }
+        .onKeyPress(.upArrow) { arrowKey(below: false) }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             // Pinned at the bottom, whatever the height of the window.
             VStack(spacing: 2) {
@@ -52,25 +46,17 @@ struct Sidebar: View {
 }
 
 extension Sidebar {
-    /// Moves across the edge between the list and the pinned rows. Inside the list the list's own
-    /// arrow keys do the work.
-    private func watchArrowKeys() {
-        guard keyMonitor == nil else { return }
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            let below: Bool
-            switch event.keyCode {
-            case 125: below = true   // Down Arrow
-            case 126: below = false  // Up Arrow
-            default: return event
-            }
-            guard listHasFocus,
-                  event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
-                  let next = app.screen.neighbor(below: below)
-            else { return event }
-            let pinned = Screen.screens(in: .pinned)
-            guard pinned.contains(app.screen) || pinned.contains(next) else { return event }
-            app.screen = next
-            return nil
+    /// Moves across the edge between the list and the pinned rows, and between those; inside
+    /// the list the list's own arrow keys do the work. Down on the last row does nothing.
+    private func arrowKey(below: Bool) -> KeyPress.Result {
+        switch Screen.arrowKey(from: app.screen, below: below) {
+        case .list:
+            return .ignored
+        case .move(let screen):
+            app.screen = screen
+            return .handled
+        case .stay:
+            return .handled
         }
     }
 }

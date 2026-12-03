@@ -44,9 +44,17 @@ final class ConnectorsModel {
     var isLoadingTodo: Bool { connectorTodo.isLoading || pluginTodo.isLoading }
     var hasLoadedTodo: Bool { connectorTodo.hasLoaded && pluginTodo.hasLoaded }
 
+    /// The accounts model, for the labels every screen shows.
+    weak var accountsModel: AccountsModel?
+
+    /// The name of an `account/organization`, with the organization in words where one account
+    /// has several, as every screen shows it (`AccountLabels`).
     func label(for member: String) -> String {
         let accounts = connectorList.value?.accounts ?? pluginList.value?.accounts ?? []
-        return accounts.first { $0.member == member }?.label ?? Format.shortID(member)
+        let base = accounts.first { $0.member == member }?.label ?? accountsModel?.label(for: member) ?? Format.shortID(member)
+        let known = (accountsModel?.knownMembers ?? []) + accounts.map(\.member)
+            + (pluginList.value?.accounts ?? []).map(\.member) + todo.accounts.map(\.member)
+        return AccountLabels(members: known).label(base, member: member)
     }
 
     /// Whether the tool found no `claude` command, so nothing local can be changed.

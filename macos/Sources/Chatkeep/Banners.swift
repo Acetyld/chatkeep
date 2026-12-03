@@ -95,16 +95,20 @@ extension NoticeBanner where Action == EmptyView {
 
 /// An error of a read or an action as a notice at the top of a screen: the tool's message, what
 /// to do about it, Try Again when reading again helps, and a button to hide it.
+/// A hint that holds a command line is left out.
 struct ErrorNotice: View {
     let error: ChatkeepError
+    /// The name of the retry button: Try Again when it repeats what failed, Refresh when it
+    /// only reads the lists again.
+    var retryTitle = "Try Again"
     var retry: (() -> Void)?
     var dismiss: (() -> Void)?
 
     var body: some View {
-        NoticeBanner(kind: .error, title: error.message, text: error.hint ?? "") {
+        NoticeBanner(kind: .error, title: error.message, text: error.plainHint ?? "") {
             HStack(spacing: 8) {
                 if let retry {
-                    Button("Try Again", action: retry)
+                    Button(retryTitle, action: retry)
                         .secondaryActionStyle()
                         .help("Read it again")
                 }

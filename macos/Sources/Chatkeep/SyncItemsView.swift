@@ -315,7 +315,8 @@ struct SyncItemsTable: View {
             TableColumn("Runs") { row in
                 if let words = row.item.schedule?.words() {
                     // A schedule the words cannot say shows as custom; its timing only here.
-                    Text(words).foregroundStyle(.secondary).lineLimit(1).help(row.item.schedule?.customTiming() ?? words)
+                    Text(words).foregroundStyle(.secondary).lineLimit(1)
+                        .help(row.item.schedule?.customTiming().map { "Timing as the Claude app stores it: \($0)" } ?? words)
                 }
             }
             .width(min: 110, ideal: 160)

@@ -70,6 +70,7 @@ struct TodoInClaudeView: View {
                     ForEach(open) { account in
                         TodoCard(
                             account: account,
+                            label: model.label(for: account.member),
                             email: email(of: account),
                             state: TodoAccountState.of(account, app: claudeApp),
                             claudeApp: claudeApp,
@@ -112,6 +113,8 @@ struct TodoInClaudeView: View {
 /// that row folds or unfolds it.
 struct TodoCard: View {
     let account: TodoList.Account
+    /// Its name as every screen shows it.
+    let label: String
     let email: String?
     /// Whether Open in Claude shows this account.
     let state: TodoAccountState
@@ -132,8 +135,8 @@ struct TodoCard: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(isUnfolded ? "Hide the steps of \(account.label)" : "Show the steps of \(account.label)")
-                .accessibilityLabel("\(account.label), \(state.text), \(account.items.count) to do")
+                .help(isUnfolded ? "Hide the steps of \(label)" : "Show the steps of \(label)")
+                .accessibilityLabel("\(label), \(state.text), \(account.items.count) to do")
                 .accessibilityValue(isUnfolded ? "Unfolded" : "Folded")
                 .accessibilityHint(isUnfolded ? "Hides the steps" : "Shows the steps")
             } else {
@@ -142,7 +145,7 @@ struct TodoCard: View {
             if isUnfolded {
                 ForEach(Array(account.items.enumerated()), id: \.offset) { _, item in
                     Divider()
-                    TodoRow(item: item, account: account, opensThisAccount: state.opensThisAccount)
+                    TodoRow(item: item, account: account, label: label, opensThisAccount: state.opensThisAccount)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 9)
                 }
@@ -164,16 +167,16 @@ struct TodoCard: View {
             Image(systemName: "person.crop.circle")
                 .foregroundStyle(isUnfolded ? Theme.teal : .secondary)
                 .accessibilityHidden(true)
-            Text(account.label).font(.headline)
+            Text(label).font(.headline)
             if let email {
                 Text(email).foregroundStyle(.secondary).lineLimit(1)
             }
             if state.opensThisAccount {
                 Pill(text: state.text, color: .accentColor)
-                    .help(state.help(label: account.label, app: claudeApp))
+                    .help(state.help(label: label, app: claudeApp))
             } else {
                 Pill(text: state.text, color: Theme.warning, systemImage: "exclamationmark.triangle.fill")
-                    .help(state.help(label: account.label, app: claudeApp))
+                    .help(state.help(label: label, app: claudeApp))
             }
             Spacer(minLength: 0)
             Text("\(account.items.count) to do").foregroundStyle(.secondary)
@@ -188,6 +191,8 @@ struct TodoCard: View {
 struct TodoRow: View {
     let item: TodoList.Item
     let account: TodoList.Account
+    /// The name of the account as every screen shows it.
+    let label: String
     /// Whether Open in Claude shows this account, so the tooltips need not say to switch first.
     let opensThisAccount: Bool
 
@@ -244,6 +249,6 @@ struct TodoRow: View {
     }
 
     private func openHelp(_ what: String, shows whose: String) -> String {
-        opensThisAccount ? what : "\(what) It shows \(whose), so switch to \(account.label) first."
+        opensThisAccount ? what : "\(what) It shows \(whose), so switch to \(label) first."
     }
 }

@@ -46,8 +46,13 @@ public enum EnvironmentRestoreRefusal: Sendable, Hashable {
     case noBackup
     /// The Claude app keeps no environments on this Mac.
     case noEnvironments
-    /// The newest backup is another one than the dry run showed.
+    /// The newest backup is another one than the dry run showed. The tool's own sentence is
+    /// not shown for it.
     case backupChanged
+    /// The Claude app or another program has the app's stored data open.
+    case storageInUse
+    /// The running programs could not be read, so the tool cannot tell whether the app runs.
+    case processesUnknown
     /// Anything else, a reason this app does not know, or none: the tool's own words show.
     case other
 
@@ -57,6 +62,8 @@ public enum EnvironmentRestoreRefusal: Sendable, Hashable {
         case "no_backup": .noBackup
         case "no_environments": .noEnvironments
         case "backup_changed": .backupChanged
+        case "storage_in_use": .storageInUse
+        case "processes_unknown": .processesUnknown
         default: .other
         }
     }
@@ -72,6 +79,10 @@ public enum EnvironmentRestoreRefusal: Sendable, Hashable {
             ("There is nothing to restore", "The Claude app keeps no environments on this Mac.")
         case .backupChanged:
             ("A newer backup was made in the meantime", "Look at it again before you put it back.")
+        case .storageInUse:
+            ("The Claude app or another program is using the app's stored data", "Quit the Claude app first.")
+        case .processesUnknown:
+            ("Chatkeep cannot see whether the Claude app is running, so it will not put a backup back now", "")
         case .other:
             nil
         }
@@ -108,6 +119,8 @@ public final class EnvironmentRestoreFlow {
     public let flow = WriteFlow<EnvironmentRestore>()
     /// A newer backup was made after the one shown, and the sheet now shows that one.
     public private(set) var backupChanged = false
+    /// The dry runs that find the backup are going: the sheet shows them as one step.
+    public private(set) var isChecking = false
 
     public init() {}
 
@@ -123,16 +136,19 @@ public final class EnvironmentRestoreFlow {
     /// putting back exactly that one.
     @discardableResult
     public func check(with runner: ChatkeepRunner) -> Task<Void, Never> {
-        Task {
+        isChecking = true
+        return Task {
             await flow.preview(CLI.restoreEnvironments(), with: runner).value
-            guard let id = backup?.id else { return }
-            await flow.preview(CLI.restoreEnvironments(backup: id), with: runner).value
+            if let id = backup?.id {
+                await flow.preview(CLI.restoreEnvironments(backup: id), with: runner).value
+            }
+            isChecking = false
         }
     }
 
     /// Why Restore cannot run after the preview; `nil` when it can.
     public var restoreProblem: String? {
-        guard case .previewed(let response) = flow.stage else { return "Looking for the backup…" }
+        guard !isChecking, case .previewed(let response) = flow.stage else { return "Looking for the backup…" }
         guard let id = response.data?.backup?.id, flow.previewed == CLI.restoreEnvironments(backup: id) else {
             return "This version of the chatkeep tool does not say which backup it would put back. Update it to restore."
         }

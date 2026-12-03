@@ -95,13 +95,36 @@ public enum Screen: String, Hashable, CaseIterable, Identifiable, Sendable {
     /// The shortcut that opens the screen: Command-1 to Command-9 for the first nine in sidebar
     /// order, Command-0 for the tenth, then Option-Command-1 upward for the rest. The app's menus
     /// use none of these for anything else.
-    public var shortcut: ScreenShortcut {
-        let index = Self.sidebarOrder.firstIndex(of: self) ?? 0
+    public var shortcut: ScreenShortcut? {
+        Self.sidebarOrder.firstIndex(of: self).flatMap(Self.shortcut(at:))
+    }
+
+    /// The shortcut of the screen at `index` in sidebar order; `nil` past Option-Command-9,
+    /// where the scheme ends.
+    public static func shortcut(at index: Int) -> ScreenShortcut? {
         switch index {
-        case ..<9: return ScreenShortcut(key: Character(String(index + 1)))
-        case 9: return ScreenShortcut(key: "0")
-        default: return ScreenShortcut(key: Character(String(index - 9)), option: true)
+        case 0..<9: ScreenShortcut(key: Character(String(index + 1)))
+        case 9: ScreenShortcut(key: "0")
+        case 10..<19: ScreenShortcut(key: Character(String(index - 9)), option: true)
+        default: nil
         }
+    }
+
+    /// What Up (`below: false`) or Down does in the sidebar on this screen.
+    public enum ArrowKey: Sendable, Hashable {
+        /// The list moves its own selection.
+        case list
+        /// The sidebar moves to this screen: across the edge to the pinned rows, or between them.
+        case move(Screen)
+        /// Nothing: Down on the last row.
+        case stay
+    }
+
+    public static func arrowKey(from screen: Screen, below: Bool) -> ArrowKey {
+        guard let next = screen.neighbor(below: below) else {
+            return screen.group == .pinned ? .stay : .list
+        }
+        return screen.group == .pinned || next.group == .pinned ? .move(next) : .list
     }
 
     /// The screen above (`below: false`) or below this one in the sidebar, for the arrow keys:
@@ -124,10 +147,6 @@ public struct ScreenShortcut: Sendable, Hashable {
         self.option = option
     }
 
-    /// In words: `Command-3`, `Option-Command-1`.
-    public var spoken: String {
-        (option ? "Option-Command-" : "Command-") + String(key)
-    }
 }
 
 /// The count after a sidebar row.

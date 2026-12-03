@@ -242,7 +242,7 @@ struct ErrorBanner: View {
                 Text(error.message)
                     .fontWeight(.medium)
                     .textSelection(.enabled)
-                if let hint = error.hint {
+                if let hint = error.plainHint {
                     Text(hint)
                         .font(.callout)
                         .foregroundStyle(.secondary)

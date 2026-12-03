@@ -87,9 +87,12 @@ struct MenuCommands: Commands {
             // The screens in sidebar order, a divider between the groups, as in the sidebar.
             ForEach(Screen.Group.allCases, id: \.self) { group in
                 ForEach(Screen.screens(in: group)) { screen in
-                    let shortcut = screen.shortcut
-                    Button(screen.title) { app.screen = screen }
-                        .keyboardShortcut(KeyEquivalent(shortcut.key), modifiers: shortcut.option ? [.command, .option] : .command)
+                    if let shortcut = screen.shortcut {
+                        Button(screen.title) { app.screen = screen }
+                            .keyboardShortcut(KeyEquivalent(shortcut.key), modifiers: shortcut.option ? [.command, .option] : .command)
+                    } else {
+                        Button(screen.title) { app.screen = screen }
+                    }
                 }
                 Divider()
             }

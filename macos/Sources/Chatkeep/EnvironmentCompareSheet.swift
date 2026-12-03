@@ -27,6 +27,31 @@ struct EnvironmentCompareSheet: View {
         app.accounts.pendingProfile(profile)?.conflicts.first { $0.key == key }
     }
 
+    /// The `account/organization` members of the profile, who would get a version.
+    private var members: [String]? {
+        app.accounts.profiles.value?.profiles.first { $0.name == profile }?.accounts.map(\.member)
+    }
+
+    /// The members that deleted the environment, who would not get it.
+    private var deletedIn: [String] {
+        app.accounts.pendingProfile(profile)?.chats.first { $0.chat == key }?.deletedIn ?? []
+    }
+
+    /// Everything a reload can change that a preview depends on.
+    private struct Reload: Equatable {
+        let conflict: SyncPending.Conflict?
+        let members: [String]?
+        let deletedIn: [String]
+    }
+
+    private var reload: Reload {
+        Reload(conflict: current, members: members, deletedIn: deletedIn)
+    }
+
+    private func show(_ reload: Reload) {
+        compare.show(reload.conflict, members: reload.members, deletedIn: reload.deletedIn)
+    }
+
     private var flow: WriteFlow<Report> { compare.flow }
     private var conflict: SyncPending.Conflict? { compare.conflict }
 
@@ -67,8 +92,8 @@ struct EnvironmentCompareSheet: View {
         }
         .frame(minWidth: width, idealWidth: width, maxWidth: .infinity, minHeight: 380, idealHeight: 600, maxHeight: .infinity)
         .interactiveDismissDisabled(flow.isBusy)
-        .onAppear { compare.show(current) }
-        .onChange(of: current) { _, now in compare.show(now) }
+        .onAppear { show(reload) }
+        .onChange(of: reload) { _, now in show(now) }
         .task {
             // The chips name the accounts, and the count of accounts that get a version needs
             // the members of the profile.
@@ -136,7 +161,7 @@ struct EnvironmentCompareSheet: View {
     @ViewBuilder
     private var previewSection: some View {
         if case .previewing = flow.stage {
-            InlineProgress(text: "Checking what would change\u{2026}") { flow.stopPreview() }
+            InlineProgress(text: "Checking what would change\u{2026}") { compare.stopPreview() }
         } else if let preview = compare.preview {
             VStack(alignment: .leading, spacing: 14) {
                 if compare.isStale {
@@ -387,9 +412,7 @@ struct EnvironmentCompareSheet: View {
     /// organizations of one account count once.
     private func receivingAccounts(_ conflict: SyncPending.Conflict) -> Int? {
         guard let index = compare.pickedIndex else { return nil }
-        let members = app.accounts.profiles.value?.profiles.first { $0.name == profile }?.accounts.map(\.member)
-        let deleted = app.accounts.pendingProfile(profile)?.chats.first { $0.chat == conflict.key }?.deletedIn ?? []
-        return conflict.receivingAccounts(of: index, profileMembers: members, deletedIn: deleted)
+        return conflict.receivingAccounts(of: index, profileMembers: members, deletedIn: deletedIn)
     }
 
     private func previewUse(_ conflict: SyncPending.Conflict) {
@@ -438,7 +461,17 @@ struct EnvironmentCompareSheet: View {
             .disabled(flow.isBusy)
             .help(compare.isFailed ? "Close without trying again. Nothing more changes." : "Close without choosing. Nothing changes.")
         if compare.isFailed {
-            // Try Again repeats exactly what failed; the cards stay as they were meanwhile.
+            // The other choices stay in view, switched off, while the failure shows; Try Again
+            // repeats exactly what failed, on the newest list.
+            let locked = "Try Again repeats what failed. Cancel to choose again."
+            Button(conflict.keepApartTitle) {}
+                .secondaryActionStyle()
+                .disabled(true)
+                .help(locked)
+            Button("Use This Version") {}
+                .secondaryActionStyle()
+                .disabled(true)
+                .help(locked)
             Button("Try Again") {
                 compare.tryAgain(with: app.runner) { app.dataChanged() }
             }

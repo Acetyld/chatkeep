@@ -48,6 +48,18 @@ struct EnvironmentRestoreSheet: View {
 
     @ViewBuilder
     private var content: some View {
+        if restore.isChecking {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(sentence).fixedSize(horizontal: false, vertical: true)
+                InlineProgress(text: "Looking for the backup…")
+            }
+        } else {
+            stageContent
+        }
+    }
+
+    @ViewBuilder
+    private var stageContent: some View {
         switch flow.stage {
         case .editing, .previewing:
             VStack(alignment: .leading, spacing: 12) {
@@ -99,7 +111,7 @@ struct EnvironmentRestoreSheet: View {
     private func refusal(_ error: ChatkeepError) -> some View {
         let refusal = EnvironmentRestoreRefusal(error)
         if let words = refusal.words {
-            NoticeBanner(kind: refusal == .appRunning ? .wait : .error, title: words.title, text: words.text)
+            NoticeBanner(kind: [.appRunning, .storageInUse].contains(refusal) ? .wait : .error, title: words.title, text: words.text)
         } else {
             ErrorBanner(error: error)
         }
@@ -108,7 +120,7 @@ struct EnvironmentRestoreSheet: View {
     private var buttons: some View {
         GlassGroup(spacing: 8) {
             HStack(spacing: 8) {
-                if case .failed = flow.stage {
+                if case .failed = flow.stage, !restore.isChecking {
                     Button("Try Again") { check() }
                         .secondaryActionStyle()
                         .help("Ask again whether the backup can be put back")
@@ -139,7 +151,8 @@ struct EnvironmentRestoreSheet: View {
     /// Why Restore cannot be chosen; `nil` when it can. After the preview it needs the id and
     /// the time of the backup, or the sheet cannot say what goes back.
     private var restoreProblem: String? {
-        switch flow.stage {
+        if restore.isChecking { return "Looking for the backup…" }
+        return switch flow.stage {
         case .previewed:
             restore.restoreProblem
         case .failed(let error, _):

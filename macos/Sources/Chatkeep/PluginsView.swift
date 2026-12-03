@@ -18,19 +18,19 @@ struct PluginsView: View {
     var body: some View {
         content
             .safeAreaInset(edge: .top, spacing: 0) {
-                if let error = model.pluginList.error {
+                if model.pluginList.error != nil || model.pluginList.hasLoaded {
                     BannerStack {
-                        ErrorNotice(error: error, retry: { model.loadAll() }, dismiss: { model.pluginList.error = nil })
-                    }
-                }
-                if model.pluginList.hasLoaded {
-                    BannerStack {
-                        LocalBanners(
-                            model: model,
-                            noun: "plugins",
-                            notInEveryAccount: model.pluginList.value?.notInEveryAccount,
-                            isSame: isSame
-                        )
+                        if let error = model.pluginList.error {
+                            ErrorNotice(error: error, retry: { model.loadAll() }, dismiss: { model.pluginList.error = nil })
+                        }
+                        if model.pluginList.hasLoaded {
+                            LocalBanners(
+                                model: model,
+                                noun: "plugins",
+                                notInEveryAccount: model.pluginList.value?.notInEveryAccount,
+                                isSame: isSame
+                            )
+                        }
                     }
                 }
             }
@@ -75,7 +75,7 @@ struct PluginsView: View {
 
     /// Every account and how it holds the plugin.
     private func entries(of plugin: Plugin) -> [AccountEntry] {
-        (model.pluginList.value?.accounts ?? []).map { AccountEntry($0.label, plugin.presence(in: $0).mark) }
+        (model.pluginList.value?.accounts ?? []).map { AccountEntry(model.label(for: $0.member), plugin.presence(in: $0).mark) }
     }
 
     private var table: some View {

@@ -12,11 +12,13 @@ struct AccountPicker: View {
     let help: String
     /// Why there is nothing to pick, when `choices` is empty.
     let emptyText: String
+    /// The name of an account as every screen shows it.
+    let label: (Account) -> String
     @State private var search = ""
 
     private static let listHeight: CGFloat = 216
 
-    private var shown: [Account] { AccountPicking.filter(choices, search: search) }
+    private var shown: [Account] { AccountPicking.filter(choices, search: search, label: label) }
 
     var body: some View {
         Section {
@@ -75,7 +77,7 @@ struct AccountPicker: View {
                 ForEach(shown) { account in
                     Toggle(isOn: binding(for: account)) {
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(account.label)
+                            Text(label(account))
                             if let detail = AccountPicking.detail(account, among: choices) {
                                 Text(detail)
                                     .font(.caption)

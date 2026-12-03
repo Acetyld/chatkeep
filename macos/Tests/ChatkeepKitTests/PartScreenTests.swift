@@ -28,14 +28,28 @@ struct PartScreenTests {
         #expect(Screen.todo.shortcut == ScreenShortcut(key: "1", option: true))
         #expect(Screen.activity.shortcut == ScreenShortcut(key: "2", option: true))
         #expect(Screen.maintenance.shortcut == ScreenShortcut(key: "3", option: true))
-        let shortcuts = Screen.allCases.map(\.shortcut)
+        let shortcuts = Screen.allCases.compactMap(\.shortcut)
         #expect(Set(shortcuts).count == Screen.allCases.count)
-        #expect(Screen.maintenance.shortcut.spoken == "Option-Command-3")
-        #expect(Screen.plugins.shortcut.spoken == "Command-0")
+        // The scheme ends at Option-Command-9: a screen past the nineteenth gets none.
+        #expect(Screen.shortcut(at: 18) == ScreenShortcut(key: "9", option: true))
+        #expect(Screen.shortcut(at: 19) == nil)
+        #expect(Screen.shortcut(at: 40) == nil)
     }
 
     /// The arrow keys go through every screen in sidebar order, the pinned ones at the bottom
     /// too, and stop at either end.
+    /// What Up and Down do in the sidebar: the list moves within itself; across the edge to the
+    /// pinned rows, and between them, the sidebar moves; Down on the last row does nothing.
+    @Test func whatTheArrowKeysDo() {
+        #expect(Screen.arrowKey(from: .stats, below: true) == .list)
+        #expect(Screen.arrowKey(from: .projects, below: false) == .list)
+        #expect(Screen.arrowKey(from: .todo, below: true) == .move(.activity))
+        #expect(Screen.arrowKey(from: .activity, below: false) == .move(.todo))
+        #expect(Screen.arrowKey(from: .activity, below: true) == .move(.maintenance))
+        #expect(Screen.arrowKey(from: .maintenance, below: true) == .stay)
+        #expect(Screen.arrowKey(from: .maintenance, below: false) == .move(.activity))
+    }
+
     @Test func theArrowKeysReachThePinnedScreens() {
         #expect(Screen.todo.neighbor(below: true) == .activity)
         #expect(Screen.activity.neighbor(below: true) == .maintenance)

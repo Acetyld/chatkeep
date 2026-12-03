@@ -112,3 +112,12 @@ struct ErrorTests {
         }
     }
 }
+
+/// A hint shows only in plain words: one that holds a command line is left out.
+struct PlainHintTests {
+    @Test func aHintWithACommandLineIsLeftOut() {
+        #expect(ChatkeepError(kind: .failed, message: "m", hint: "Quit the Claude app first.").plainHint == "Quit the Claude app first.")
+        #expect(ChatkeepError(kind: .failed, message: "m", hint: "Remove it with chatkeep claude sync rm NAME.").plainHint == nil)
+        #expect(ChatkeepError(kind: .failed, message: "m").plainHint == nil)
+    }
+}

@@ -74,6 +74,13 @@ public struct ChatkeepError: Error, Sendable, Equatable, LocalizedError {
         self.document = document
     }
 
+    /// The hint, when it is in plain words: one that holds a command line (`chatkeep …`) is
+    /// left out of the interface.
+    public var plainHint: String? {
+        guard let hint, !hint.isEmpty, !hint.contains("chatkeep ") else { return nil }
+        return hint
+    }
+
     public var errorDescription: String? { message }
     public var recoverySuggestion: String? { hint }
 

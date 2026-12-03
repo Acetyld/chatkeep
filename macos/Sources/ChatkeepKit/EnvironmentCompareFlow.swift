@@ -8,7 +8,13 @@ import Observation
 /// again whenever the app comes to the front, so a place can point at another version. A pick
 /// whose version is gone is cleared. Use This Version goes through a preview, as every change to
 /// the data of the Claude app; Keep Them Apart runs at once, as it only changes what Chatkeep
-/// records. After a failure the cards stay as they were until the user starts over.
+/// records.
+///
+/// A preview belongs to everything it was taken on: every version with all its settings and
+/// accounts, what differs, what else changes, whether the app waits, and the members of the
+/// profile. Any reload that differs in any way makes it stale. While the cards are locked (a run
+/// goes, or its failure shows) the newest reload is kept; it is taken when the dry run lands, and
+/// before Try Again runs.
 @MainActor
 @Observable
 public final class EnvironmentCompareFlow {
@@ -38,6 +44,20 @@ public final class EnvironmentCompareFlow {
     public private(set) var ran: ConflictDecision?
     public let flow = WriteFlow<Report>()
 
+    /// What the dialog knows: the environment and who would get a version.
+    private struct Snapshot: Equatable {
+        var conflict: SyncPending.Conflict?
+        var members: [String]?
+        var deletedIn: [String]
+    }
+
+    /// What shows now.
+    private var shown = Snapshot(conflict: nil, members: nil, deletedIn: [])
+    /// The newest reload that came while the cards were locked.
+    private var pending: Snapshot?
+    /// What the preview that shows was taken on.
+    private var previewedOn: Snapshot?
+
     public init(profile: String, key: String) {
         self.profile = profile
         self.key = key
@@ -45,12 +65,24 @@ public final class EnvironmentCompareFlow {
 
     // MARK: - The versions
 
-    /// Takes the environment as read now. While a run goes, after it, and while its failure
-    /// shows, the dialog keeps what it showed.
-    public func show(_ now: SyncPending.Conflict?) {
-        guard !cardsLocked else { return }
-        conflict = now
-        guard let now else {
+    /// Takes the environment as read now, with the `account/organization` members of the
+    /// profile and the ones that deleted it. While the cards are locked the reload is kept for
+    /// when they unlock.
+    public func show(_ now: SyncPending.Conflict?, members: [String]? = nil, deletedIn: [String] = []) {
+        let snapshot = Snapshot(conflict: now, members: members, deletedIn: deletedIn)
+        if cardsLocked {
+            pending = snapshot
+        } else {
+            take(snapshot)
+        }
+    }
+
+    /// Shows `snapshot`. A pick whose version is gone or changed is cleared.
+    private func take(_ snapshot: Snapshot) {
+        pending = nil
+        shown = snapshot
+        conflict = snapshot.conflict
+        guard let now = snapshot.conflict else {
             picked = nil
             return
         }
@@ -59,6 +91,11 @@ public final class EnvironmentCompareFlow {
         } else if let picked, !now.versions.contains(picked) {
             self.picked = nil
         }
+    }
+
+    /// Takes the reload kept while the cards were locked, if any.
+    private func takePending() {
+        if let pending { take(pending) }
     }
 
     /// The cards cannot be clicked while a run goes, once it is done, and while a failure shows.
@@ -83,7 +120,7 @@ public final class EnvironmentCompareFlow {
     public var useProblem: String? {
         guard let conflict else { return "This environment no longer differs between the accounts of \(profile)." }
         if let problem = conflict.useProblem(picked: pickedIndex) { return problem }
-        guard wholeMember != nil else { return "Chatkeep cannot name an account of this version in full. Choose Refresh and try again." }
+        guard wholeMember != nil else { return "Chatkeep cannot name an account of this version in full, so it cannot use this version." }
         return nil
     }
 
@@ -107,17 +144,34 @@ public final class EnvironmentCompareFlow {
         flow.previewResponse
     }
 
-    /// The pick changed since the preview: it has to be previewed again before it can be applied.
+    /// The pick, or anything the preview was taken on, changed since: it has to be previewed
+    /// again before it can be applied.
     public var isStale: Bool {
-        flow.previewResponse != nil && flow.previewed != useCommand
+        flow.previewResponse != nil && (flow.previewed != useCommand || previewedOn != shown)
     }
 
-    /// Runs the dry run of Use This Version for the picked version.
+    /// Runs the dry run of Use This Version for the picked version. A reload that comes while it
+    /// runs is taken once it lands, and makes it stale if it differs.
     @discardableResult
     public func previewUse(with runner: ChatkeepRunner) -> Task<Void, Never>? {
         guard useProblem == nil, !flow.isBusy, let command = useCommand, let account = wholeMember else { return nil }
         ran = .use(account: account)
-        return flow.preview(command, with: runner)
+        return runPreview(command, with: runner)
+    }
+
+    private func runPreview(_ command: WriteCommand<Report>, with runner: ChatkeepRunner) -> Task<Void, Never> {
+        previewedOn = shown
+        let running = flow.preview(command, with: runner)
+        return Task {
+            await running.value
+            if !cardsLocked { takePending() }
+        }
+    }
+
+    /// Stops the dry run; nothing has changed. A reload that came meanwhile is taken.
+    public func stopPreview() {
+        flow.stopPreview()
+        if !cardsLocked { takePending() }
     }
 
     /// Carries out exactly the preview that shows; nothing without a fresh preview.
@@ -143,16 +197,23 @@ public final class EnvironmentCompareFlow {
         return false
     }
 
-    /// Repeats exactly what failed: Keep Them Apart runs again; Use This Version shows the
-    /// preview of the same command again, so Apply still follows a preview.
+    /// Repeats exactly what failed, on the newest list: a reload kept while the failure showed
+    /// is taken first. Keep Them Apart runs again; Use This Version shows the preview of the same
+    /// command again, so Apply still follows a preview. When the picked version itself is gone or
+    /// changed, the pick is cleared and nothing runs until the user picks again.
     @discardableResult
     public func tryAgain(with runner: ChatkeepRunner, then done: @escaping @MainActor () -> Void = {}) -> Task<Void, Never>? {
         guard isFailed, let ran, let tried = flow.tried else { return nil }
+        takePending()
         switch ran {
         case .keepApart:
             return flow.recordKeepApart(key, in: profile, with: runner, then: done)
         case .use:
-            return flow.preview(tried, with: runner)
+            guard useCommand == tried else {
+                flow.reset()
+                return nil
+            }
+            return runPreview(tried, with: runner)
         }
     }
 

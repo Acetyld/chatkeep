@@ -18,20 +18,20 @@ struct ConnectorsView: View {
     var body: some View {
         content
             .safeAreaInset(edge: .top, spacing: 0) {
-                if let error = model.connectorList.error {
+                if model.connectorList.error != nil || model.connectorList.hasLoaded {
                     BannerStack {
-                        ErrorNotice(error: error, retry: { model.loadAll() }, dismiss: { model.connectorList.error = nil })
-                    }
-                }
-                if model.connectorList.hasLoaded {
-                    BannerStack {
-                        LocalBanners(
-                            model: model,
-                            noun: "connectors",
-                            notInEveryAccount: model.connectorList.value?.notInEveryAccount,
-                            isSame: isSame
-                        )
-                        unknownBanner
+                        if let error = model.connectorList.error {
+                            ErrorNotice(error: error, retry: { model.loadAll() }, dismiss: { model.connectorList.error = nil })
+                        }
+                        if model.connectorList.hasLoaded {
+                            LocalBanners(
+                                model: model,
+                                noun: "connectors",
+                                notInEveryAccount: model.connectorList.value?.notInEveryAccount,
+                                isSame: isSame
+                            )
+                            unknownBanner
+                        }
                     }
                 }
             }
@@ -55,7 +55,7 @@ struct ConnectorsView: View {
             let one = unknown.count == 1
             NoticeBanner(
                 kind: .wait,
-                title: "\(NameList.sentence(unknown.map(\.label))) \(one ? "has" : "have") not been used on this Mac for over 30 days",
+                title: "\(NameList.sentence(unknown.map { model.label(for: $0.member) })) \(one ? "has" : "have") not been used on this Mac for over 30 days",
                 text: one
                     ? "Chatkeep cannot tell which connectors it has. Open it once in the Claude app and they show here."
                     : "Chatkeep cannot tell which connectors they have. Open each of them once in the Claude app and they show here."
@@ -96,21 +96,22 @@ struct ConnectorsView: View {
     private func entries(of connector: Connector) -> [AccountEntry] {
         let everyone = connector.builtIn || connector.origin == .desktopApp
         return accounts.map { account in
-            AccountEntry(account.label, everyone ? .has : connector.presence(in: account).mark)
+            AccountEntry(model.label(for: account.member), everyone ? .has : connector.presence(in: account).mark)
         }
     }
 
     /// The tooltip of one account in the strip: when it last had the connector, or why it is
     /// not known.
     private func help(for entry: AccountEntry, connector: Connector) -> String? {
-        guard let account = accounts.first(where: { $0.label == entry.name }) else { return nil }
+        guard let account = accounts.first(where: { model.label(for: $0.member) == entry.name }) else { return nil }
+        let name = entry.name
         switch entry.mark {
         case .has:
-            return connector.lastSeen(in: account).map { "\(account.label) has \(connector.name), last seen in a chat \(Format.day($0))" }
+            return connector.lastSeen(in: account).map { "\(name) has \(connector.name), last seen in a chat \(Format.day($0))" }
         case .missing:
-            return "\(account.label) does not have \(connector.name): none of its recent chats had it"
+            return "\(name) does not have \(connector.name): none of its recent chats had it"
         case .unknown:
-            return account.seenAt.map { "Unknown: \(account.label)'s last chat was \(Format.day($0)), too long ago to tell" }
+            return account.seenAt.map { "Unknown: \(name)'s last chat was \(Format.day($0)), too long ago to tell" }
                 ?? "Unknown: the Claude app saved nothing about this account in the last 30 days."
         default:
             return nil

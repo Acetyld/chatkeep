@@ -126,6 +126,13 @@ struct RefusalReasonTests {
         #expect(EnvironmentRestoreRefusal(try failure("no_backup")) == .noBackup)
         #expect(EnvironmentRestoreRefusal(try failure("no_environments")) == .noEnvironments)
         #expect(EnvironmentRestoreRefusal(try failure("backup_changed")) == .backupChanged)
+        #expect(EnvironmentRestoreRefusal(try failure("storage_in_use")) == .storageInUse)
+        #expect(EnvironmentRestoreRefusal(try failure("processes_unknown")) == .processesUnknown)
+        #expect(EnvironmentRestoreRefusal.storageInUse.words?.title == "The Claude app or another program is using the app's stored data")
+        #expect(EnvironmentRestoreRefusal.storageInUse.words?.text == "Quit the Claude app first.")
+        #expect(EnvironmentRestoreRefusal.processesUnknown.words?.title
+            == "Chatkeep cannot see whether the Claude app is running, so it will not put a backup back now")
+        #expect(EnvironmentRestoreRefusal.processesUnknown.words?.text == "")
         // Without a reason, or with one this app does not know, the tool's own message shows,
         // whatever the message says.
         #expect(EnvironmentRestoreRefusal(try failure(nil)) == .other)
