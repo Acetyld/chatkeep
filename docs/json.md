@@ -1306,30 +1306,31 @@ A connector row. Entries with exactly the same address are one row, whatever eac
 it; entries that differ anywhere, also in a part that is not shown, are different rows.
 
 Of an address only what is certainly no secret is shown: the scheme, the last two labels of the
-host and labels before them that are plain words, the port, and path parts from a short list of
-plain words (`mcp`, `sse`, `api`, `http`, `v1`, ...). Every other path part and host label is
-`...`, a query is `?...`, sign-in data and a fragment are left out. An address that is no http or
-https address is `(not a web address)`. When anything was left out, `url_masked` is `true`, and
-the address is never offered for copying, never put in a link, and only made local when the user
-types it.
+host, labels before them that are common words (`api`, `mcp`, `www`, `app`, `staff`, `staging`,
+..., also joined by hyphens, as in `staff-mcp`), a host that is an IP address, the port, and path
+parts from a short list of plain words (`mcp`, `sse`, `api`, `http`, `v1`, ...). Every other path
+part and host label is `...`, a query is `?...`, sign-in data and a fragment are left out. An
+address that is no http or https address is `(not a web address)`. When anything was left out,
+`url_masked` is `true`, and the address is never offered for copying, never put in a link, and
+only made local when the user types it.
 
-| Field                  | Type           | Meaning                                                                                                                                                                                                            |
-| ---------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `key`                  | string         | What names the row: the shown address, with ` #2` and so on when rows look the same once their hidden parts are left out, or `local:SOURCE:NAME` for a local server without a web address. Accepted by the writes. |
-| `name`                 | string         | The name most accounts use, or the local name.                                                                                                                                                                     |
-| `url`                  | string or null | The address as far as it is shown, see above.                                                                                                                                                                      |
-| `url_masked`           | bool           | `url` leaves something out, so it is not the address to connect to.                                                                                                                                                |
-| `built_in`             | bool           | Anthropic runs it; it comes with the account and cannot be made local.                                                                                                                                             |
-| `accounts`             | array          | `member`, `name` (as that account calls it), `uuid`, and `seen_at` (the newest record of the account that had it) per account that has it.                                                                         |
-| `missing_in`           | array          | The `member` of each account that is `known` and has it in none of its records. Empty for a `built_in` row and for a row no account has.                                                                           |
-| `duplicate_in`         | array          | The accounts that have it while it is also local in Claude Code: there the Code tab may list its tools twice.                                                                                                      |
-| `local`                | array          | `name`, `source` (`claude_code`, `desktop_config`, `extension`), `transport` (`http`, `sse`, `stdio`), `removable` per local entry.                                                                                |
-| `suggested_name`       | string         | The local name `make-local` gives it by default.                                                                                                                                                                   |
-| `can_make_local`       | bool           | `make-local` can run for it.                                                                                                                                                                                       |
-| `make_local_blocked`   | string or null | Why not, in a sentence.                                                                                                                                                                                            |
-| `needs_url`            | bool           | `make-local` needs `--url`: the known address is masked.                                                                                                                                                           |
-| `can_remove_local`     | bool           | `remove-local` can run for it: Claude Code has it at user scope, under a name of letters, digits, `-` and `_`.                                                                                                     |
-| `remove_local_blocked` | string or null | Why not, in a sentence.                                                                                                                                                                                            |
+| Field                  | Type           | Meaning                                                                                                                                                                                                                                                                                                                                                                                          |
+| ---------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `key`                  | string         | What names the row: the shown address, or `local:SOURCE:NAME` for a local server without a web address. When the address has a hidden part, ` #` and eight hex characters follow: a mark of the whole address made with a key that only this machine has (`connector-key` in chatkeep's home), so it tells nothing about the address and stays the same from run to run. Accepted by the writes. |
+| `name`                 | string         | The name most accounts use, or the local name.                                                                                                                                                                                                                                                                                                                                                   |
+| `url`                  | string or null | The address as far as it is shown, see above.                                                                                                                                                                                                                                                                                                                                                    |
+| `url_masked`           | bool           | `url` leaves something out, so it is not the address to connect to.                                                                                                                                                                                                                                                                                                                              |
+| `built_in`             | bool           | Anthropic runs it; it comes with the account and cannot be made local.                                                                                                                                                                                                                                                                                                                           |
+| `accounts`             | array          | `member`, `name` (as that account calls it), `uuid`, and `seen_at` (the newest record of the account that had it) per account that has it.                                                                                                                                                                                                                                                       |
+| `missing_in`           | array          | The `member` of each account that is `known` and has it in none of its records. Empty for a `built_in` row and for a row no account has.                                                                                                                                                                                                                                                         |
+| `duplicate_in`         | array          | The accounts that have it while it is also local in Claude Code: there the Code tab may list its tools twice.                                                                                                                                                                                                                                                                                    |
+| `local`                | array          | `name`, `source` (`claude_code`, `desktop_config`, `extension`), `transport` (`http`, `sse`, `stdio`), `removable` per local entry. Several entries can share the row: pass the `name` of a `removable` one to `remove-local`.                                                                                                                                                                   |
+| `suggested_name`       | string         | The local name `make-local` gives it by default.                                                                                                                                                                                                                                                                                                                                                 |
+| `can_make_local`       | bool           | `make-local` can run for it.                                                                                                                                                                                                                                                                                                                                                                     |
+| `make_local_blocked`   | string or null | Why not, in a sentence.                                                                                                                                                                                                                                                                                                                                                                          |
+| `needs_url`            | bool           | `make-local` needs `--url`: the known address is masked.                                                                                                                                                                                                                                                                                                                                         |
+| `can_remove_local`     | bool           | `remove-local` can run for at least one of its `local` entries.                                                                                                                                                                                                                                                                                                                                  |
+| `remove_local_blocked` | string or null | Why not, in a sentence: not local, set up in the desktop app, or a name chatkeep does not hand to Claude Code.                                                                                                                                                                                                                                                                                   |
 
 ```json
 {
@@ -1404,9 +1405,9 @@ types it.
             "remove_local_blocked": "Set up in the desktop app settings. Remove it in the Claude app."
           },
           {
-            "key": "https://hooks.example.com/mcp?...",
+            "key": "https://....example.com/mcp?... #50773a25",
             "name": "Hooks",
-            "url": "https://hooks.example.com/mcp?...",
+            "url": "https://....example.com/mcp?...",
             "url_masked": true,
             "built_in": false,
             "accounts": [
@@ -1510,9 +1511,9 @@ types it.
             "remove_local_blocked": "Not local on this machine."
           },
           {
-            "key": "https://tracker.example.com/api/mcp",
+            "key": "https://api.example.org/mcp",
             "name": "Tracker",
-            "url": "https://tracker.example.com/api/mcp",
+            "url": "https://api.example.org/mcp",
             "url_masked": false,
             "built_in": false,
             "accounts": [
@@ -1545,7 +1546,7 @@ types it.
             "remove_local_blocked": null
           },
           {
-            "key": "https://api.anthropic.com/v1/.../mcp",
+            "key": "https://api.anthropic.com/v1/.../mcp #a733d62e",
             "name": "Claude Docs",
             "url": "https://api.anthropic.com/v1/.../mcp",
             "url_masked": true,
@@ -1781,7 +1782,7 @@ with that account first.
                 "action": "add",
                 "kind": "connector",
                 "name": "Hooks",
-                "url": "https://hooks.example.com/mcp?...",
+                "url": "https://....example.com/mcp?...",
                 "url_masked": true,
                 "reason": "These accounts have it: Home.",
                 "steps": "Customize, Connectors, Add connector, Add custom connector. Fill in the name and the address, then connect.",
@@ -1792,7 +1793,7 @@ with that account first.
                 "action": "remove",
                 "kind": "connector",
                 "name": "Tracker",
-                "url": "https://tracker.example.com/api/mcp",
+                "url": "https://api.example.org/mcp",
                 "url_masked": false,
                 "reason": "Also local on this machine as tracker, so the Code tab may list its tools twice. Chat and Cowork lose it when it is removed here.",
                 "steps": "Customize, Connectors, open Tracker, then remove it from its menu.",
@@ -1823,11 +1824,11 @@ with that account first.
                 "action": "add",
                 "kind": "connector",
                 "name": "Tracker",
-                "url": "https://tracker.example.com/api/mcp",
+                "url": "https://api.example.org/mcp",
                 "url_masked": false,
                 "reason": "Local on this machine as tracker, so Claude Code has it already. Add it here only to use it in Chat and Cowork too.",
                 "steps": "Customize, Connectors, Add connector, Add custom connector. Fill in the name and the address, then connect.",
-                "web_url": "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Tracker&connectorUrl=https%3A%2F%2Ftracker.example.com%2Fapi%2Fmcp",
+                "web_url": "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Tracker&connectorUrl=https%3A%2F%2Fapi.example.org%2Fmcp",
                 "app_url": "claude://claude.ai/customize/connectors"
               }
             ]
@@ -2050,8 +2051,10 @@ as local afterwards. Another address fails, unless `--name` is given: then it is
 separate local server, and `warnings` says it is not linked to the connector.
 
 A typed address is never repeated: `command`, the report, an error (`error.message` too) and the
-history show it only as far as `url` would. When `claude` fails and its answer names the address,
-in any spelling or in part, those lines are left out of the error.
+history show it only as far as `url` would. A `CONNECTOR` or `NAME` that matches nothing is not
+repeated either (the error only says that nothing matched), and the history keeps the action
+without it. When an address was typed and `claude` fails, nothing of what `claude` answered is
+shown: the error says that it refused and that its message is hidden.
 
 `data` is the [Report](#report) plus:
 
@@ -2112,10 +2115,17 @@ installs from there; Claude Code reads that folder in place. A plugin name start
 a digit and always stands behind `--`.
 
 The cached folder is only used when its real path lies in the app's own cache and it is no link
-itself. A plugin that holds a link to a place outside its own folder is refused. Links that stay
-inside the plugin are left out of the copy, and `warnings` says how many. chatkeep writes down
-which account plugin each copy was made from (`origins.json` next to the copies), so two plugins
-of one name never replace each other: the second one is refused until the first is removed.
+itself. A folder a plugin list names (`installPath`) also has to sit directly in that account's
+own cache folder and hold a plugin that calls itself by the listed name. A plugin that holds a
+link to a place outside its own folder, or something that is no plain file (a pipe, a socket), is
+refused. Links that stay inside the plugin are left out of the copy, and `warnings` says how many.
+Each file is opened without following links and copied as content, so a file with several names
+becomes a file of its own. chatkeep writes down which account plugin each copy was made from
+(`origins.json` next to the copies), so two plugins of one name never replace each other: the
+second one is refused until the first is removed.
+
+chatkeep deletes only inside its own `claude-plugins` folder: a copy is deleted by a plain folder
+name it read from that folder, and only when the folder really lies there.
 
 `remove-local` runs `claude plugin uninstall --scope user -- ID`, lets Claude Code forget the
 marketplace when the last copy goes (`claude plugin marketplace remove -- chatkeep-local`), and

@@ -29,7 +29,7 @@ struct ConnectorTests {
 
         // An address that may hold a secret arrives with that part left out, and says so.
         let hooks = try #require(list.connectors.first { $0.name == "Hooks" })
-        #expect(hooks.url == "https://hooks.example.com/mcp?...")
+        #expect(hooks.url == "https://....example.com/mcp?...")
         #expect(hooks.urlMasked && hooks.needsUrl)
         #expect(hooks.missingIn == [work])
 
@@ -188,10 +188,32 @@ struct ConnectorTests {
 
     @Test func aMenuItemThatIsSwitchedOffSaysWhyInItsTitle() {
         #expect(MenuTitle.make("Make Local…", unavailable: nil) == "Make Local…")
-        #expect(MenuTitle.make("Make Local…", unavailable: "Already local as plane.") == "Make Local (already local as plane)")
-        #expect(MenuTitle.make("Copy Address", unavailable: "Part of it is hidden, because it may hold a secret.")
-            == "Copy Address (part of it is hidden, because it may hold a secret)")
+        #expect(MenuTitle.make("Make Local…", unavailable: "Already local as plane.") == "Make Local: Already local as plane")
+        // A reason keeps its own capitals and sentences; only the last full stop goes.
+        #expect(MenuTitle.make("Make Local…", unavailable: "Anthropic runs this connector itself. It comes with the account.")
+            == "Make Local: Anthropic runs this connector itself. It comes with the account")
         #expect(MenuTitle.make("Copy Name", unavailable: "") == "Copy Name")
+    }
+
+    @Test func aRowWithSeveralLocalServersOffersEachByName() throws {
+        let document = Data(#"""
+        {"ok": true, "command": "claude connectors ls", "dry_run": false, "results": [{"tool": "claude", "data": {
+          "accounts": [], "claude_command": null, "connectors": [{
+            "key": "https://mcp.plane.so/http/mcp", "name": "Plane", "url": "https://mcp.plane.so/http/mcp",
+            "url_masked": false, "built_in": false, "accounts": [], "missing_in": [], "duplicate_in": [],
+            "local": [
+              {"name": "alpha", "source": "claude_code", "transport": "http", "removable": true},
+              {"name": "bad name", "source": "claude_code", "transport": "http", "removable": false},
+              {"name": "beta", "source": "claude_code", "transport": "http", "removable": true},
+              {"name": "Books", "source": "desktop_config", "transport": "stdio", "removable": false}],
+            "suggested_name": "plane", "can_make_local": false, "make_local_blocked": "Already local as alpha.",
+            "needs_url": false, "can_remove_local": true, "remove_local_blocked": null}]}}]}
+        """#.utf8)
+        let row = try #require(try EnvelopeDecoder.decode(document, as: ConnectorList.self).data?.connectors.first)
+        #expect(row.removableServers.map(\.name) == ["alpha", "beta"])
+        // The name goes to the tool, never the row: the row has two servers.
+        #expect(CLI.removeLocalConnector(row.removableServers[1].name).command(.apply).argv
+            == ["--json", "claude", "connectors", "remove-local", "-y", "--", "beta"])
     }
 
     @Test func theEvidenceBehindARowIsDated() throws {

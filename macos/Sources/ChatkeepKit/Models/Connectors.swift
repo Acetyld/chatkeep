@@ -118,6 +118,12 @@ public struct Connector: Codable, Sendable, Hashable, Identifiable {
         return missingIn.contains(account.member) ? .missing : .notApplicable
     }
 
+    /// The servers of this row chatkeep can take out of Claude Code, each under its own name.
+    /// Two servers can share an address, so a removal names the server, never the row.
+    public var removableServers: [Local] {
+        local.filter { $0.source == .claudeCode && $0.removable }
+    }
+
     /// The server Claude Code has for it, the one that works under every account there.
     public var inClaudeCode: Local? {
         local.first { $0.source == .claudeCode }
@@ -372,16 +378,16 @@ public struct PluginReport: Sendable, Hashable, Decodable, ReportPayload {
 /// The title of a menu item. A menu cannot show a tooltip on an item that is switched off, so
 /// such an item says in its own title why it cannot be chosen.
 public enum MenuTitle {
-    /// `title` when `problem` is `nil`, else the title without its ellipsis and the reason in
-    /// brackets: `Make Local (already local as plane)`.
+    /// `title` when `problem` is `nil`, else the title without its ellipsis, a colon and the
+    /// reason as it is written, without its last full stop:
+    /// `Make Local: Already local as plane`.
     public static func make(_ title: String, unavailable problem: String?) -> String {
         guard let problem, !problem.isEmpty else { return title }
         var base = title
         if base.hasSuffix("…") { base.removeLast() }
         var reason = problem
         if reason.hasSuffix(".") { reason.removeLast() }
-        let first = reason.prefix(1).lowercased()
-        return "\(base) (\(first)\(reason.dropFirst()))"
+        return "\(base): \(reason)"
     }
 }
 

@@ -18,7 +18,7 @@
                 "action": "add",
                 "kind": "connector",
                 "name": "Hooks",
-                "url": "https://hooks.example.com/mcp?...",
+                "url": "https://....example.com/mcp?...",
                 "url_masked": true,
                 "reason": "These accounts have it: Home.",
                 "steps": "Customize, Connectors, Add connector, Add custom connector. Fill in the name and the address, then connect.",
@@ -29,7 +29,7 @@
                 "action": "remove",
                 "kind": "connector",
                 "name": "Tracker",
-                "url": "https://tracker.example.com/api/mcp",
+                "url": "https://api.example.org/mcp",
                 "url_masked": false,
                 "reason": "Also local on this machine as tracker, so the Code tab may list its tools twice. Chat and Cowork lose it when it is removed here.",
                 "steps": "Customize, Connectors, open Tracker, then remove it from its menu.",
@@ -60,11 +60,11 @@
                 "action": "add",
                 "kind": "connector",
                 "name": "Tracker",
-                "url": "https://tracker.example.com/api/mcp",
+                "url": "https://api.example.org/mcp",
                 "url_masked": false,
                 "reason": "Local on this machine as tracker, so Claude Code has it already. Add it here only to use it in Chat and Cowork too.",
                 "steps": "Customize, Connectors, Add connector, Add custom connector. Fill in the name and the address, then connect.",
-                "web_url": "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Tracker&connectorUrl=https%3A%2F%2Ftracker.example.com%2Fapi%2Fmcp",
+                "web_url": "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Tracker&connectorUrl=https%3A%2F%2Fapi.example.org%2Fmcp",
                 "app_url": "claude://claude.ai/customize/connectors"
               }
             ]

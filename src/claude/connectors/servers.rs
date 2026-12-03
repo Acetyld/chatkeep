@@ -188,7 +188,7 @@ impl Overview {
         let people = People::load(rt)?;
         let found = evidence(&rt.layout)?;
         let local = local_servers(&rt.layout)?;
-        let rows = rows(&people, &found, local);
+        let rows = rows(&people, &found, local, &mark_key(rt)?);
         Ok(Self {
             people,
             evidence: found
@@ -230,13 +230,10 @@ impl Overview {
             .collect();
         match found.as_slice() {
             [row] => Ok(row),
-            [] if address::like_an_address(spec) => Err(ui::hinted(
-                "no connector or local server has that address",
-                "chatkeep claude connectors ls shows what there is.",
-            )),
+            // What was typed is not repeated: it may be an address or a key.
             [] => Err(ui::hinted(
-                format!("no connector or local server is called {}", clean(spec)),
-                "chatkeep claude connectors ls shows the names.",
+                "nothing matched: no connector or local server has that name, key or address",
+                "chatkeep claude connectors ls shows what there is.",
             )),
             several => bail!(
                 "that matches several: {}. Pass one of those.",
@@ -248,6 +245,31 @@ impl Overview {
             ),
         }
     }
+}
+
+/// The key the marks in row keys are made with: 32 random bytes in chatkeep's home, made
+/// the first time they are needed. A dry run writes nothing, so without a key it uses one
+/// for this run only.
+fn mark_key(rt: &Runtime) -> Result<Vec<u8>> {
+    let file = rt.layout.chatkeep_home.join("connector-key");
+    if let Ok(key) = fs::read(&file)
+        && key.len() == 32
+    {
+        return Ok(key);
+    }
+    let key: Vec<u8> = [uuid::Uuid::new_v4(), uuid::Uuid::new_v4()]
+        .iter()
+        .flat_map(|part| *part.as_bytes())
+        .collect();
+    if !rt.dry_run {
+        crate::engine::fsops::write_atomic(&file, &key)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    Ok(key)
 }
 
 struct Sighting {
@@ -289,6 +311,8 @@ fn evidence(layout: &Layout) -> Result<BTreeMap<String, Found>> {
 type Listed = Vec<(String, String, String)>;
 
 fn account_evidence(dir: &Path) -> Result<Option<Found>> {
+    // A clock that is a little ahead is no reason to drop a record; a day is.
+    let limit = SystemTime::now() + Duration::from_secs(24 * 60 * 60);
     let mut files: Vec<(SystemTime, PathBuf)> = fs::read_dir(dir)
         .with_context(|| format!("failed to read {}", dir.display()))?
         .flatten()
@@ -298,6 +322,9 @@ fn account_evidence(dir: &Path) -> Result<Option<Found>> {
             name.starts_with("local_") && name.ends_with(".json")
         })
         .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+        // A file dated in the future has no date to go by: it would push every real record
+        // out of the window.
+        .filter(|(modified, _)| *modified <= limit)
         .collect();
     files.sort_by(|a, b| b.cmp(a));
     // When a record was last active, and what it listed.
@@ -454,7 +481,12 @@ fn common_name(seen: &[Seen]) -> String {
         .unwrap_or_default()
 }
 
-fn rows(people: &People, found: &BTreeMap<String, Found>, local: Vec<LocalServer>) -> Vec<Row> {
+fn rows(
+    people: &People,
+    found: &BTreeMap<String, Found>,
+    local: Vec<LocalServer>,
+    mark_key: &[u8],
+) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
     for (member, account) in found {
         for sighting in &account.connectors {
@@ -520,22 +552,15 @@ fn rows(people: &People, found: &BTreeMap<String, Found>, local: Vec<LocalServer
             }),
         }
     }
-    // A key shows no hidden part, so two rows can look the same there. They are numbered,
-    // in an order that stays the same from run to run.
-    let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    for (index, row) in rows.iter().enumerate() {
+    // A key shows no hidden part, so two rows can look the same there. A row whose address
+    // has a hidden part therefore always carries a mark of the whole address, made with this
+    // machine's own key: it stays the same when other rows come and go, and tells nothing.
+    for row in &mut rows {
         if let (true, Some(address)) = (row.key.is_empty(), &row.address) {
-            groups.entry(address.base_key()).or_default().push(index);
-        }
-    }
-    for (base, mut members) in groups {
-        members.sort_by_key(|index| rows[*index].address.as_ref().map(Address::order));
-        let several = members.len() > 1;
-        for (number, index) in members.into_iter().enumerate() {
-            rows[index].key = if several {
-                format!("{base} #{}", number + 1)
+            row.key = if address.masked {
+                format!("{} #{}", address.base_key(), address.mark(mark_key, 8))
             } else {
-                base.clone()
+                address.base_key()
             };
         }
     }
@@ -558,7 +583,8 @@ pub struct Plan {
     /// What Claude Code is asked to do, with every hidden part of an address left out.
     pub command: String,
     args: Vec<String>,
-    hide: Vec<String>,
+    /// Whether the address in `args` is one the user typed, or one with a hidden part.
+    typed: bool,
     pub report: Report,
     /// The accounts the change reaches, by label.
     pub affected: Vec<String>,
@@ -608,7 +634,7 @@ pub fn plan_make_local(overview: &Overview, args: &ConnectorLocalArgs) -> Result
             local_name: name.to_string(),
             command: String::new(),
             args: Vec::new(),
-            hide: Vec::new(),
+            typed: false,
             report,
             affected: affected(&overview.people),
             nothing: true,
@@ -764,11 +790,7 @@ pub fn plan_make_local(overview: &Overview, args: &ConnectorLocalArgs) -> Result
         command: ClaudeCli::line(&display),
         args: run,
         // An address the user typed, or one with a hidden part, is never repeated.
-        hide: if target.open_url().is_none() || was_typed {
-            vec![url]
-        } else {
-            Vec::new()
-        },
+        typed: target.open_url().is_none() || was_typed,
         report,
         affected: affected(&overview.people),
         nothing: false,
@@ -866,7 +888,7 @@ pub fn plan_remove_local(overview: &Overview, spec: &str) -> Result<Plan> {
         local_name: server.name.clone(),
         command: ClaudeCli::line(&args),
         args,
-        hide: Vec::new(),
+        typed: false,
         report,
         affected: affected(&overview.people),
         nothing: false,
@@ -884,8 +906,7 @@ pub fn apply(rt: &Runtime, cli: Option<&ClaudeCli>, plan: &Plan) -> Result<Repor
         return Ok(plan.report.clone());
     }
     let cli = cli.context("the claude command was not found")?;
-    let hide: Vec<&str> = plan.hide.iter().map(String::as_str).collect();
-    cli.run(&plan.args, &hide)?;
+    cli.run(&plan.args, plan.typed)?;
     let now = local_servers(&rt.layout)?;
     let server = now
         .iter()

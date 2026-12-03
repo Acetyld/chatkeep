@@ -154,29 +154,19 @@ impl ConnectorsAction {
     pub fn history(&self) -> Vec<String> {
         let mut words = vec![self.word().to_string()];
         match self {
+            // What the user named is not kept: it can be an address, or a key typed by
+            // mistake, and the history cannot tell.
             Self::MakeLocal(args) => {
-                words.extend(args.connector.as_deref().map(kept));
                 words.extend(
                     args.name
                         .iter()
                         .flat_map(|name| ["--name".to_string(), name.clone()]),
                 );
             }
-            Self::RemoveLocal(args) => words.extend(args.name.as_deref().map(kept)),
+            Self::RemoveLocal(_) | Self::Ls => {}
             Self::Todo(args) => words.extend(args.account.clone()),
-            Self::Ls => {}
         }
         words
-    }
-}
-
-/// What the history keeps of the connector the user named. An address is kept without the
-/// parts that could be a secret.
-fn kept(spec: &str) -> String {
-    if super::address::like_an_address(spec) {
-        super::address::address(spec).shown
-    } else {
-        super::address::clean(spec)
     }
 }
 

@@ -85,7 +85,9 @@ pub struct Row {
     pub local: Option<LocalPlugin>,
     /// A copy of this plugin in chatkeep's marketplace that Claude Code has not installed:
     /// what a removal that stopped half way left behind.
-    pub leftover: bool,
+    /// The name of that copy in the store: a plain folder name chatkeep read from the store
+    /// itself, never one taken from another file.
+    pub leftover: Option<String>,
     /// Another plugin whose copy already sits in chatkeep's marketplace under this
     /// plugin's install name.
     pub namesake: Option<String>,
@@ -123,7 +125,7 @@ impl Row {
         if let Some(local) = &self.local {
             return Some(format!("Already local as {}.", local.id));
         }
-        if self.leftover {
+        if self.leftover.is_some() {
             return Some(
                 "An earlier removal did not finish. Remove it once more first.".to_string(),
             );
@@ -155,7 +157,10 @@ impl Row {
 
     /// Whether `remove-local` has something to do for it.
     pub fn can_remove(&self) -> bool {
-        self.local.is_some() || self.leftover
+        match &self.local {
+            Some(local) => removable_id(&local.id),
+            None => self.leftover.is_some(),
+        }
     }
 
     fn matches(&self, spec: &str) -> bool {
@@ -270,6 +275,16 @@ fn safe_name(name: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
 }
 
+/// An id of an installed plugin that chatkeep hands to Claude Code and may delete a copy
+/// for: a safe name, and a marketplace name without a path in it.
+fn removable_id(id: &str) -> bool {
+    let (name, marketplace) = id.split_once('@').unwrap_or((id, ""));
+    safe_name(name)
+        && !marketplace.starts_with('-')
+        && !marketplace.contains(['/', '\\'])
+        && !marketplace.contains("..")
+}
+
 /// An upstream address chatkeep hands to Claude Code: https, and nothing in it that could be
 /// a secret. It is written out again by the parser.
 fn clean_upstream(raw: &str) -> Option<String> {
@@ -333,6 +348,15 @@ fn safe_copy(dir: &Path, cache: &Path) -> std::result::Result<SafeCopy, String> 
     for entry in walkdir::WalkDir::new(&real).follow_links(false) {
         let entry = entry.map_err(|_| "The copy in the app's cache cannot be read.".to_string())?;
         if !entry.path_is_symlink() {
+            // A pipe, a socket or a device is nothing to copy: reading one can hang, or
+            // read from somewhere else.
+            let kind = entry.file_type();
+            if !kind.is_dir() && !kind.is_file() {
+                return Err(
+                    "The copy in the app's cache holds something that is not a plain file."
+                        .to_string(),
+                );
+            }
             continue;
         }
         let stays = entry
@@ -350,9 +374,30 @@ fn safe_copy(dir: &Path, cache: &Path) -> std::result::Result<SafeCopy, String> 
     Ok(SafeCopy { dir: real, links })
 }
 
-/// Copy the folders and plain files of `from` to `dest`. Links are not copied: `safe_copy`
-/// already refused the ones that leave the plugin, and this checks each entry again in case
-/// the cache changed in between.
+/// Open `path` for reading without following a link at its end, so a file swapped for a
+/// link between the check and the copy is refused instead of read.
+fn open_plain(path: &Path) -> Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Not blocking: a pipe put there in the meantime must not make the open hang.
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options
+        .open(path)
+        .with_context(|| format!("failed to open {}", path.display()))?;
+    if !file.metadata()?.is_file() {
+        bail!("{} is not a plain file", path.display());
+    }
+    Ok(file)
+}
+
+/// Copy the folders and plain files of `from` to `dest`. Links are not copied, and nothing
+/// is read through one: each file is opened without following links and has to be a plain
+/// file once it is open. A file with several names is copied as its content, into a file of
+/// its own.
 fn copy_plain(from: &Path, dest: &Path) -> Result<()> {
     for entry in walkdir::WalkDir::new(from).follow_links(false) {
         let entry = entry?;
@@ -362,11 +407,40 @@ fn copy_plain(from: &Path, dest: &Path) -> Result<()> {
             fs::create_dir_all(&target)
                 .with_context(|| format!("failed to create {}", target.display()))?;
         } else if kind.is_file() {
-            fs::copy(entry.path(), &target)
+            let mut source = open_plain(entry.path())?;
+            let mut copy = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target)
+                .with_context(|| format!("failed to create {}", target.display()))?;
+            std::io::copy(&mut source, &mut copy)
                 .with_context(|| format!("failed to copy {}", entry.path().display()))?;
+        } else if !kind.is_symlink() {
+            bail!("{} is not a plain file", entry.path().display());
         }
     }
     Ok(())
+}
+
+/// The copy a plugin list names for the plugin `name`: a folder directly in the account's
+/// own `rpm` cache, holding a plugin that calls itself `name`.
+fn listed_copy(
+    dir: &Path,
+    rpm: &Path,
+    cache: &Path,
+    name: &str,
+) -> std::result::Result<SafeCopy, String> {
+    let copy = safe_copy(dir, cache)?;
+    let own = rpm
+        .canonicalize()
+        .is_ok_and(|rpm| copy.dir.parent() == Some(rpm.as_path()));
+    if !own {
+        return Err("The copy the app names is not in this account's own cache.".to_string());
+    }
+    if declared_name(&copy.dir).as_deref() != Some(name) {
+        return Err("The copy the app names holds another plugin.".to_string());
+    }
+    Ok(copy)
 }
 
 type SeenAt = BTreeMap<String, Option<SystemTime>>;
@@ -402,7 +476,7 @@ fn empty_row(key: String, name: String) -> Row {
         accounts: Vec::new(),
         missing_in: Vec::new(),
         local: None,
-        leftover: false,
+        leftover: None,
         namesake: None,
     }
 }
@@ -497,10 +571,12 @@ fn account_plugins(layout: &Layout, people: &People) -> Result<(SeenAt, Vec<Row>
                     None => (key.clone(), None),
                 };
                 let enabled = plugin.get("enabled").and_then(Value::as_bool);
+                // The folder the list names has to be a plugin folder of this account's own
+                // cache, and the plugin in it has to be the one the list says it is.
                 let copy = plugin
                     .get("installPath")
                     .and_then(Value::as_str)
-                    .map(|path| safe_copy(Path::new(path), &cache));
+                    .map(|path| listed_copy(Path::new(path), &rpm, &cache, &name));
                 let found = seen(&id, enabled, copy);
                 let install_name = found
                     .cached
@@ -647,12 +723,12 @@ fn mark_copies(rows: &mut Vec<Row>, store: &Path) {
         let own = rows.iter().position(|row| Some(&row.key) == owner.as_ref());
         if !installed {
             match own {
-                Some(index) => rows[index].leftover = true,
+                Some(index) => rows[index].leftover = Some(name.clone()),
                 None => {
                     let mut row = empty_row(format!("{name}@{STORE_NAME}"), name.clone());
                     row.install_name = Some(name.clone());
                     row.marketplace = Some(STORE_NAME.to_string());
-                    row.leftover = true;
+                    row.leftover = Some(name.clone());
                     rows.push(row);
                 }
             }
@@ -724,6 +800,7 @@ fn store_plugins(store: &Path) -> Vec<String> {
         .iter()
         .filter(|dir| is_plugin_dir(dir))
         .map(|dir| desktop::name_of(dir))
+        .filter(|name| safe_name(name))
         .collect();
     names.sort();
     names
@@ -784,11 +861,35 @@ fn write_store(store: &Path, origins: &BTreeMap<String, String>) -> Result<()> {
     )
 }
 
-/// Delete the copy of `name`, and the whole store once it holds no copy.
+/// Delete the copy of `name`, and the whole store once it holds no copy. Nothing outside
+/// the store is ever deleted: the name has to be a plain folder name, and the folder it
+/// leads to has to really lie in the store's own `plugins` folder.
 fn drop_copy(store: &Path, name: &str) -> Result<()> {
-    remove_path(&store.join("plugins").join(name))?;
+    if !safe_name(name) {
+        bail!("chatkeep does not delete a copy with that name");
+    }
+    let copies = store.join("plugins");
+    let target = copies.join(name);
+    if fs::symlink_metadata(&target).is_ok() {
+        let inside = match (target.canonicalize(), copies.canonicalize()) {
+            (Ok(real), Ok(copies)) => real.parent() == Some(copies.as_path()),
+            _ => false,
+        };
+        let is_link = fs::symlink_metadata(&target).is_ok_and(|meta| meta.file_type().is_symlink());
+        if is_link {
+            // A link is taken away itself; what it points at is not chatkeep's.
+            fs::remove_file(&target)
+                .with_context(|| format!("failed to remove {}", target.display()))?;
+        } else if inside {
+            remove_path(&target)?;
+        } else {
+            bail!("{} does not lie in chatkeep's own folder", target.display());
+        }
+    }
     if store_plugins(store).is_empty() {
-        remove_path(store)
+        // The store itself goes only when it is the folder chatkeep made, not a link.
+        let own = fs::symlink_metadata(store).is_ok_and(|meta| meta.is_dir());
+        if own { remove_path(store) } else { Ok(()) }
     } else {
         write_store(store, &store_origins(store))
     }
@@ -1017,12 +1118,7 @@ pub fn plan_remove_local(rt: &Runtime, overview: &Overview, spec: &str) -> Resul
     let store = store_dir(&rt.layout);
     let (name, from_store, expect_id) = match &row.local {
         Some(local) => {
-            if !local
-                .id
-                .chars()
-                .next()
-                .is_some_and(|ch| ch.is_ascii_alphanumeric())
-            {
+            if !removable_id(&local.id) {
                 bail!(
                     "{} has a name chatkeep does not hand to Claude Code",
                     local.id
@@ -1042,11 +1138,17 @@ pub fn plan_remove_local(rt: &Runtime, overview: &Overview, spec: &str) -> Resul
         }
         // Nothing is installed any more; only what an earlier removal left behind goes.
         None => (
-            row.install_name.clone().unwrap_or_else(|| row.name.clone()),
+            row.leftover.clone().context("there is no copy to remove")?,
             true,
             None,
         ),
     };
+    if !safe_name(&name) {
+        bail!(
+            "{} has a name chatkeep does not use as a folder name",
+            row.title()
+        );
+    }
     if from_store {
         let last = !store_plugins(&store).into_iter().any(|other| other != name);
         if last && marketplace_known(&rt.layout) {
@@ -1121,14 +1223,14 @@ pub fn apply(rt: &Runtime, cli: Option<&ClaudeCli>, plan: &Plan) -> Result<Repor
                 write_store(&store, &origins)?;
             }
             Step::Run(args) => {
-                if let Err(err) = cli.run(args, &[]) {
+                if let Err(err) = cli.run(args, false) {
                     // A copy nothing was installed from must not stay behind as a plugin
                     // Claude Code could offer, and neither must a marketplace that only
                     // this run made Claude Code learn.
                     if let Some(name) = &copied {
                         drop_copy(&store, name)?;
                         if store_plugins(&store).is_empty() && marketplace_known(&rt.layout) {
-                            cli.run(&forget_command(), &[])
+                            cli.run(&forget_command(), false)
                                 .context("the install failed, and the marketplace chatkeep added for it could not be removed")?;
                         }
                     }
@@ -1146,7 +1248,7 @@ pub fn apply(rt: &Runtime, cli: Option<&ClaudeCli>, plan: &Plan) -> Result<Repor
                     .into_iter()
                     .any(|other| &other != name);
                 if last && marketplace_known(&rt.layout) {
-                    cli.run(&forget_command(), &[])?;
+                    cli.run(&forget_command(), false)?;
                 }
             }
             Step::Drop { name } => drop_copy(&store, name)?,

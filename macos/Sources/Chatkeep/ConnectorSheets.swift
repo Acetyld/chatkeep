@@ -141,25 +141,42 @@ struct MakeConnectorLocalSheet: View {
     }
 }
 
-/// `claude connectors remove-local`: take a server out of Claude Code again.
+/// `claude connectors remove-local`: take a server out of Claude Code again. A row can hold
+/// several servers with one address; the one to remove is chosen and passed by its name.
 struct RemoveLocalConnectorSheet: View {
     let connector: Connector
+    @State private var name: String
     @State private var flow = WriteFlow<ConnectorReport>()
 
-    private var localName: String { connector.inClaudeCode?.name ?? connector.name }
+    init(connector: Connector) {
+        self.connector = connector
+        _name = State(initialValue: connector.removableServers.first?.name ?? "")
+    }
+
+    private var servers: [Connector.Local] { connector.removableServers }
 
     var body: some View {
         WriteSheet(
-            title: "Remove \(localName) from This Mac",
+            title: servers.count > 1 ? "Remove a Server of \(connector.name) from This Mac" : "Remove \(name) from This Mac",
             summary: "",
             applyLabel: "Remove",
-            command: CLI.removeLocalConnector(connector.key),
+            command: name.isEmpty ? nil : CLI.removeLocalConnector(name),
             flow: flow,
             previewAutomatically: true,
             help: "Takes the server out of Claude Code, for every account on this Mac. An account that has it as a connector keeps that one.",
             applyingText: "Removing it from Claude Code…"
         ) {
-            EmptyView()
+            if servers.count > 1 {
+                Section {
+                    Picker(selection: $name) {
+                        ForEach(servers, id: \.name) { server in
+                            Text(server.name).tag(server.name)
+                        }
+                    } label: {
+                        HelpLabel(title: "Server", help: "Claude Code has several servers with this address. Choose the one to remove; the others stay.")
+                    }
+                }
+            }
         } extra: { response in
             if let report = response.data {
                 AffectedAccounts(accounts: report.affectedAccounts, program: report.claudeCommand)

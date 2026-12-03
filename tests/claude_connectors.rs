@@ -232,7 +232,7 @@ fn three_accounts() -> Fixture {
         json!([
             connector("u-b1", "Plane", PLANE),
             connector("u-b2", "Staff MCP", &format!("{STAFF}/")),
-            connector("u-b3", "Staff MCP", "https://other.example.test/mcp"),
+            connector("u-b3", "Staff MCP", "https://staging.example.test/mcp"),
             connector(
                 "u-b4",
                 "Claude Docs",
@@ -298,7 +298,7 @@ fn the_overview_joins_accounts_by_address_and_reads_the_newest_record() {
     assert_eq!(staff.accounts.len(), 2);
     assert_eq!(staff.name, "Staff");
     // The other server called "Staff MCP" stays its own row, missing in Work.
-    let other = row(&overview, "https://other.example.test/mcp");
+    let other = row(&overview, "https://staging.example.test/mcp");
     assert_eq!(other.missing_in, vec![format!("{A}/org-a")]);
 
     // A record from before the last days of the account no longer counts.
@@ -366,7 +366,7 @@ fn nothing_that_could_be_a_secret_reaches_the_output() {
         .iter()
         .find(|row| row["name"] == "Hooks")
         .unwrap();
-    assert_eq!(hooks["url"], "https://hooks.example.test/mcp?...");
+    assert_eq!(hooks["url"], "https://....example.test/mcp?...");
     assert_eq!(hooks["url_masked"], true);
     assert_eq!(hooks["needs_url"], true);
 }
@@ -417,7 +417,7 @@ fn a_failing_claude_is_reported_without_the_typed_address() {
     let plan = servers::plan_make_local(&fx.servers(), &args).unwrap();
     let message = error(servers::apply(&fx.home.rt, Some(&fx.cli), &plan));
     assert!(message.contains("claude mcp add failed"), "{message}");
-    assert!(message.contains("(hidden)"), "{message}");
+    assert!(message.contains("is hidden because"), "{message}");
     assert!(!message.contains("s3cr3t"), "{message}");
 }
 
@@ -497,7 +497,7 @@ fn names_and_transports_follow_what_claude_code_accepts() {
         "newest",
         2,
         json!([
-            connector("u-1", "Tracker Feed", "https://tracker.example.test/sse"),
+            connector("u-1", "Tracker Feed", "https://api.example.test/sse"),
             connector("u-2", "Plane", PLANE)
         ]),
     );
@@ -871,11 +871,14 @@ fn the_to_do_list_says_what_to_change_in_claude_per_account() {
         .iter()
         .find(|item| item.name == "Staff MCP")
         .unwrap();
-    assert_eq!(staff.url.as_deref(), Some("https://other.example.test/mcp"));
+    assert_eq!(
+        staff.url.as_deref(),
+        Some("https://staging.example.test/mcp")
+    );
     assert_eq!((staff.action, staff.kind), (Action::Add, Kind::Connector));
     assert_eq!(
         staff.web_url,
-        "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Staff%20MCP&connectorUrl=https%3A%2F%2Fother.example.test%2Fmcp"
+        "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Staff%20MCP&connectorUrl=https%3A%2F%2Fstaging.example.test%2Fmcp"
     );
     assert_eq!(staff.app_url, "claude://claude.ai/customize/connectors");
     assert!(staff.reason.contains("Home"), "{}", staff.reason);
@@ -1365,7 +1368,7 @@ fn what_claude_says_about_a_typed_address_is_not_passed_on() {
     let message = error(servers::apply(&fx.home.rt, Some(&cli), &plan));
     assert!(!message.to_lowercase().contains("s3cr3t"), "{message}");
     assert!(message.contains("claude mcp add failed"), "{message}");
-    assert!(message.contains("second line"), "{message}");
+    assert!(!message.contains("second line"), "{message}");
 }
 
 fn plugin_folder(dir: &Path, name: &str, marker: &str) {
@@ -1769,13 +1772,17 @@ fn only_web_addresses_ever_go_to_claude() {
         "org-a",
         "one",
         5,
-        json!([connector("u1", "Spaced", "  https://SP.example.test/mcp\t")]),
+        json!([connector(
+            "u1",
+            "Spaced",
+            "  https://APP.example.test/mcp\t"
+        )]),
     );
     let plan = servers::plan_make_local(&fx.servers(), &make("Spaced")).unwrap();
     servers::apply(&fx.home.rt, Some(&fx.cli), &plan).unwrap();
     assert_eq!(
         fx.calls(),
-        vec!["mcp add --transport http --scope user -- spaced https://sp.example.test/mcp"]
+        vec!["mcp add --transport http --scope user -- spaced https://app.example.test/mcp"]
     );
 }
 
@@ -2222,4 +2229,398 @@ fn only_a_claude_that_can_be_trusted_is_run() {
     )
     .unwrap();
     assert_eq!(found_claude(&home, "", &cwd), json!(bundled));
+}
+
+// ------------------------------------------------------------------ after the second audit
+
+#[test]
+fn a_removal_never_deletes_outside_chatkeeps_store() {
+    // A plugin id in Claude Code's list that climbs out of the store.
+    let fx = two_named();
+    let store = plugins::store_dir(&fx.home.rt.layout);
+    plugin_folder(&store.join("plugins/a"), "a", "a copy");
+    let victim = fx.home.root.join("victim");
+    fs::create_dir_all(&victim).unwrap();
+    fs::write(victim.join("keep.txt"), "important").unwrap();
+    fs::create_dir_all(fx.data().join("plugins")).unwrap();
+    let id = "a/../../../../victim@chatkeep-local";
+    fs::write(
+        fx.data().join("plugins/installed_plugins.json"),
+        json!({"version": 2, "plugins": {id: [{"scope": "user", "version": "1"}]}}).to_string(),
+    )
+    .unwrap();
+    let overview = fx.plugins();
+    assert!(plugins::plan_remove_local(&fx.home.rt, &overview, id).is_err());
+    assert!(
+        overview
+            .rows
+            .iter()
+            .all(|row| row.key != id || !row.can_remove())
+    );
+    assert!(victim.join("keep.txt").exists());
+    assert!(fx.calls().is_empty());
+
+    // The same through the note of whose copy it is, plus a listed name that climbs out.
+    let fx = two_named();
+    let store = plugins::store_dir(&fx.home.rt.layout);
+    plugin_folder(&store.join("plugins/a"), "a", "a copy");
+    let victim = fx.home.root.join("victim");
+    fs::create_dir_all(&victim).unwrap();
+    fs::write(victim.join("keep.txt"), "important").unwrap();
+    let mut listed = uploaded("plugin_x", "a/../../../../victim");
+    listed["marketplaceName"] = json!("mk");
+    fx.account_plugins(A, "org-a", json!([listed]), &[]);
+    fs::write(
+        store.join("origins.json"),
+        json!({"a": "a/../../../../victim@mk"}).to_string(),
+    )
+    .unwrap();
+    if let Ok(plan) =
+        plugins::plan_remove_local(&fx.home.rt, &fx.plugins(), "a/../../../../victim@mk")
+    {
+        // What it removes is the copy named a, inside the store, and nothing else.
+        plugins::apply(&fx.home.rt, Some(&fx.cli), &plan).unwrap();
+        assert!(!store.join("plugins/a").exists());
+    }
+    assert!(victim.join("keep.txt").exists());
+}
+
+#[test]
+fn a_record_dated_in_the_future_says_nothing() {
+    let fx = two_named();
+    fx.record(
+        A,
+        "org-a",
+        "real",
+        30,
+        json!([connector("u1", "Plane", PLANE)]),
+    );
+    // A record without a usable time of its own, whose file is dated next year.
+    let dir = fx.app().join("claude-code-sessions").join(A).join("org-a");
+    let odd = dir.join("local_future.json");
+    fs::write(
+        &odd,
+        json!({"remoteMcpServersConfig": [connector("u9", "Planted", STAFF)]}).to_string(),
+    )
+    .unwrap();
+    let next_year = SystemTime::now() + Duration::from_secs(365 * 24 * 60 * 60);
+    fs::File::options()
+        .write(true)
+        .open(&odd)
+        .unwrap()
+        .set_modified(next_year)
+        .unwrap();
+
+    let overview = fx.servers();
+    assert!(overview.find("Plane").is_ok());
+    assert!(overview.find("Planted").is_err());
+    let newest = overview.evidence[&format!("{A}/org-a")].newest.unwrap();
+    assert!(newest <= SystemTime::now());
+}
+
+#[test]
+fn nothing_claude_says_is_shown_when_an_address_was_typed() {
+    let fx = two_named();
+    fx.record(
+        A,
+        "org-a",
+        "one",
+        5,
+        json!([connector("u1", "Hooks", SECRET)]),
+    );
+    // claude repeats the secret in a spelling no word list could know.
+    let cli = claude_script(
+        &fx,
+        "#!/bin/sh\necho 'cannot reach s-3-c-r-3-t (base64 czNjcjN0LXZhbHVl)' >&2\necho 'second line' >&2\nexit 1\n",
+    );
+    let mut args = make("Hooks");
+    args.url = Some(SECRET.to_string());
+    let plan = servers::plan_make_local(&fx.servers(), &args).unwrap();
+    let message = error(servers::apply(&fx.home.rt, Some(&cli), &plan));
+    assert!(message.contains("claude mcp add failed"), "{message}");
+    assert!(
+        message.contains("hidden because it may hold the address"),
+        "{message}"
+    );
+    for said in ["s-3-c", "czNj", "second line", "cannot reach"] {
+        assert!(!message.contains(said), "{message}");
+    }
+    // Without a typed address the reason claude gives is still passed on.
+    fx.record(
+        B,
+        "org-b",
+        "one",
+        5,
+        json!([connector("u2", "Plane", PLANE)]),
+    );
+    let plan = servers::plan_make_local(&fx.servers(), &make("Plane")).unwrap();
+    let message = error(servers::apply(&fx.home.rt, Some(&cli), &plan));
+    assert!(message.contains("cannot reach"), "{message}");
+}
+
+#[test]
+fn a_row_with_several_local_servers_names_each_one() {
+    let fx = two_named();
+    fx.record(
+        A,
+        "org-a",
+        "one",
+        5,
+        json!([connector("u1", "Plane", PLANE)]),
+    );
+    fx.local_servers(json!({
+        "alpha": {"type": "http", "url": PLANE},
+        "beta": {"type": "http", "url": format!("{PLANE}/")},
+        "bad name": {"type": "http", "url": "https://mcp.example.test/mcp"},
+    }));
+    let all = rows(&fx);
+    let plane = all.iter().find(|row| row["name"] == "Plane").unwrap();
+    assert_eq!(plane["can_remove_local"], true);
+    let names: Vec<(&str, bool)> = plane["local"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|server| {
+            (
+                server["name"].as_str().unwrap(),
+                server["removable"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(names, vec![("alpha", true), ("beta", true)]);
+    // Each name removes exactly that one, also in JSON.
+    let (body, code) = fx.json(&[
+        "claude",
+        "connectors",
+        "remove-local",
+        "beta",
+        "-n",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{body:#}");
+    assert_eq!(body["results"][0]["data"]["local_name"], "beta");
+
+    let bad = all.iter().find(|row| row["name"] == "bad name").unwrap();
+    assert_eq!(bad["can_remove_local"], false);
+    let reason = bad["remove_local_blocked"].as_str().unwrap();
+    assert!(
+        reason.contains("name") && reason.contains("claude mcp remove"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn the_key_of_a_row_stays_the_same_when_other_rows_appear() {
+    let fx = two_named();
+    let one = "https://api.multi.test/mcp?tenant=one";
+    fx.record(
+        A,
+        "org-a",
+        "one",
+        5,
+        json!([connector("u1", "Tenant1", one)]),
+    );
+    let key_of = |name: &str| {
+        rows(&fx).iter().find(|row| row["name"] == name).unwrap()["key"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let before = key_of("Tenant1");
+    assert!(
+        before.starts_with("https://api.multi.test/mcp?... #"),
+        "{before}"
+    );
+    for (index, tenant) in ["two", "aaa", "zzz"].iter().enumerate() {
+        fx.record(
+            B,
+            "org-b",
+            &format!("r{index}"),
+            5,
+            json!([connector(
+                "u",
+                &format!("T{tenant}"),
+                &format!("https://api.multi.test/mcp?tenant={tenant}")
+            )]),
+        );
+    }
+    assert_eq!(key_of("Tenant1"), before);
+    assert_eq!(fx.servers().find(&before).unwrap().name, "Tenant1");
+    // The suffix says nothing about the address: it is not a piece of its plain hash.
+    use sha2::{Digest, Sha256};
+    let suffix = before.rsplit('#').next().unwrap().to_string();
+    let plain: String = Sha256::digest(one.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert!(suffix.len() >= 6 && !plain.contains(&suffix), "{suffix}");
+    // A dry run makes no key file of its own.
+    let fresh = two_named();
+    fresh.record(
+        A,
+        "org-a",
+        "one",
+        5,
+        json!([connector("u1", "Tenant1", one)]),
+    );
+    let mut dry = fresh.home.rt.clone();
+    dry.dry_run = true;
+    servers::Overview::load(&dry).unwrap();
+    assert!(
+        !fresh
+            .home
+            .rt
+            .layout
+            .chatkeep_home
+            .join("connector-key")
+            .exists()
+    );
+}
+
+#[test]
+fn only_common_words_of_a_host_are_shown() {
+    let hidden = [
+        "https://mysecretkeyabcdefgh.example.com/mcp",
+        "https://sk-live-abcdefghij.example.com/mcp",
+        "https://longsecretwithoutdigits.example.com/mcp",
+        "https://tok3n.example.co.uk/mcp",
+        "https://user@example.com/mcp",
+    ];
+    for url in hidden {
+        let fx = two_named();
+        fx.record(A, "org-a", "one", 5, json!([connector("u1", "Hooks", url)]));
+        let all = rows(&fx);
+        assert_eq!(all[0]["url_masked"], true, "{url}");
+        let shown = all[0]["url"].as_str().unwrap();
+        for part in ["mysecret", "sk-live", "longsecret", "tok3n", "user"] {
+            assert!(!shown.contains(part), "{part} in {shown}");
+        }
+    }
+    for url in [
+        "https://staff-mcp.example.com/mcp",
+        "https://api.staging.example.com/mcp",
+        "https://example.com:31337/mcp",
+        "https://10.0.0.5:8443/mcp",
+    ] {
+        let fx = two_named();
+        fx.record(A, "org-a", "one", 5, json!([connector("u1", "Fine", url)]));
+        assert_eq!(rows(&fx)[0]["url_masked"], false, "{url}");
+    }
+}
+
+#[test]
+fn a_connector_argument_that_matches_nothing_is_never_repeated() {
+    let mut fx = two_named();
+    fx.home.rt.yes = true;
+    fx.record(
+        A,
+        "org-a",
+        "one",
+        5,
+        json!([connector("u1", "Plane", PLANE)]),
+    );
+    let token = "sk_live_AbCdEf123456";
+    for action in ["make-local", "remove-local"] {
+        let message = error(fx.run(&["claude", "connectors", action, token, "-y"]));
+        assert!(!message.contains("sk_live"), "{message}");
+        let (body, _) = fx.json(&["claude", "connectors", action, token, "-y", "--json"]);
+        assert!(!body.to_string().contains("sk_live"), "{body:#}");
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("nothing"),
+            "{body:#}"
+        );
+    }
+    let history = fs::read_to_string(fx.home.rt.layout.history_file()).unwrap_or_default();
+    assert!(!history.contains("sk_live"), "{history}");
+    assert!(
+        history.contains("make-local") && history.contains("remove-local"),
+        "{history}"
+    );
+}
+
+#[test]
+fn the_folder_a_list_names_has_to_be_that_plugin() {
+    let fx = two_named();
+    // The account's own cache holds another plugin; the list points one of its entries at it.
+    fx.account_plugins(A, "org-a", json!([]), &[("plugin_other", "other")]);
+    let rpm = fx
+        .app()
+        .join("local-agent-mode-sessions")
+        .join(A)
+        .join("org-a/rpm");
+    // A plugin of another account's cache is not this account's either.
+    fx.account_plugins(B, "org-b", json!([]), &[("plugin_theirs", "wanted")]);
+    let theirs = fx
+        .app()
+        .join("local-agent-mode-sessions")
+        .join(B)
+        .join("org-b/rpm/plugin_theirs");
+    let list = fx.app().join("plugin-list").join(A).join("org-a");
+    fs::create_dir_all(&list).unwrap();
+    fs::write(
+        list.join("plugins.json"),
+        json!({"plugins": [
+            {"id": "wanted@uploads", "enabled": true, "installPath": rpm.join("plugin_other")},
+            {"id": "wanted@elsewhere", "enabled": true, "installPath": theirs},
+            {"id": "other@uploads", "enabled": true, "installPath": rpm.join("plugin_other")},
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let overview = fx.plugins();
+    for key in ["wanted@uploads", "wanted@elsewhere"] {
+        let row = overview.find(key).unwrap();
+        assert!(row.origins().is_empty(), "{key}: {:?}", row.origins());
+        assert!(row.blocked().is_some(), "{key}");
+    }
+    assert_eq!(overview.find("other@uploads").unwrap().origins().len(), 1);
+}
+
+#[test]
+fn only_plain_files_are_copied_and_as_content() {
+    let fx = two_named();
+    fx.account_plugins(
+        A,
+        "org-a",
+        json!([
+            uploaded("plugin_pipe", "piped"),
+            uploaded("plugin_hard", "hard")
+        ]),
+        &[("plugin_pipe", "piped"), ("plugin_hard", "hard")],
+    );
+    let rpm = fx
+        .app()
+        .join("local-agent-mode-sessions")
+        .join(A)
+        .join("org-a/rpm");
+    // Something that is no file: reading it would hang or read from elsewhere.
+    let made = std::process::Command::new("mkfifo")
+        .arg(rpm.join("plugin_pipe/skills/hello/pipe"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    // A second name for a file outside the plugin is just content.
+    let outside = fx.home.root.join("notes.txt");
+    fs::write(&outside, "shared content").unwrap();
+    fs::hard_link(&outside, rpm.join("plugin_hard/skills/hello/notes.txt")).unwrap();
+
+    let overview = fx.plugins();
+    let piped = overview.find("piped").unwrap();
+    assert!(
+        piped.blocked().unwrap().contains("not a plain file"),
+        "{:?}",
+        piped.blocked()
+    );
+    assert!(plugins::plan_make_local(&fx.home.rt, &overview, "piped", None).is_err());
+
+    let plan = plugins::plan_make_local(&fx.home.rt, &overview, "hard", None).unwrap();
+    plugins::apply(&fx.home.rt, Some(&fx.cli), &plan).unwrap();
+    let copy = plugins::store_dir(&fx.home.rt.layout).join("plugins/hard/skills/hello/notes.txt");
+    assert_eq!(fs::read_to_string(&copy).unwrap(), "shared content");
+    // The copy is a file of its own: changing it leaves the other one alone.
+    fs::write(&copy, "changed").unwrap();
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "shared content");
 }

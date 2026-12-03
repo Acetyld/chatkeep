@@ -70,9 +70,9 @@
             "remove_local_blocked": "Set up in the desktop app settings. Remove it in the Claude app."
           },
           {
-            "key": "https://hooks.example.com/mcp?...",
+            "key": "https://....example.com/mcp?... #50773a25",
             "name": "Hooks",
-            "url": "https://hooks.example.com/mcp?...",
+            "url": "https://....example.com/mcp?...",
             "url_masked": true,
             "built_in": false,
             "accounts": [
@@ -176,9 +176,9 @@
             "remove_local_blocked": "Not local on this machine."
           },
           {
-            "key": "https://tracker.example.com/api/mcp",
+            "key": "https://api.example.org/mcp",
             "name": "Tracker",
-            "url": "https://tracker.example.com/api/mcp",
+            "url": "https://api.example.org/mcp",
             "url_masked": false,
             "built_in": false,
             "accounts": [
@@ -211,7 +211,7 @@
             "remove_local_blocked": null
           },
           {
-            "key": "https://api.anthropic.com/v1/.../mcp",
+            "key": "https://api.anthropic.com/v1/.../mcp #a733d62e",
             "name": "Claude Docs",
             "url": "https://api.anthropic.com/v1/.../mcp",
             "url_masked": true,

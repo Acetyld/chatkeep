@@ -65,8 +65,16 @@ fn accounts(people: &People, seen_at: &SeenAt) -> Vec<Value> {
 }
 
 fn connector(row: &servers::Row) -> Value {
+    let removable = row
+        .claude_code_servers()
+        .iter()
+        .any(|server| server.removable);
     let remove_blocked = match (row.in_claude_code(), row.local.first()) {
-        (Some(_), _) => None,
+        (Some(_), _) if removable => None,
+        (Some(server), _) => Some(format!(
+            "The name {} holds characters chatkeep does not hand to Claude Code. Remove it yourself with claude mcp remove.",
+            server.name
+        )),
         (None, Some(server)) => Some(format!(
             "Set up in the {}. Remove it in the Claude app.",
             server.source.label()
@@ -97,7 +105,7 @@ fn connector(row: &servers::Row) -> Value {
         "can_make_local": row.blocked().is_none(),
         "make_local_blocked": row.blocked(),
         "needs_url": row.blocked().is_none() && row.needs_typed_url(),
-        "can_remove_local": row.in_claude_code().is_some_and(|server| server.removable),
+        "can_remove_local": removable,
         "remove_local_blocked": remove_blocked,
     })
 }

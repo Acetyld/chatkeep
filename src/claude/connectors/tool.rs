@@ -2,12 +2,10 @@
 //! Claude Code rewrites `.claude.json` while it runs, so a second writer would lose changes.
 
 use anyhow::{Context, Result, bail};
-use percent_encoding::percent_decode_str;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use super::address::telling_words;
 use crate::claude::Layout;
 use crate::ui;
 
@@ -174,10 +172,9 @@ impl ClaudeCli {
             .join(" ")
     }
 
-    /// Run `claude ARGS` and return what it printed. `hide` holds addresses that must not
-    /// show up in an error. Claude Code may repeat one in another spelling or in part, so a
-    /// line that holds any telling word of it is left out whole.
-    pub fn run(&self, args: &[String], hide: &[&str]) -> Result<String> {
+    /// Run `claude ARGS` and return what it printed. `typed` says the arguments hold an
+    /// address the user typed: then an error shows nothing of what Claude Code answered.
+    pub fn run(&self, args: &[String], typed: bool) -> Result<String> {
         let mut command = Command::new(&self.bin);
         command
             .args(args)
@@ -194,30 +191,22 @@ impl ClaudeCli {
         if output.status.success() {
             return Ok(stdout);
         }
-        let words: Vec<String> = hide
-            .iter()
-            .flat_map(|secret| telling_words(secret))
-            .collect();
-        let names_it = |line: &str| {
-            let lower = line.to_lowercase();
-            let decoded = percent_decode_str(&lower).decode_utf8_lossy().into_owned();
-            words
-                .iter()
-                .any(|word| lower.contains(word) || decoded.contains(word))
-        };
+        let shown: Vec<String> = args.iter().take(2).cloned().collect();
+        if typed {
+            // Claude Code may repeat the address in any spelling, so nothing it says is
+            // passed on.
+            bail!(
+                "claude {} failed: claude refused. Its message is hidden because it may hold the address you typed.",
+                shown.join(" ")
+            );
+        }
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        let lines: Vec<String> = stderr
+        let said = stderr
             .lines()
             .chain(stdout.lines())
             .map(super::address::clean)
-            .filter(|line| !line.is_empty())
-            .collect();
-        let said = match lines.iter().find(|line| !names_it(line)) {
-            Some(line) => line.clone(),
-            None if lines.is_empty() => "it gave no reason".to_string(),
-            None => "(hidden)".to_string(),
-        };
-        let shown: Vec<String> = args.iter().take(2).cloned().collect();
+            .find(|line| !line.is_empty())
+            .unwrap_or_else(|| "it gave no reason".to_string());
         bail!("claude {} failed: {said}", shown.join(" "))
     }
 }

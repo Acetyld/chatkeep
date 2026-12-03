@@ -1,7 +1,6 @@
 //! The address of a connector. chatkeep shows only the parts of it that are certainly no
 //! secret, and tells two addresses apart without showing what differs.
 
-use percent_encoding::percent_decode_str;
 use sha2::{Digest, Sha256};
 use url::{Host, Url};
 
@@ -65,9 +64,19 @@ impl Address {
         self.id == other.id
     }
 
-    /// What orders addresses that look the same once their hidden parts are left out.
-    pub(crate) fn order(&self) -> [u8; 32] {
-        self.id
+    /// A short mark that tells this address from others that look the same once their
+    /// hidden parts are left out. It is made with a key only this machine has, so it says
+    /// nothing about the address, and it is the same on every run.
+    pub(crate) fn mark(&self, key: &[u8], length: usize) -> String {
+        let mut hash = Sha256::new();
+        hash.update(key);
+        hash.update(self.id);
+        hash.update(key);
+        hash.finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()[..length]
+            .to_string()
     }
 
     /// The address to connect to, when it is a web address and nothing of it is hidden.
@@ -86,12 +95,16 @@ impl Address {
     }
 }
 
-/// A host label that is a plain word: letters and hyphens. A label with digits, or a long
-/// one, can be a key some services put in the host name.
+/// Words a host commonly starts with. A label before the site's own name is shown only when
+/// it is one of these, or several of them joined by hyphens (`staff-mcp`): any other label
+/// can be a key some services put in the host name.
+const PLAIN_LABELS: [&str; 22] = [
+    "api", "mcp", "www", "app", "apps", "staff", "staging", "dev", "test", "beta", "prod", "sse",
+    "connect", "gateway", "server", "tools", "projects", "docs", "sandbox", "auth", "web", "cloud",
+];
+
 fn plain_label(label: &str) -> bool {
-    !label.is_empty()
-        && label.len() <= 24
-        && label.chars().all(|ch| ch.is_ascii_lowercase() || ch == '-')
+    !label.is_empty() && label.split('-').all(|word| PLAIN_LABELS.contains(&word))
 }
 
 fn plain_part(part: &str) -> bool {
@@ -183,20 +196,6 @@ pub fn address(raw: &str) -> Address {
         id: fingerprint(same.as_str()),
         full: url.to_string(),
     }
-}
-
-/// The words of an address that may be part of a secret, for finding lines that repeat it:
-/// every run of letters and digits of four or more, however the address was written.
-pub fn telling_words(url: &str) -> Vec<String> {
-    let decoded = percent_decode_str(url).decode_utf8_lossy().to_lowercase();
-    let mut words: Vec<String> = decoded
-        .split(|ch: char| !ch.is_ascii_alphanumeric())
-        .filter(|word| word.len() >= 4 && !PLAIN_PARTS.contains(word))
-        .map(str::to_string)
-        .collect();
-    words.sort();
-    words.dedup();
-    words
 }
 
 /// Whether `text` looks like an address someone typed, and so must not be repeated.
@@ -296,35 +295,35 @@ mod tests {
             ),
             (
                 "https://hooks.example.test/s/a1b2c3d4e5f6a7b8/mcp",
-                "https://hooks.example.test/.../.../mcp",
+                "https://....example.test/.../.../mcp",
             ),
             (
                 "https://hooks.example.test/mcp/sk_live_AbCdEfGhIjKl",
-                "https://hooks.example.test/mcp/...",
+                "https://....example.test/mcp/...",
             ),
             (
                 "https://tok3nABCDEFGHIJKLMNOP12345.hooks.example.test/mcp",
-                "https://....hooks.example.test/mcp",
+                "https://........example.test/mcp",
             ),
             (
                 "https://hooks.example.test/mcp/abc123.def456",
-                "https://hooks.example.test/mcp/...",
+                "https://....example.test/mcp/...",
             ),
             (
                 "https://hooks.example.test/mcp/key%3Dabc123",
-                "https://hooks.example.test/mcp/...",
+                "https://....example.test/mcp/...",
             ),
             (
                 "https://hooks.example.test/mcp;token=abcd1234",
-                "https://hooks.example.test/...",
+                "https://....example.test/...",
             ),
             (
                 "https://hooks.example.test/teamsecret/mcp",
-                "https://hooks.example.test/.../mcp",
+                "https://....example.test/.../mcp",
             ),
             (
                 "https://hooks.example.test/mcp#frag",
-                "https://hooks.example.test/mcp",
+                "https://....example.test/mcp",
             ),
         ];
         for (url, shown) in cases {
@@ -363,14 +362,52 @@ mod tests {
     }
 
     #[test]
-    fn the_words_of_an_address_are_found_however_it_is_written() {
-        let words = telling_words("https://hooks.example.test/mcp?token=s3cr3t%2Dvalue");
-        assert!(words.contains(&"s3cr3t".to_string()), "{words:?}");
-        assert!(words.contains(&"value".to_string()));
-        assert!(!words.contains(&"https".to_string()));
+    fn what_looks_like_an_address_is_told_from_a_name() {
         assert!(like_an_address("https://x.test/mcp"));
         assert!(like_an_address("x.test/mcp?a=b"));
         assert!(!like_an_address("Resolved Staff MCP"));
+    }
+
+    #[test]
+    fn a_host_shows_its_own_name_and_common_words_only() {
+        for (url, shown) in [
+            (
+                "https://mysecretkey.example.com/mcp",
+                "https://....example.com/mcp",
+            ),
+            (
+                "https://sk-live-abc.example.com/mcp",
+                "https://....example.com/mcp",
+            ),
+            (
+                "https://tok3n.example.co.uk/mcp",
+                "https://........co.uk/mcp",
+            ),
+            (
+                "https://api.secret.example.com/mcp",
+                "https://api.....example.com/mcp",
+            ),
+        ] {
+            let found = address(url);
+            assert_eq!(found.shown, shown, "{url}");
+            assert!(found.masked);
+        }
+        for url in [
+            "https://staff-mcp.example.com/mcp",
+            "https://api.staging.example.com/mcp",
+            "https://example.com:31337/mcp",
+            "https://[::1]:9000/mcp",
+        ] {
+            assert!(!address(url).masked, "{url}");
+        }
+        let one = address("https://api.multi.test/mcp?tenant=one");
+        let mark = one.mark(b"key", 8);
+        assert_eq!(mark.len(), 8);
+        assert_eq!(
+            mark,
+            address("https://API.multi.test/mcp?tenant=one").mark(b"key", 8)
+        );
+        assert_ne!(mark, one.mark(b"other", 8));
     }
 
     #[test]
