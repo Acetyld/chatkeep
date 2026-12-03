@@ -84,19 +84,23 @@ struct MenuCommands: Commands {
                 .keyboardShortcut("r", modifiers: [.command, .shift])
                 .disabled(app.screen != .projects && app.screen != .stats)
             Divider()
-            ForEach(Array(Screen.allCases.enumerated()), id: \.element) { index, screen in
-                Button(screen.title) { app.screen = screen }
-                    .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
+            // The screens in sidebar order, a divider between the groups, as in the sidebar.
+            ForEach(Screen.Group.allCases, id: \.self) { group in
+                ForEach(Screen.screens(in: group)) { screen in
+                    if let digit = screen.shortcutDigit {
+                        Button(screen.title) { app.screen = screen }
+                            .keyboardShortcut(KeyEquivalent(digit), modifiers: .command)
+                    } else {
+                        Button(screen.title) { app.screen = screen }
+                    }
+                }
+                Divider()
             }
-            Divider()
             Picker("Projects of", selection: Binding(get: { app.projects.filter }, set: { show($0) })) {
                 ForEach(ProjectsModel.Filter.allCases) { Text($0.title).tag($0) }
             }
-            Picker("Accounts & Sync Page", selection: Binding(get: { app.accounts.tab }, set: { show($0) })) {
-                ForEach(AccountsModel.Tab.allCases) { Text($0.title).tag($0) }
-            }
-            Picker("Connectors & Plugins Page", selection: Binding(get: { app.connectors.tab }, set: { app.connectors.show($0, in: app) })) {
-                ForEach(ConnectorsModel.Tab.allCases) { Text($0.title).tag($0) }
+            Picker("Activity of", selection: Binding(get: { app.activity.filter }, set: { show($0) })) {
+                ForEach(ActivityFilter.allCases) { Text($0.title).tag($0) }
             }
             Picker("Stats of", selection: Binding(get: { app.stats.tool }, set: { show($0) })) {
                 Text(Tool.claude.label).tag(Tool.claude)
@@ -191,13 +195,19 @@ struct MenuCommands: Commands {
             ))
             .disabled(app.accounts.auto.value == nil || app.accounts.isSwitchingAuto)
             Divider()
-            Button("New Sync Profile…") { app.present(.editSyncProfile(name: nil, adding: false)) }
+            Button(MenuTitle.make("New Sync Profile…", unavailable: app.accounts.newProfileProblem)) {
+                app.present(.editSyncProfile(name: nil, adding: false))
+            }
+            .disabled(app.accounts.newProfileProblem != nil)
             Divider()
             Button("Name Account…") {
                 if let account = selectedAccount { app.accounts.startRenaming(account) }
             }
             .disabled(selectedAccount == nil)
-            Button("Copy Chats to Another Account…") { app.present(.copyAccountChats(from: selectedAccount)) }
+            Button(MenuTitle.make("Copy Chats to Another Account…", unavailable: app.accounts.copyChatsProblem)) {
+                app.present(.copyAccountChats(from: selectedAccount))
+            }
+            .disabled(app.accounts.copyChatsProblem != nil)
             Button("Show Chat List in Finder") {
                 if let account = selectedAccount { Reveal.inFinder(account.dir) }
             }
@@ -207,9 +217,9 @@ struct MenuCommands: Commands {
         }
     }
 
-    /// The account the Accounts menu acts on: the selected one, while the accounts list shows.
+    /// The account the Accounts menu acts on: the selected one, while the Accounts screen shows.
     private var selectedAccount: Account? {
-        app.screen == .accounts && app.accounts.tab == .accounts ? app.accounts.selectedAccount : nil
+        app.screen == .accounts ? app.accounts.selectedAccount : nil
     }
 
     // MARK: - Tools
@@ -263,7 +273,8 @@ struct MenuCommands: Commands {
         case .history: app.history.load()
         case .stats: app.stats.load(fresh: fresh)
         case .accounts: app.accounts.loadAll()
-        case .connectors: app.connectors.loadAll()
+        case .connectors, .plugins, .todo: app.connectors.loadAll()
+        case .activity: app.activity.load()
         case .maintenance: app.maintenance.load()
         }
     }
@@ -274,9 +285,9 @@ struct MenuCommands: Commands {
         app.projects.filter = filter
     }
 
-    private func show(_ tab: AccountsModel.Tab) {
-        app.screen = .accounts
-        app.accounts.tab = tab
+    private func show(_ filter: ActivityFilter) {
+        app.screen = .activity
+        app.activity.filter = filter
     }
 
     private func show(_ tool: Tool) {

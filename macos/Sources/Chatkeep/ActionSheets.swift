@@ -56,14 +56,6 @@ struct ActionSheetView: View {
         case .removeLocalConnector(let connector): RemoveLocalConnectorSheet(connector: connector)
         case .makePluginLocal(let plugin): MakePluginLocalSheet(plugin: plugin)
         case .removeLocalPlugin(let plugin): RemoveLocalPluginSheet(plugin: plugin)
-        case .removeFromSyncProfile(let name, let members): SimpleWriteSheet(
-                title: members.isEmpty ? "Remove Sync Profile \u{201C}\(name)\u{201D}" : "Remove from \u{201C}\(name)\u{201D}",
-                summary: members.isEmpty
-                    ? "The profile goes away. The chat lists, scheduled tasks and saved environments of its accounts stay as they are."
-                    : "The accounts stop syncing with this profile. Their chat lists, scheduled tasks and saved environments stay as they are.",
-                applyLabel: "Remove",
-                command: CLI.removeFromSyncProfile(name, accounts: members)
-            )
         }
     }
 }

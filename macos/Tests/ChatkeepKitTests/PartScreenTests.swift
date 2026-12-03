@@ -1,0 +1,168 @@
+@testable import ChatkeepKit
+import Foundation
+import Testing
+
+/// The sidebar with one screen per part, and what those screens work out from the lists.
+struct PartScreenTests {
+    // MARK: - Sidebar
+
+    @Test func theSidebarListsEveryScreenInItsGroup() {
+        #expect(Screen.screens(in: .chats) == [.projects, .queue, .history, .stats])
+        #expect(Screen.screens(in: .claudeDesktopApp) == [.accounts, .connectors, .plugins, .todo])
+        #expect(Screen.screens(in: .pinned) == [.activity, .maintenance])
+        #expect(Screen.Group.allCases.flatMap { Screen.screens(in: $0) } == Screen.allCases)
+        #expect(Screen.Group.claudeDesktopApp.heading == "Claude Desktop App")
+        #expect(Screen.Group.chats.heading == nil && Screen.Group.pinned.heading == nil)
+        #expect(Screen.todo.title == "To Do in Claude")
+        #expect(Screen.accounts.title == "Accounts")
+    }
+
+    /// Command-1 to Command-9 follow the sidebar from the top; a screen past the ninth has none.
+    @Test func theShortcutsFollowTheSidebar() {
+        #expect(Screen.projects.shortcutDigit == "1")
+        #expect(Screen.accounts.shortcutDigit == "5")
+        #expect(Screen.todo.shortcutDigit == "8")
+        #expect(Screen.activity.shortcutDigit == "9")
+        #expect(Screen.maintenance.shortcutDigit == nil)
+        let digits = Screen.allCases.compactMap(\.shortcutDigit)
+        #expect(digits == ["1", "2", "3", "4", "5", "6", "7", "8", "9"])
+    }
+
+    /// A decision is an orange count, steps left are a grey one, and nothing shows no badge.
+    @Test func theBadgesTellDecisionsFromSteps() {
+        let counts = SidebarCounts(queue: 2, syncDecisions: 3, todoSteps: 4)
+        #expect(counts.badge(for: .queue) == .steps(2))
+        #expect(counts.badge(for: .accounts) == .decisions(3))
+        #expect(counts.badge(for: .todo) == .steps(4))
+        #expect(counts.badge(for: .accounts)?.needsDecision == true)
+        #expect(counts.badge(for: .todo)?.needsDecision == false)
+        for screen in [Screen.projects, .history, .stats, .connectors, .plugins, .activity, .maintenance] {
+            #expect(counts.badge(for: screen) == nil)
+        }
+
+        let quiet = SidebarCounts()
+        #expect(Screen.allCases.allSatisfy { quiet.badge(for: $0) == nil })
+
+        #expect(SidebarBadge.decisions(1).spoken == "1 decision waiting")
+        #expect(SidebarBadge.steps(4).spoken == "4 steps left")
+        #expect(SidebarBadge.steps(4).count == 4)
+    }
+
+    // MARK: - Accounts
+
+    @Test func anAccountSyncsInTheProfilesThatListIt() throws {
+        let profiles = try #require(try Fixture.decode("claude-sync-profiles", as: SyncProfiles.self).data)
+        #expect(profiles.names(containing: "31aa22bb-0000-4000-8000-000000000031/d60c0c0c-0000-4000-8000-0000000000d6") == ["main"])
+        #expect(profiles.names(containing: "31aa22bb-0000-4000-8000-000000000031/other").isEmpty)
+    }
+
+    // MARK: - Connectors and plugins per account
+
+    @Test func whereAConnectorComesFrom() throws {
+        let list = try #require(try Fixture.decode("claude-connectors-ls", as: ConnectorList.self).data)
+        func origin(_ name: String) throws -> Connector.Origin {
+            try #require(list.connectors.first { $0.name == name }).origin
+        }
+        #expect(try origin("Claude Docs") == .anthropic)
+        #expect(try origin("Plane") == .custom)
+        // An account's connector stays custom when it is local too.
+        #expect(try origin("Tracker") == .custom)
+        #expect(try origin("Books") == .desktopApp)
+        #expect(try origin("notes") == .server)
+        #expect(Connector.Origin.desktopApp.title == "Desktop app")
+    }
+
+    /// The banner counts the rows an account lacks, and names the accounts that cannot be told.
+    @Test func whatIsNotInEveryAccount() throws {
+        let connectors = try #require(try Fixture.decode("claude-connectors-ls", as: ConnectorList.self).data)
+        #expect(connectors.notInEveryAccount == 3)
+        #expect(connectors.connectors.filter(\.isMissingSomewhere).map(\.name) == ["Hooks", "Staff MCP", "Tracker"])
+        #expect(connectors.unknownAccounts.map(\.label) == ["c051b75b"])
+
+        let plugins = try #require(try Fixture.decode("claude-plugins-ls", as: PluginList.self).data)
+        #expect(plugins.notInEveryAccount == 2)
+    }
+
+    @Test func aStepSaysWhatToDoWithTheName() throws {
+        let connectors = try #require(try Fixture.decode("claude-connectors-todo", as: TodoList.self).data)
+        let plugins = try #require(try Fixture.decode("claude-plugins-todo", as: TodoList.self).data)
+        let work = try #require(connectors.accounts.first { $0.label == "Work" })
+        #expect(work.items.map(\.title) == ["Add connector \u{201C}Hooks\u{201D}", "Remove connector \u{201C}Tracker\u{201D}"])
+        #expect(work.items.map(\.copyAddressTitle) == ["Copy Address", "Copy Address"])
+        let install = try #require(plugins.accounts.flatMap(\.items).first)
+        #expect(install.title == "Install plugin \u{201C}\(install.name)\u{201D}")
+        #expect(install.copyAddressTitle == "Copy Marketplace Address")
+
+        var removal = install
+        removal.action = .remove
+        #expect(removal.title == "Uninstall plugin \u{201C}\(install.name)\u{201D}")
+        // The steps of both lists add up for the sidebar badge.
+        #expect(connectors.merging(plugins).count == connectors.count + plugins.count)
+    }
+
+    // MARK: - Activity
+
+    private static let mixedLog = """
+    {"ok":true,"command":"claude sync log","dry_run":false,"results":[{"tool":"claude","data":{"entries":[
+    {"at":"2026-12-02T11:05:00Z","profile":null,"action":"remove_local","chat":null,"title":"old-tracker","account":null,"kind":"connector","source":"manual","changed":[],"times":1},
+    {"at":"2026-12-03T09:16:00Z","profile":"everything","action":"add","chat":"env:infra","title":"infra review","account":"a/o","kind":"environment","source":"manual","changed":[],"times":1},
+    {"at":"2026-12-03T09:17:00Z","profile":"everything","action":"remove","chat":"task:daily","title":"Daily mail round","account":"a/o","kind":"task","source":"watch","changed":[],"times":2},
+    {"at":"2026-12-03T11:52:00Z","profile":"everything","action":"update","chat":"c1","title":"Webhook retries","account":"a/o","kind":"chat","source":"watch","changed":["title"],"times":3},
+    {"at":"2026-12-03T12:04:00Z","action":"make_local","title":"Linear","kind":"connector"},
+    {"at":"2026-12-03T12:05:00Z","action":"make_local","title":"spark","kind":"plugin","source":"manual"},
+    {"at":"2026-12-03T12:06:00Z","action":"add","title":"New thing","kind":"widget","source":"manual","changed":[],"times":1},
+    {"at":"2026-12-03T12:07:00Z","title":"A row without an action","kind":"chat"},
+    {"at":"2026-12-03T12:08:00Z","action":"note","title":"3 chats wait","kind":null,"source":"watch","changed":[],"times":4}
+    ]}}]}
+    """
+
+    /// Rows about connectors and plugins may leave out what only a sync row has; a row of a kind
+    /// this app does not know still shows, and a row it cannot read at all is skipped.
+    @Test func theActivityListReadsEveryRowItCan() throws {
+        let log = try #require(try EnvelopeDecoder.decode(Data(Self.mixedLog.utf8), as: SyncLog.self).data)
+        #expect(log.entries.count == 8)
+        #expect(!log.entries.contains { $0.title == "A row without an action" })
+
+        let linear = try #require(log.entries.first { $0.title == "Linear" })
+        #expect(linear.action == .makeLocal)
+        #expect(linear.part == .connectors)
+        #expect(linear.source == nil && linear.profile == nil && linear.account == nil)
+        #expect(linear.changed.isEmpty && linear.times == 1)
+
+        let widget = try #require(log.entries.first { $0.title == "New thing" })
+        #expect(widget.kind == .unknown("widget"))
+        #expect(widget.part == nil)
+
+        let old = try #require(log.entries.first { $0.title == "old-tracker" })
+        #expect(old.action == .removeLocal)
+        #expect(SyncLog.Entry.Action(rawValue: "made_local") == .unknown("made_local"))
+    }
+
+    @Test func theActivityFilterShowsOnePart() throws {
+        let log = try #require(try EnvelopeDecoder.decode(Data(Self.mixedLog.utf8), as: SyncLog.self).data)
+        func titles(_ filter: ActivityFilter) -> [String] {
+            filter.rows(log).compactMap(\.title)
+        }
+        // Newest first, every row under All, also the ones of no part.
+        #expect(titles(.all) == ["3 chats wait", "New thing", "spark", "Linear", "Webhook retries", "Daily mail round", "infra review", "old-tracker"])
+        #expect(titles(.part(.connectors)) == ["Linear", "old-tracker"])
+        #expect(titles(.part(.plugins)) == ["spark"])
+        #expect(titles(.part(.chats)) == ["Webhook retries"])
+        #expect(titles(.part(.tasks)) == ["Daily mail round"])
+        #expect(titles(.part(.environments)) == ["infra review"])
+
+        #expect(ActivityFilter.allCases.map(\.title) == ["All", "Chats", "Scheduled Tasks", "Environments", "Connectors", "Plugins"])
+        #expect(ActivityFilter.part(.plugins).emptyTitle == "No Plugin Activity")
+        #expect(ActivityFilter.part(.plugins).emptyText == "Nothing was installed or removed yet.")
+        #expect(ActivityFilter.all.emptyTitle == "No Activity Yet")
+        #expect(ActivityPart.tasks.label == "Task")
+    }
+
+    /// A row from a tool that writes no kind is a chat, so it shows under Chats.
+    @Test func anOldRowWithoutAKindIsAChat() throws {
+        let log = try #require(try Fixture.decode("claude-sync-log", as: SyncLog.self).data)
+        #expect(log.entries.map(\.part) == [.chats, .tasks])
+        let entry = SyncLog.Entry(at: nil, profile: nil, action: .add, chat: nil, kind: nil, title: nil, account: nil, source: .manual, changed: [], times: 1)
+        #expect(entry.part == .chats)
+    }
+}

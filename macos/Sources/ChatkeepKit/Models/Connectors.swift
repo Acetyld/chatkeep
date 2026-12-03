@@ -128,6 +128,37 @@ public struct Connector: Codable, Sendable, Hashable, Identifiable {
     public var inClaudeCode: Local? {
         local.first { $0.source == .claudeCode }
     }
+
+    /// Where it comes from, for the From column.
+    public enum Origin: Sendable, Hashable {
+        /// Anthropic runs it; it comes with the account.
+        case anthropic
+        /// An account added it as a custom connector.
+        case custom
+        /// Set up in the Claude app itself: its settings file or an extension.
+        case desktopApp
+        /// Only a server in Claude Code on this Mac.
+        case server
+
+        public var title: String {
+            switch self {
+            case .anthropic: "Anthropic"
+            case .custom: "Custom"
+            case .desktopApp: "Desktop app"
+            case .server: "Server"
+            }
+        }
+    }
+
+    public var origin: Origin {
+        if builtIn { return .anthropic }
+        if !accounts.isEmpty { return .custom }
+        if local.contains(where: { $0.source == .desktopConfig || $0.source == .extension }) { return .desktopApp }
+        return .server
+    }
+
+    /// Whether an account whose connectors are known lacks it.
+    public var isMissingSomewhere: Bool { !missingIn.isEmpty }
 }
 
 /// Where a plugin can be installed from.
@@ -217,6 +248,22 @@ public struct Plugin: Codable, Sendable, Hashable, Identifiable {
 
     /// Whether an account uploaded it itself, so it has no marketplace to install from.
     public var isUploaded: Bool { kind == "account_uploads" }
+
+    /// Whether an account whose plugins are known lacks it.
+    public var isMissingSomewhere: Bool { !missingIn.isEmpty }
+}
+
+extension ConnectorList {
+    /// How many connectors an account lacks while another has them.
+    public var notInEveryAccount: Int { connectors.count { $0.isMissingSomewhere } }
+
+    /// The accounts whose connectors cannot be told: no recent chat of theirs is on this Mac.
+    public var unknownAccounts: [ConnectorAccount] { accounts.filter { !$0.known } }
+}
+
+extension PluginList {
+    /// How many plugins an account lacks while another has them.
+    public var notInEveryAccount: Int { plugins.count { $0.isMissingSomewhere } }
 }
 
 /// `claude connectors todo` and `claude plugins todo`: what to change in Claude itself.
@@ -422,6 +469,21 @@ extension TodoList.Item {
     public var appLink: URL? {
         guard let link = URL(string: appUrl), link.scheme == "claude", link.host() == "claude.ai" else { return nil }
         return link
+    }
+
+    /// What to do, with the name: `Add connector “Sentry”`, `Install plugin “spark”`.
+    public var title: String {
+        let what = switch (action, kind) {
+        case (.add, .plugin): "Install plugin"
+        case (.remove, .plugin): "Uninstall plugin"
+        default: verb
+        }
+        return "\(what) \u{201C}\(name)\u{201D}"
+    }
+
+    /// The copy button of the step: the connector's address, or the marketplace of a plugin.
+    public var copyAddressTitle: String {
+        kind == .plugin ? "Copy Marketplace Address" : "Copy Address"
     }
 
     /// `Add connector`, `Remove plugin`: what to do, before the name.

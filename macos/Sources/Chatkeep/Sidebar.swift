@@ -1,0 +1,114 @@
+import ChatkeepKit
+import SwiftUI
+
+/// The sidebar: the screens of `Screen`, in their groups, with a count where something waits.
+/// It is the split view's own sidebar, which floats as glass over the window on macOS 26; no
+/// divider is drawn between it and the content.
+struct Sidebar: View {
+    @Bindable var app: AppModel
+
+    var body: some View {
+        let counts = app.sidebarCounts
+        List(selection: Binding(get: { app.screen }, set: { if let screen = $0 { app.screen = screen } })) {
+            ForEach(Screen.Group.allCases.filter { $0 != .pinned }, id: \.self) { group in
+                Section {
+                    ForEach(Screen.screens(in: group)) { screen in
+                        SidebarRow(screen: screen, badge: counts.badge(for: screen))
+                            .tag(screen)
+                    }
+                } header: {
+                    if let heading = group.heading {
+                        Text(heading)
+                    }
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            // Pinned at the bottom, whatever the height of the window.
+            VStack(spacing: 2) {
+                ForEach(Screen.screens(in: .pinned)) { screen in
+                    PinnedSidebarRow(screen: screen, badge: counts.badge(for: screen), isSelected: app.screen == screen) {
+                        app.screen = screen
+                    }
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 10)
+        }
+    }
+}
+
+/// One row of the sidebar list. The tag goes on the row from outside: a modifier after it would
+/// hide the tag from the list's selection.
+struct SidebarRow: View {
+    let screen: Screen
+    let badge: SidebarBadge?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Label(screen.title, systemImage: screen.systemImage)
+            Spacer(minLength: 4)
+            if let badge {
+                SidebarBadgeView(badge: badge, isSelected: nil)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A row pinned under the list. It is a button that looks like a list row, selected or not.
+struct PinnedSidebarRow: View {
+    let screen: Screen
+    let badge: SidebarBadge?
+    let isSelected: Bool
+    let select: () -> Void
+
+    var body: some View {
+        Button(action: select) {
+            HStack(spacing: 6) {
+                Label(screen.title, systemImage: screen.systemImage)
+                    .foregroundStyle(isSelected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+                Spacer(minLength: 4)
+                if let badge {
+                    SidebarBadgeView(badge: badge, isSelected: isSelected)
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 28)
+            .contentShape(Rectangle())
+            .background(isSelected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.clear), in: RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+    }
+}
+
+/// The count after a row: orange when a decision waits, plain grey for steps left. The selected
+/// row shows it in white.
+struct SidebarBadgeView: View {
+    let badge: SidebarBadge
+    /// Whether the row is selected; `nil` takes it from the list row the badge sits in.
+    let isSelected: Bool?
+    @Environment(\.backgroundProminence) private var prominence
+
+    var body: some View {
+        let selected = isSelected ?? (prominence == .increased)
+        let text = Text(badge.count, format: .number)
+            .font(.system(size: 11, weight: .semibold))
+            .monospacedDigit()
+        Group {
+            if selected {
+                text.foregroundStyle(.white)
+            } else if badge.needsDecision {
+                text
+                    .foregroundStyle(Theme.warning)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 1)
+                    .background(Theme.warning.opacity(0.14), in: Capsule())
+            } else {
+                text.foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityLabel(badge.spoken)
+    }
+}
