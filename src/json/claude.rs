@@ -238,14 +238,25 @@ fn account_list(rt: &claude::Runtime) -> Result<Value> {
     let listings = accounts::listings(&rt.layout)?;
     let known = accounts::known_sessions(rt)?;
     let book = identity::book(rt)?;
-    let app = sync::open_app(rt)?;
-    Ok(json!({
-        "app": {
+    // The accounts are listed also when the processes cannot be looked at: then whether the
+    // app runs, and what it has open, is not known. A sync still refuses to run so.
+    let app = match sync::open_app(rt) {
+        Ok(app) => json!({
             "running": app.running,
             "open": app.open,
             // Quit means nothing is open; running without an `open` means the log does not say.
             "open_known": !app.running || app.open.is_some(),
-        },
+            "error": Value::Null,
+        }),
+        Err(err) => json!({
+            "running": Value::Null,
+            "open": Value::Null,
+            "open_known": false,
+            "error": format!("{err:#}"),
+        }),
+    };
+    Ok(json!({
+        "app": app,
         "accounts": listings.iter().map(|listing| {
             let mut value = person(&book, &listing.account);
             if let Some(object) = value.as_object_mut() {

@@ -803,11 +803,15 @@ One result, `tool: "claude"`. `data` is `{"app": {...}, "accounts": [...]}`. `ap
 desktop app has open, by the same look at its processes, settings and log that a sync takes
 before it lets a change wait:
 
-| Field        | Type           | Meaning                                                                                                                                                                                    |
-| ------------ | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `running`    | bool           | The desktop app runs.                                                                                                                                                                      |
-| `open`       | string or null | The `account/organization` it has open, when its settings and its log say so beyond doubt. Null while it is quit, and while it runs and that is not known.                                 |
-| `open_known` | bool           | Whether `open` can be believed: true while the app is quit (nothing is open) and when `open` is set; false while it runs and its log does not say, so any list of its account may be open. |
+| Field        | Type           | Meaning                                                                                                                                                                                                                       |
+| ------------ | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `running`    | bool or null   | The desktop app runs. Null when that is not known: the running programs could not be looked at (see `error`).                                                                                                                 |
+| `open`       | string or null | The `account/organization` it has open, when its settings and its log say so beyond doubt. Null while it is quit, and while it runs or may run and that is not known.                                                         |
+| `open_known` | bool           | Whether `open` can be believed: true while the app is quit (nothing is open) and when `open` is set; false otherwise, so any list of the signed-in account, or of any account when the app's settings name none, may be open. |
+| `error`      | string or null | Why the running programs could not be looked at, on a platform where chatkeep cannot list them or when the list came back incomplete. `running` and `open` are then null and `open_known` is false. Null otherwise.           |
+
+The accounts are listed all the same when `error` is set. A sync (`claude sync`) does not run
+then: it fails, as it cannot tell which lists the app holds.
 
 `accounts` has one row per organization of each desktop app account:
 
@@ -836,7 +840,8 @@ before it lets a change wait:
         "app": {
           "running": true,
           "open": "31aa22bb-0000-4000-8000-000000000031/d60c0c0c-0000-4000-8000-0000000000d6",
-          "open_known": true
+          "open_known": true,
+          "error": null
         },
         "accounts": [
           {
@@ -1191,13 +1196,16 @@ Each entry of an item's `accounts`:
 | `cloud_linked` | bool         | Tasks only: this account's copy moved to the cloud, so the sync keeps it switched off there: switching the task on in another account does not reach it.          |
 
 `imported` is for a task: the account runs the desktop app's own import of it under another id
-(`<id>-imported`), so it does not get the task itself. `differs` for a task: the account's copy
-is not the one shown, and the sync leaves it as it is, because the desktop app cannot read that
-account's list, or would not take the copy (its id or another field), or what chatkeep records
-about tasks cannot be read. A copy that only ran at another time does not differ. Such a task
-is `left_alone`, unless the next sync still changes the copy of another member: then it is
-`ready` or `waits`. A copy the next sync changes is `listed`. The environments of an account belong to
-all of its organizations, so every member of one account has the same `state`.
+(`<id>-imported`), so it does not get the task itself. `unknown` for a task: the account's list
+cannot be read, or it holds a task the desktop app rejects, so the app reads the whole list as
+empty; every task of such a list is `unknown` in that account, and the sync leaves the list as
+it is. `differs` for a task: the account's copy is not the one shown, and the sync leaves it as
+it is, because the desktop app would not take the copy (its id or another field), or what
+chatkeep records about tasks cannot be read. A copy that only ran at another time does not
+differ. A task that is `unknown` or `differs` in an account is `left_alone`, unless the next
+sync still changes the copy of another member: then it is `ready` or `waits`. A copy the next
+sync changes is `listed`. The environments of an account belong to all of its organizations, so
+every member of one account has the same `state`.
 
 A chat also has `folder` (string or null): the folder it runs in, as the entry that changed last
 says.
@@ -1219,8 +1227,9 @@ hold it, or while they hold different versions and nothing decides which, the ve
 Its `cwd` and `folders` are the folders a session uses. It also has `renamed_from` (string or
 null): when one account renamed it and the next sync renames it in at least one other account
 too, the key it had. A rename the sync cannot carry out anywhere (another account has a cloud
-environment of that name, say) is no rename here: then both keys are items of their own. Such an environment is one item, under its new key: an account that still holds it under
-the old name has `state` `differs`, and the old key is no item of its own.
+environment of that name, say) is no rename here: then both keys are items of their own. Such
+an environment is one item, under its new key: an account that still holds it under the old
+name has `state` `differs`, and the old key is no item of its own.
 
 `environments` is empty while the app keeps no environments on this computer, and for a profile
 whose members all belong to one account; `environments_error` is null then. While the app's

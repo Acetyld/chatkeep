@@ -2389,17 +2389,59 @@ fn a_differing_task_in_a_list_the_app_cannot_read_is_listed_as_left_alone() {
     run(&home, false);
     write_tasks(&b_dir, &[task("mail", "0 9 * * *", None), broken], 300);
     run(&home, false);
+    // The app reads B's list as empty, so what B holds is not known.
     assert_eq!(
         task_item(&home, "task:mail"),
         (
             sync::ItemStatus::LeftAlone,
-            vec![sync::Holding::Listed, sync::Holding::Differs]
+            vec![sync::Holding::Listed, sync::Holding::Unknown]
         )
     );
 }
 
 #[test]
-fn a_task_copy_that_only_ran_at_another_time_is_in_sync_where_the_sync_leaves_it_alone() {
+fn every_task_in_a_list_the_app_cannot_read_is_unknown_and_the_sync_leaves_it() {
+    let home = Home::new();
+    let mut broken = task("other", "0 1 * * *", None);
+    broken["cronExpression"] = json!(5);
+    let (a_dir, b_dir) = two_task_lists(
+        &home,
+        &[
+            task("mail", "0 12 * * *", None),
+            task("only-a", "0 3 * * *", None),
+        ],
+        &[],
+    );
+    run(&home, false);
+    let mail = read_tasks(&b_dir)["scheduledTasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|task| task["id"] == "mail")
+        .cloned()
+        .unwrap();
+    write_tasks(&b_dir, &[mail, broken], 300);
+    let a_before = fs::read(a_dir.join(TASKS)).unwrap();
+    let b_before = fs::read(b_dir.join(TASKS)).unwrap();
+    // A copy B holds alike, and a task B does not hold: B's list says nothing the app sees.
+    for key in ["task:mail", "task:only-a"] {
+        assert_eq!(
+            task_item(&home, key),
+            (
+                sync::ItemStatus::LeftAlone,
+                vec![sync::Holding::Listed, sync::Holding::Unknown]
+            ),
+            "{key}"
+        );
+    }
+    // Only the read changed: the sync still leaves both lists as they are.
+    run(&home, false);
+    assert_eq!(fs::read(a_dir.join(TASKS)).unwrap(), a_before);
+    assert_eq!(fs::read(b_dir.join(TASKS)).unwrap(), b_before);
+}
+
+#[test]
+fn a_task_copy_that_only_ran_at_another_time_is_in_sync_only_where_the_app_reads_the_list() {
     // B's list cannot be read, and B's copy only has an older last run.
     let home = Home::new();
     let mut broken = task("other", "0 1 * * *", None);
@@ -2413,11 +2455,12 @@ fn a_task_copy_that_only_ran_at_another_time_is_in_sync_where_the_sync_leaves_it
     let mut older = first_task(&b_dir);
     older["lastRunAt"] = json!("2026-11-20T11:09:30.230Z");
     write_tasks(&b_dir, &[older, broken], 300);
+    // The app reads B's list as empty, so B's copy is not known, whatever its run times.
     assert_eq!(
         task_item(&home, "task:mail"),
         (
-            sync::ItemStatus::InSync,
-            vec![sync::Holding::Listed, sync::Holding::Listed]
+            sync::ItemStatus::LeftAlone,
+            vec![sync::Holding::Listed, sync::Holding::Unknown]
         )
     );
 

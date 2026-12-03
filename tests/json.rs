@@ -708,6 +708,50 @@ fn claude_accounts_ls_says_when_the_open_list_is_not_known() {
     assert_eq!(app["open_known"], false);
 }
 
+/// A process table that cannot be read, as on a platform chatkeep cannot list processes on.
+struct NoProcessTable;
+
+impl chatkeep::cursor::process::ProcessSource for NoProcessTable {
+    fn processes(&self) -> anyhow::Result<Vec<chatkeep::cursor::process::ProcessInfo>> {
+        anyhow::bail!("the process table is incomplete")
+    }
+}
+
+#[test]
+fn claude_accounts_ls_lists_the_accounts_when_the_processes_cannot_be_read() {
+    let mut home = claude_home::Home::new();
+    two_accounts(&home);
+    home.rt.processes = Arc::new(NoProcessTable);
+    let tools = Tools::new(None, Some(home.rt.clone()));
+    let body = ok(&tools, &["claude", "accounts", "ls", "--json"]);
+    let data = &body["results"][0]["data"];
+    assert_eq!(data["accounts"].as_array().unwrap().len(), 2, "{data:#}");
+    // Whether the app runs, and what it has open, is not known.
+    assert!(data["app"]["running"].is_null(), "{data:#}");
+    assert!(data["app"]["open"].is_null(), "{data:#}");
+    assert_eq!(data["app"]["open_known"], false);
+    assert_eq!(data["app"]["error"], "the process table is incomplete");
+
+    // The sync itself still refuses to run without knowing.
+    let (body, _) = failed(&tools, &["claude", "sync", "--json", "-y"]);
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("the process table is incomplete"),
+        "{body:#}"
+    );
+}
+
+#[test]
+fn claude_accounts_ls_has_no_error_when_the_processes_can_be_read() {
+    let home = claude_home::Home::new();
+    two_accounts(&home);
+    let app = app_of(&home);
+    assert!(app.as_object().unwrap().contains_key("error"), "{app:#}");
+    assert!(app["error"].is_null());
+}
+
 #[test]
 fn claude_sync_pending_and_decide_answer_in_json() {
     let home = claude_home::Home::new();
