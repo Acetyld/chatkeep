@@ -2364,20 +2364,22 @@ pub fn decide_matching(
     let before = plan(rt, name, &profile)?;
     let pending = before.pending();
     let see_pending = || format!("Run chatkeep claude sync pending {name} to see what waits.");
+    let changed = |what: &str| {
+        ui::reasoned(
+            "conflict_changed",
+            format!("{what} changed since it was shown. Look at it again before you choose."),
+        )
+    };
+    // The titles of the conflicts `expected` names, found as they were shown.
+    let mut held: Vec<String> = Vec::new();
     for (spec, fingerprint) in expected {
-        let changed = |what: &str| {
-            ui::reasoned(
-                "conflict_changed",
-                format!("{what} changed since it was shown. Look at it again before you choose."),
-            )
-        };
         match named(
             &before.conflicts,
             |conflict| conflict.key.as_str(),
             spec,
             matching,
         ) {
-            Ok(found) if found.fingerprint() == *fingerprint => {}
+            Ok(found) if found.fingerprint() == *fingerprint => held.push(found.title.clone()),
             Ok(found) => return Err(changed(&found.title)),
             Err(0) => return Err(changed(spec)),
             Err(_) => {
@@ -2520,6 +2522,14 @@ pub fn decide_matching(
         }
     }
     let mut after = plan(rt, name, &updated)?;
+    // What is written comes from this second read of the environments. When they changed
+    // since the first one, on which the conflicts were found as shown, that check no longer
+    // holds for what is written.
+    if let Some(title) = held.first()
+        && after.environments_seen != before.environments_seen
+    {
+        return Err(changed(title));
+    }
     if let Some(clash) = &after.environment_clash {
         bail!("{clash}");
     }

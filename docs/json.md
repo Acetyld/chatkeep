@@ -1098,15 +1098,26 @@ picked: its model or effort changed along, nobody chose that for it, so it is in
 itself until it is picked too, kept apart, or every account holds one version of it.
 
 `fingerprint` changes whenever something changes that could change what `--use` or
-`--keep-apart` does, or what this entry shows: any setting of any version, also one that only
-counts as `other` in `differs`; which accounts hold which version; the order of `versions`;
-`differs`; `also_changes`; `waits`; `agreed_before`; and which members of the profile deleted
-the environment. It does not change while none of that does: not from one run to the next, and
-not when the app stores the fields of an environment in another order. A version's
-`last_used` counts only through the order of `versions`: a session started with it changes
-the fingerprint only when that puts another version first, as it changes nothing a choice does
-and would otherwise make every fingerprint stale as soon as the app is used. It is a SHA-256
-in hexadecimal now, but compare it only as a whole text.
+`--keep-apart` does, or what this entry shows:
+
+- any setting of any version, also one that only counts as `other` in `differs`;
+- which accounts hold which version, and the order of `versions`;
+- `differs`, `waits` and `agreed_before`;
+- `also_changes`, and for each environment it names, in each account a pick would change it,
+  the model, effort, chip level and fast mode it holds now: the values a pick overwrites;
+- how every account of the profile stands to the environment: which version it holds, whether
+  it does not hold it (so a pick gives it the version), deleted it, or cannot be read (and
+  then whether it listed it at the last sync). So an account that joins or leaves the
+  profile, an account that cannot be read and can be read since (or the other way round), and
+  another member of an account all change it, as each changes which accounts a pick writes
+  to.
+
+It does not change while none of that does: not from one run to the next, not when the app
+stores the fields of an environment in another order, and not when the accounts are listed in
+another order. A version's `last_used` counts only through the order of `versions`: a session
+started with it changes the fingerprint only when that puts another version first, as it
+changes nothing a choice does and would otherwise make every fingerprint stale as soon as the
+app is used. It is a SHA-256 in hexadecimal now, but compare it only as a whole text.
 
 #### Environment
 
@@ -1409,6 +1420,12 @@ When one is not (it changed, also by a sync in the background, or it is no confl
 the run fails with `failed`, `reason` `conflict_changed`, and changes nothing: no list, no
 record, no log line, no page storage, also not for the other decisions of the same run. Show
 `claude sync pending` again and ask again. Without `--expect` nothing is checked.
+
+A decision reads the saved environments twice: once to find the conflicts (that read is
+checked against the fingerprints), and once more to work out what to write. When anything in
+the saved environments changed between those two reads, a run with `--expect` fails the same
+way, with `conflict_changed` and no change, even when the change is not part of the conflict
+itself: the check would not hold for what is written.
 
 ```json
 {
