@@ -1636,20 +1636,32 @@ fn shown_pick_goes_stale(home: &claude_home::Home, account: &str, change: impl F
 
 const ACCOUNT_D: &str = "dddddddd-4444-4444-8444-444444444444";
 
-/// A cloud environment the app keeps for an organization of `account`.
+/// A cloud environment named Api the app keeps for an organization of `account`, or none.
 #[cfg(unix)]
 fn cloud_api(home: &claude_home::Home, account: &str, organization: &str, present: bool) {
     use common::page_store as page;
 
-    let presets = if present {
-        vec![
-            json!({"id": "cloud1", "name": "Api", "createdAt": 1, "lastUsedAt": 1,
-            "target": {"kind": "cloud", "environmentId": "e1"}}),
-        ]
+    if present {
+        cloud_api_named(home, account, organization, "Api");
     } else {
-        Vec::new()
-    };
-    page::put_organisation(home, account, organization, presets);
+        page::put_organisation(home, account, organization, Vec::new());
+    }
+}
+
+/// The one cloud environment, named `name`, the app keeps for an organization of `account`.
+#[cfg(unix)]
+fn cloud_api_named(home: &claude_home::Home, account: &str, organization: &str, name: &str) {
+    use common::page_store as page;
+
+    page::put_organisation(
+        home,
+        account,
+        organization,
+        vec![
+            json!({"id": "cloud1", "name": name, "createdAt": 1, "lastUsedAt": 1,
+            "target": {"kind": "cloud", "environmentId": "e1"}}),
+        ],
+    );
 }
 
 #[cfg(unix)]
@@ -1958,6 +1970,197 @@ fn claude_sync_decide_refuses_when_a_cloud_name_comes_between_its_two_reads() {
     let expect = format!("env:api={}", fingerprint(&home, "env:api"));
     let (body, code) = decide_json(&home, &["--use", &pick, "--expect", &expect, "-y"]);
     assert_eq!(code, 0, "{body:#}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sync_renames_a_copy_whose_old_name_a_cloud_environment_took_meanwhile() {
+    use common::page_store as page;
+
+    let home = claude_home::Home::new();
+    two_accounts(&home);
+    page::create(
+        &home,
+        &[
+            (ACCOUNT_A, vec![page::local("a1", "Cloud", "/work/a", 1000)]),
+            (ACCOUNT_B, vec![page::local("b1", "Cloud", "/work/a", 1000)]),
+        ],
+    );
+    let tools = Tools::new(None, Some(home.rt.clone()));
+    ok(&tools, &["claude", "sync", "--json", "-y"]);
+    cloud_api_named(&home, ACCOUNT_B, "org-b", "Cloud");
+    page::rename(&home, ACCOUNT_A, "Cloud", "Local");
+    // The rename ends the clash in B, so the app takes B's new list.
+    ok(&tools, &["claude", "sync", "--json", "-y"]);
+    assert_eq!(page::names(&home, ACCOUNT_B), ["Local"]);
+    let body = ok(&tools, &["claude", "sync", "items", "work", "--json"]);
+    let keys: Vec<&str> = body["results"][0]["data"]["profiles"][0]["environments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, ["env:local"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_list_the_app_would_refuse_stops_the_whole_write_and_says_why() {
+    use common::page_store as page;
+
+    let home = claude_home::Home::new();
+    api_differs_with_c(&home, true, true);
+    // C holds Docs of its own, and a cloud environment of that name.
+    page::add(
+        &home,
+        ACCOUNT_C,
+        page::local("c9", "Docs", "/work/docs", 10),
+    );
+    cloud_api_named(&home, ACCOUNT_C, "org-c", "Docs");
+    let store = page::dir(&home).display().to_string();
+    let lists = |home: &claude_home::Home| {
+        whole_home(home)
+            .into_iter()
+            .filter(|(path, _)| path.starts_with(&store))
+            .collect::<Vec<_>>()
+    };
+    let before = lists(&home);
+    let pick = format!("env:api={ACCOUNT_A}");
+    let (dry, code) = decide_json(&home, &["--use", &pick, "-n"]);
+    assert_eq!(code, 0, "{dry:#}");
+    let (body, code) = decide_json(&home, &["--use", &pick, "-y"]);
+    assert_eq!(code, 0, "{body:#}");
+    let refusal = format!(
+        "environments were not changed: Account {ACCOUNT_C} would get two environments named \"Docs\" (names ignore case and outer spaces)."
+    );
+    for answer in [&dry, &body] {
+        let data = &answer["results"][0]["data"];
+        assert!(
+            data["warnings"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(refusal)),
+            "{data:#}"
+        );
+    }
+    // Nothing is written for any account, also not for B, whose list the app would take.
+    assert_eq!(
+        page::preset(&home, ACCOUNT_B, "Api").unwrap()["target"]["cwd"],
+        "/work/b"
+    );
+    assert!(page::preset(&home, ACCOUNT_C, "Api").is_none());
+    assert!(lists(&home) == before);
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_sync_decide_refuses_when_only_the_records_of_a_choice_change() {
+    let home = claude_home::Home::new();
+    api_differs(&home);
+    let choices = every_choice(&home);
+    let path = chatkeep::claude::sync::environments_path(&home.rt.layout.chatkeep_home);
+    shown_api_goes_stale(&home, || {
+        // Api changed along with another environment once: keeping its versions apart now
+        // also takes that off the record. Nothing else any choice does changes.
+        let mut records: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        records["work"]["touched"] = json!({"env:api": ["model"]});
+        fs::write(&path, records.to_string()).unwrap();
+        assert_eq!(every_choice(&home), choices);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_sync_decide_refuses_when_a_folder_value_a_pick_replaces_changes() {
+    use common::page_store as page;
+
+    let home = claude_home::Home::new();
+    api_differs(&home);
+    // B keeps a model for /work/a with no environment of its own there; a pick of A's Api
+    // starts there in B and takes that model away.
+    shown_api_goes_stale(&home, || {
+        page::edit(&home, ACCOUNT_B, |state| {
+            state["placeDefaults"]["local::/work/a"] = json!({"modelId": "opus"});
+        });
+    });
+}
+
+/// A has two organizations in profile `work`, named in this order: `A/zz-second`,
+/// `B/org-b`, `A/org-a`. A and B hold Api differently.
+#[cfg(unix)]
+fn api_differs_with_a_named_twice(home: &claude_home::Home) {
+    use common::page_store as page;
+
+    let app = home.folder("app");
+    home.session(&app, claude_home::SESSION);
+    home.desktop_entry(ACCOUNT_A, "org-a", "one", claude_home::SESSION, &app);
+    home.desktop_entry(ACCOUNT_A, "zz-second", "one-b", claude_home::SESSION, &app);
+    home.desktop_entry(ACCOUNT_B, "org-b", "two", claude_home::SESSION, &app);
+    home.signed_in(ACCOUNT_B);
+    page::create(
+        home,
+        &[
+            (ACCOUNT_A, vec![page::local("a1", "Api", "/work/a", 3000)]),
+            (ACCOUNT_B, vec![page::local("b1", "Api", "/work/b", 2000)]),
+        ],
+    );
+    let members: Vec<String> = vec![
+        format!("{ACCOUNT_A}/zz-second"),
+        format!("{ACCOUNT_B}/org-b"),
+        format!("{ACCOUNT_A}/org-a"),
+    ];
+    chatkeep::claude::sync::set_profile(&home.rt, "work", &members).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn members_of_an_account_keep_the_order_the_profile_names_them_in() {
+    let home = claude_home::Home::new();
+    api_differs_with_a_named_twice(&home);
+    let (a_first, a_then) = (
+        format!("{ACCOUNT_A}/zz-second"),
+        format!("{ACCOUNT_A}/org-a"),
+    );
+    let shown = conflicts(&home);
+    assert_eq!(
+        shown[0]["versions"][0]["accounts"],
+        json!([a_first, a_then])
+    );
+    let (body, code) = decide_json(&home, &["--keep-apart", "env:api", "-y"]);
+    assert_eq!(code, 0, "{body:#}");
+    // Kept apart: one line per account, under its first member.
+    let tools = Tools::new(None, Some(home.rt.clone()));
+    let body = ok(&tools, &["claude", "sync", "log", "--json"]);
+    let kept: Vec<&str> = body["results"][0]["data"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["action"] == "keep")
+        .map(|entry| entry["account"].as_str().unwrap())
+        .collect();
+    assert_eq!(kept, [a_first.as_str(), &format!("{ACCOUNT_B}/org-b")]);
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_sync_decide_refuses_when_an_account_a_pick_reaches_nears_the_size_the_app_keeps() {
+    use common::page_store as page;
+
+    let home = claude_home::Home::new();
+    api_differs_with_c(&home, true, true);
+    // C's stored environments grow to just below what the app keeps per account: the store
+    // would then refuse a pick that adds Api to C, and with it the whole write.
+    shown_api_goes_stale(&home, || {
+        page::edit(&home, ACCOUNT_C, |state| {
+            state["padding"] =
+                json!("x".repeat(chatkeep::claude::environments::MAX_JSON_BYTES - 200));
+        });
+    });
+    assert!(page::preset(&home, ACCOUNT_C, "Api").is_none());
+    assert_eq!(
+        page::preset(&home, ACCOUNT_B, "Api").unwrap()["target"]["cwd"],
+        "/work/b"
+    );
 }
 
 /// What a dry run of every choice about env:api answers now: a pick of each version, and
