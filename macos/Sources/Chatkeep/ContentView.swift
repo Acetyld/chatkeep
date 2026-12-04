@@ -14,6 +14,9 @@ struct ContentView: View {
             detail
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .navigationTitle(app.screen.title)
+                // No band behind the toolbar and no line under it: with a table below, the
+                // band ended in hard edges against the sidebar.
+                .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         }
         .navigationSplitViewStyle(.balanced)
         .environment(app)
