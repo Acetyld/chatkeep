@@ -35,7 +35,16 @@ public struct AccountLabels: Sendable {
         guard let (account, organization) = Self.split(member),
               let index = organizations[account]?.firstIndex(of: organization)
         else { return base }
-        return "\(base) (organization \(index + 1))"
+        return "\(Self.withoutOrganizationID(base)) (organization \(index + 1))"
+    }
+
+    /// The tool tells the organizations of one account apart by the start of their id, as in
+    /// `Work (org 3ab1ac9b)`. The app numbers them instead, so that part goes.
+    static func withoutOrganizationID(_ label: String) -> String {
+        guard label.hasSuffix(")"), let open = label.range(of: " (org ", options: .backwards) else { return label }
+        let id = label[open.upperBound...].dropLast()
+        guard !id.isEmpty, id.allSatisfy(\.isHexDigit) else { return label }
+        return String(label[..<open.lowerBound])
     }
 
     private static func split(_ member: String) -> (String, String)? {
@@ -59,9 +68,17 @@ public final class KnownMembers {
         sources.append(source)
     }
 
+    /// The labels of the members known now. A table asks for them once per account per row, so
+    /// they are only worked out again when the members changed.
     public var labels: AccountLabels {
-        AccountLabels(members: sources.flatMap { $0() })
+        let members = sources.flatMap { $0() }
+        if let last, last.members == members { return last.labels }
+        let labels = AccountLabels(members: members)
+        last = (members, labels)
+        return labels
     }
+
+    private var last: (members: [String], labels: AccountLabels)?
 }
 
 /// One run at a time, such as a save that Return and a click could both start.

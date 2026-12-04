@@ -151,6 +151,11 @@ final class AppModel {
         accounts.knownMembers = known
         activity = ActivityModel(runner: runner)
         maintenance = MaintenanceModel(runner: runner)
+        // `-startScreen chats` on the command line opens the window on that screen.
+        if let name = UserDefaults.standard.string(forKey: "startScreen"),
+           let start = Screen.allCases.first(where: { "\($0)" == name }) {
+            screen = start
+        }
     }
 
     /// What the badges in the sidebar count.

@@ -224,3 +224,20 @@ struct KnownMembersTests {
         #expect(first.labels.label("Work", member: "a/alpha") == second.labels.label("Work", member: "a/alpha"))
     }
 }
+
+@Suite("Labels the tool already told apart")
+struct ToolLabelTests {
+    @Test("The start of an organization id the tool added makes way for the number")
+    func theOrganizationIDGoes() {
+        let labels = AccountLabels(members: ["a/3ab1ac9b-1", "a/c4c4271d-2"])
+        #expect(labels.label("Work (org 3ab1ac9b)", member: "a/3ab1ac9b-1") == "Work (organization 1)")
+        #expect(labels.label("Work (org c4c4271d)", member: "a/c4c4271d-2") == "Work (organization 2)")
+    }
+
+    @Test("A name that only looks like it is kept")
+    func otherBracketsStay() {
+        #expect(AccountLabels.withoutOrganizationID("Work (org chart)") == "Work (org chart)")
+        #expect(AccountLabels.withoutOrganizationID("Work (team)") == "Work (team)")
+        #expect(AccountLabels.withoutOrganizationID("Work") == "Work")
+    }
+}

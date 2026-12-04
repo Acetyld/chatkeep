@@ -42,10 +42,23 @@ struct NoticeBanner<Action: View>: View {
     @ViewBuilder var action: () -> Action
 
     var body: some View {
-        NoticeRow(kind: kind, title: title, text: text, action: action)
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .chatkeepGlass(in: RoundedRectangle(cornerRadius: 16))
+        // A slim strip in the color of its kind: the title and its sentence on one line where
+        // they fit, two at most, so a notice never pushes the list far down.
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: kind.symbol)
+                .foregroundStyle(kind.color)
+                .accessibilityHidden(true)
+            (Text(title).fontWeight(.semibold) + Text(text.isEmpty ? "" : "  \(text)").foregroundStyle(.secondary))
+                .lineLimit(2)
+                .help(text.isEmpty ? title : "\(title)\n\(text)")
+            Spacer(minLength: 8)
+            action()
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(kind.color.opacity(kind == .wait ? 0.07 : 0.10), in: RoundedRectangle(cornerRadius: 10))
     }
 }
 
@@ -66,11 +79,9 @@ struct NoticeRow<Action: View>: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .fontWeight(.semibold)
-                    .fixedSize(horizontal: false, vertical: true)
                 if !text.isEmpty {
                     Text(text)
                         .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                 }
             }
@@ -128,39 +139,41 @@ struct BannerStack<Content: View>: View {
     @ViewBuilder var content: () -> Content
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 6) {
             content()
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 4)
-        .padding(.bottom, 12)
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
     }
 }
 
-/// The title of a screen in the toolbar with its explanation behind a question mark, so no line
-/// of help stands under it. The window keeps its own title for the Window menu.
-struct PageTitle: ToolbarContent {
+/// The explanation of a screen behind a question mark in the toolbar, next to the window's own
+/// title, so no line of help stands under it. The title itself stays the window's: taking it out
+/// of the toolbar made the toolbar collapse and pushed the tools of the screen to the wrong end.
+struct PageHelp: ToolbarContent {
     let title: String
     let help: String
 
     var body: some ToolbarContent {
-        ToolbarItem(placement: .navigation) {
-            HStack(spacing: 6) {
-                Text(title)
-                    .font(.headline)
-                    .accessibilityAddTraits(.isHeader)
-                HelpTip(text: help)
-            }
-            .fixedSize()
+        if #available(macOS 26, *) {
+            ToolbarItem(placement: .navigation) { tip }
+                .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .navigation) { tip }
         }
+    }
+
+    private var tip: some View {
+        HelpTip(text: help)
+            .accessibilityLabel("About \(title)")
     }
 }
 
 extension View {
-    /// Shows the screen's title with a question mark after it, in place of the plain title.
+    /// Adds the question mark that explains the screen to its toolbar.
     func pageTitle(_ title: String, help: String) -> some View {
-        toolbar(removing: .title)
-            .toolbar { PageTitle(title: title, help: help) }
+        toolbar { PageHelp(title: title, help: help) }
     }
 }
 
