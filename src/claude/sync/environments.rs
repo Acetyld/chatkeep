@@ -2314,6 +2314,11 @@ mod tests {
         let mut agreed = api_conflict();
         agreed.agreed_before = true;
         changes.push(("agreed_before", agreed));
+        // The title is the name as the version used last spells it, so a change of it alone
+        // comes with a change of that version; still, it is what the entry shows first.
+        let mut title = api_conflict();
+        title.title = "API".to_string();
+        changes.push(("title", title));
         for (what, changed) in changes {
             assert_ne!(changed.shown(), one, "{what}");
         }

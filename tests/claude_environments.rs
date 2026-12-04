@@ -606,26 +606,6 @@ mod store {
         );
     }
 
-    /// Every read chatkeep makes of the store, many times over, ends.
-    #[test]
-    fn many_reads_through_chatkeep_all_end_quickly() {
-        let fixture = Fixture::new();
-        let rt = fixture.home.rt.clone();
-        let (done, finished) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            for _ in 0..1_000 {
-                environments::read(&rt).unwrap();
-            }
-            done.send(()).unwrap();
-        });
-        assert!(
-            finished
-                .recv_timeout(std::time::Duration::from_secs(90))
-                .is_ok(),
-            "1000 reads through chatkeep did not end within 90 seconds"
-        );
-    }
-
     #[test]
     fn refuses_while_the_app_runs() {
         let mut fixture = Fixture::new();

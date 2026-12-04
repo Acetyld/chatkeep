@@ -20,9 +20,7 @@
                 "key": "70aa11bb-0000-4000-8000-000000000070",
                 "title": "Plan the release",
                 "status": "waits",
-                "waits": [
-                  "app_open"
-                ],
+                "waits": ["app_open"],
                 "changed_at": "2026-12-02T09:14:03Z",
                 "accounts": [
                   {
@@ -98,10 +96,7 @@
                 "key": "74aa11bb-0000-4000-8000-000000000074",
                 "title": "Fix flaky cart test",
                 "status": "waits",
-                "waits": [
-                  "chat_held",
-                  "app_open"
-                ],
+                "waits": ["chat_held", "app_open"],
                 "changed_at": "2026-12-02T09:14:03Z",
                 "accounts": [
                   {
@@ -120,9 +115,7 @@
                 "key": "75aa11bb-0000-4000-8000-000000000075",
                 "title": "Webhook retries",
                 "status": "waits",
-                "waits": [
-                  "new_reason"
-                ],
+                "waits": ["new_reason"],
                 "changed_at": "2026-12-02T09:14:03Z",
                 "accounts": [
                   {
@@ -277,9 +270,7 @@
                   "name": "Api",
                   "target": "local",
                   "cwd": "/Users/me/projects/api",
-                  "folders": [
-                    "/Users/me/projects/web"
-                  ],
+                  "folders": ["/Users/me/projects/web"],
                   "folder_settings": {},
                   "model": "claude-opus-4-5",
                   "effort": "high",
@@ -294,9 +285,7 @@
                 "key": "env:infra",
                 "title": "infra review",
                 "status": "waits",
-                "waits": [
-                  "environments"
-                ],
+                "waits": ["environments"],
                 "changed_at": null,
                 "accounts": [
                   {
@@ -312,9 +301,7 @@
                   "name": "infra review",
                   "target": "local",
                   "cwd": "/Users/me/projects/api",
-                  "folders": [
-                    "/Users/me/projects/web"
-                  ],
+                  "folders": ["/Users/me/projects/web"],
                   "folder_settings": {},
                   "model": "claude-opus-4-5",
                   "effort": "high",
@@ -345,9 +332,7 @@
                   "name": "notes",
                   "target": "local",
                   "cwd": "/Users/me/projects/api",
-                  "folders": [
-                    "/Users/me/projects/web"
-                  ],
+                  "folders": ["/Users/me/projects/web"],
                   "folder_settings": {},
                   "model": "claude-opus-4-5",
                   "effort": "high",

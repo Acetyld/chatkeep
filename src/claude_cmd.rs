@@ -732,24 +732,35 @@ const CONFLICT_HEADERS: [&str; 6] = [
     "choosing one also changes",
 ];
 
-/// Ask a person at a terminal what to do with each environment whose accounts hold
-/// different versions: use one of them, keep them apart, or decide later.
-fn ask_about_conflicts(
-    name: &str,
-    conflicts: &[sync::Conflict],
-) -> Result<Vec<(String, sync::Resolution)>> {
-    let mut resolutions = Vec::new();
-    for conflict in conflicts {
-        print!(
-            "{}",
+/// The table a terminal shows before it asks about each environment whose accounts hold
+/// different versions in profile `name`, in the order of `plan.conflicts`. It names what
+/// each pick changes along, so that is worked out first.
+pub fn conflict_questions(plan: &mut sync::Plan, name: &str) -> Vec<String> {
+    plan.examine(None);
+    plan.conflicts
+        .iter()
+        .map(|conflict| {
             validation(
                 Theme::stdout(),
                 &format!("Environment {} differs in {name}", conflict.title),
                 &CONFLICT_HEADERS,
                 &conflict_rows(std::slice::from_ref(conflict)),
-                &[]
+                &[],
             )
-        );
+        })
+        .collect()
+}
+
+/// Ask a person at a terminal what to do with each environment whose accounts hold
+/// different versions: use one of them, keep them apart, or decide later. `tables` are
+/// what [`conflict_questions`] shows for each.
+fn ask_about_conflicts(
+    conflicts: &[sync::Conflict],
+    tables: &[String],
+) -> Result<Vec<(String, sync::Resolution)>> {
+    let mut resolutions = Vec::new();
+    for (conflict, table) in conflicts.iter().zip(tables) {
+        print!("{table}");
         let mut items: Vec<String> = (1..=conflict.versions.len())
             .map(|number| format!("Use version {number} for every account"))
             .collect();
@@ -819,9 +830,8 @@ fn run_sync(rt: &claude::Runtime, name: Option<&str>) -> Result<Outcome> {
         }
         let mut done = sync::execute(rt, &plan, remove, "manual")?;
         if !plan.conflicts.is_empty() && rt.interactive && !rt.dry_run {
-            // Each question names what that pick changes along.
-            plan.examine(None);
-            let resolutions = ask_about_conflicts(&name, &plan.conflicts)?;
+            let tables = conflict_questions(&mut plan, &name);
+            let resolutions = ask_about_conflicts(&plan.conflicts, &tables)?;
             if !resolutions.is_empty() {
                 let decided = sync::decide_with(rt, &name, &[], &resolutions)?;
                 // The sync said how many environments differ; what is left is the ones that

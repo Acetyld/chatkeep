@@ -3379,6 +3379,55 @@ mod environments {
         );
     }
 
+    /// Api in A and Other in B start in one folder with another model: picking either
+    /// changes the other along.
+    fn api_and_other_share_a_folder(home: &Home) {
+        setup(
+            home,
+            vec![api("a1", "/work", 3000)],
+            vec![page::local("b1", "Other", "/work", 2000)],
+        );
+        page::set_model(home, A, "/work", "opus");
+        page::set_model(home, B, "/work", "sonnet");
+        run(home, false);
+    }
+
+    /// The row of the environment with key `key` in a table of conflicts, as one line.
+    fn row_of<'a>(table: &'a str, key: &str) -> &'a str {
+        table
+            .lines()
+            .find(|line| line.contains(key))
+            .unwrap_or_else(|| panic!("no row for {key}: {table}"))
+    }
+
+    #[test]
+    fn the_terminal_names_what_a_pick_changes_along_when_it_shows_what_waits() {
+        let home = Home::new();
+        api_and_other_share_a_folder(&home);
+        let text = pending_text(&home);
+        assert!(row_of(&text, "env:api").contains("Other"), "{text}");
+        assert!(row_of(&text, "env:other").contains("Api"), "{text}");
+    }
+
+    #[test]
+    fn the_terminal_names_what_a_pick_changes_along_when_a_sync_asks_about_it() {
+        let home = Home::new();
+        api_and_other_share_a_folder(&home);
+        let mut plan = planned(&home);
+        let tables = chatkeep::claude_cmd::conflict_questions(&mut plan, "work");
+        assert_eq!(tables.len(), 2);
+        assert!(
+            row_of(&tables[0], "env:api").contains("Other"),
+            "{}",
+            tables[0]
+        );
+        assert!(
+            row_of(&tables[1], "env:other").contains("Api"),
+            "{}",
+            tables[1]
+        );
+    }
+
     #[test]
     fn a_copy_that_would_change_another_environment_in_the_same_folder_waits_for_a_choice() {
         let home = Home::new();

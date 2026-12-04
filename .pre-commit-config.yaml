@@ -1,3 +1,7 @@
+# vendor/ holds a crate's published source as it is (see vendor/*/CHATKEEP.md): no hook
+# touches it.
+exclude: "^vendor/"
+
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
