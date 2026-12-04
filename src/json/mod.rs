@@ -22,7 +22,7 @@ use crate::cli::{
 };
 use crate::engine::{self, CursorRunning, CursorRunningHint, append_history, record_history};
 use crate::queue_cmd::{self, ClapParseError};
-use crate::ui::{self, ColorMode, Hinted, Lacking};
+use crate::ui::{self, ColorMode, Hinted, Lacking, Reasoned};
 
 /// Exit code of a command a tool that is still open stopped, as without `--json`.
 const BLOCKED: i32 = 75;
@@ -189,6 +189,7 @@ fn error_body(
     message: &str,
     hint: Option<&str>,
     queue_args: Option<Vec<String>>,
+    reason: Option<&str>,
     done: &[Part],
 ) -> Value {
     json!({
@@ -199,6 +200,7 @@ fn error_body(
             "message": message,
             "hint": hint,
             "queue_args": queue_args,
+            "reason": reason,
         },
         "results": done.iter().map(Part::value).collect::<Vec<_>>(),
     })
@@ -212,6 +214,7 @@ fn refuse(name: Option<&str>, refusal: Refusal) -> Response {
             refusal.kind,
             &refusal.message,
             refusal.hint.as_deref(),
+            None,
             None,
             &[],
         ),
@@ -276,6 +279,7 @@ fn failure(name: Option<&str>, err: &anyhow::Error, argv: &[String], done: Vec<P
                 &message,
                 Some(&hint),
                 queue_args,
+                None,
                 &done,
             ),
             code: BLOCKED,
@@ -291,6 +295,7 @@ fn failure(name: Option<&str>, err: &anyhow::Error, argv: &[String], done: Vec<P
                 &message,
                 Some(&report.hint),
                 queue_args,
+                None,
                 &done,
             ),
             code: BLOCKED,
@@ -308,6 +313,7 @@ fn failure(name: Option<&str>, err: &anyhow::Error, argv: &[String], done: Vec<P
                 &refusal.message,
                 refusal.hint.as_deref(),
                 None,
+                None,
                 &done,
             ),
             code: USAGE,
@@ -318,6 +324,10 @@ fn failure(name: Option<&str>, err: &anyhow::Error, argv: &[String], done: Vec<P
         Some(Lacking::Confirmation) => "needs_confirmation",
         None => "failed",
     };
+    let reason = err
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<Reasoned>())
+        .map(|reasoned| reasoned.reason);
     Response {
         body: error_body(
             name,
@@ -325,6 +335,7 @@ fn failure(name: Option<&str>, err: &anyhow::Error, argv: &[String], done: Vec<P
             &message,
             hinted.map(|hinted| hinted.hint.as_str()),
             None,
+            reason,
             &done,
         ),
         code: 1,
@@ -381,6 +392,7 @@ pub fn label(command: &Command) -> String {
                 Some(SyncAction::Watch(_)) => &["claude", "sync", "watch"],
                 Some(SyncAction::Log(_)) => &["claude", "sync", "log"],
                 Some(SyncAction::Pending(_)) => &["claude", "sync", "pending"],
+                Some(SyncAction::Items(_)) => &["claude", "sync", "items"],
                 Some(SyncAction::Decide(_)) => &["claude", "sync", "decide"],
                 Some(SyncAction::RestoreEnvironments(_)) => {
                     &["claude", "sync", "restore-environments"]

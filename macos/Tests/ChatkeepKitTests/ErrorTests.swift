@@ -112,3 +112,29 @@ struct ErrorTests {
         }
     }
 }
+
+/// A hint shows only in plain words: one that holds a command line is left out.
+struct PlainHintTests {
+    @Test func aHintWithACommandLineIsLeftOut() {
+        func hint(_ text: String?) -> String? {
+            ChatkeepError(kind: .failed, message: "m", hint: text).plainHint
+        }
+        // Plain sentences stay, also when they name chatkeep.
+        for kept in [
+            "chatkeep only writes after it has confirmed that every Cursor instance is closed.",
+            "Quit the Claude app first.",
+            "chatkeep keeps a backup of every change it makes to the environments.",
+        ] {
+            #expect(hint(kept) == kept)
+        }
+        // A command line is left out.
+        for command in [
+            "Close Cursor, then run: chatkeep queue execute",
+            "Queue it with: mv -y -- /a /b",
+            "Chats deleted in one account wait for your decision: chatkeep claude sync pending shows them.",
+        ] {
+            #expect(hint(command) == nil)
+        }
+        #expect(hint(nil) == nil)
+    }
+}

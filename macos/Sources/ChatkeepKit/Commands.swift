@@ -194,6 +194,12 @@ public enum CLI {
         Command(Arguments(words: ["claude", "sync", "pending"], positionals: profile.map { [$0] } ?? []), changesData: false)
     }
 
+    /// Every chat, scheduled task and environment of one profile, or of every profile when
+    /// `profile` is `nil`, with where each stands.
+    public static func syncItems(profile: String? = nil) -> Command<SyncItems> {
+        Command(Arguments(words: ["claude", "sync", "items"], positionals: profile.map { [$0] } ?? []), changesData: false)
+    }
+
     public static func syncAutoStatus() -> Command<AutoSyncStatus> {
         Command(Arguments(words: ["claude", "sync", "auto", "status"]), changesData: false)
     }
@@ -318,19 +324,34 @@ public enum CLI {
     /// Carry out the decisions that wait in `profile`: for deleted items by their key (the chat
     /// id, `task:ID` or `env:NAME`), for environments that differ by their `env:` key. The keys go
     /// in `--option=key` form and in a fixed order, so the same decisions make the same command.
+    /// The app always names keys and accounts in full, so it passes `--exact`: anything that
+    /// matches nothing in full is an error and changes nothing.
     public static func decideSync(
         _ profile: String,
         decisions: [String: SyncDecision],
-        conflicts: [String: ConflictDecision] = [:]
+        conflicts: [String: ConflictDecision] = [:],
+        expect: [String: String] = [:]
     ) -> WriteCommand<Report> {
-        var options = SyncDecision.allCases.flatMap { decision in
+        var options = ["--exact"]
+        options += SyncDecision.allCases.flatMap { decision in
             decisions.filter { $0.value == decision }.keys.sorted().map { "--\(decision.rawValue)=\($0)" }
         }
         for (key, decision) in conflicts.sorted(by: { $0.key < $1.key }) {
             if case .use(let account) = decision { options.append("--use=\(key)=\(account)") }
         }
         options += conflicts.filter { $0.value == .keepApart }.keys.sorted().map { "--keep-apart=\($0)" }
+        // Each conflict as it was shown: the tool refuses with `conflict_changed` when it is not.
+        options += expect.sorted { $0.key < $1.key }.map { "--expect=\($0.key)=\($0.value)" }
         return WriteCommand(arguments: Arguments(words: ["claude", "sync", "decide"], options: options, positionals: [profile]))
+    }
+
+    /// `claude sync restore-environments`: put the newest backup of the Claude app's page
+    /// storage back, as it was before the last change Chatkeep made to the environments. The
+    /// preview says which backup it takes and when it was made.
+    /// With `backup`, the id a dry run gave, it puts back only that backup: when the newest is
+    /// another one by then, the tool refuses with `backup_changed` and changes nothing.
+    public static func restoreEnvironments(backup: String? = nil) -> WriteCommand<EnvironmentRestore> {
+        WriteCommand(arguments: Arguments(words: ["claude", "sync", "restore-environments"], options: backup.map { ["--backup", $0] } ?? []))
     }
 
     /// Create or replace a sync profile with exactly these accounts.

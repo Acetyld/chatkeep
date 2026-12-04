@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::SystemTime;
 
-use super::{Action, Kind, Profile, Seen, Step, differing, short};
+use super::{Action, Holding, Item, ItemAccount, Kind, Profile, Seen, Step, differing, short};
 use crate::engine::fsops::write_atomic;
 use crate::engine::journal::Journal;
 
@@ -293,6 +293,8 @@ pub struct TaskPlan {
     pub notes: Vec<String>,
     /// Per task the app would not take as it would be written, why it is not copied.
     pub refused: BTreeMap<String, String>,
+    /// Every task an account lists, with how each account holds it.
+    pub items: Vec<Item>,
 }
 
 /// The newest of the times the copies in `holders` have under `key`, with the copy's own text.
@@ -436,12 +438,20 @@ pub fn plan(
     // one: tasks wait until that record can be read.
     if let Some(why) = &profile.task_records_error {
         notes.push(format!("scheduled tasks left alone: {why}"));
+        let (files, unread) = read_all(listings);
         return TaskPlan {
             steps: Vec::new(),
             removals: Vec::new(),
             deleted: BTreeMap::new(),
             notes,
             refused: BTreeMap::new(),
+            items: items(
+                listings,
+                &files,
+                &unread,
+                &BTreeMap::new(),
+                Differing::Unplanned,
+            ),
         };
     }
     let mut files = Vec::new();
@@ -503,6 +513,11 @@ pub fn plan(
     let mut removals = Vec::new();
     let mut deleted = BTreeMap::new();
     let mut refused = BTreeMap::new();
+    // Per task, the account whose copy the other accounts are to hold.
+    let mut winners: BTreeMap<&str, &str> = BTreeMap::new();
+    // Per task, the accounts whose copy is not the one the others are to hold, and that the
+    // plan leaves as it is: a list the app cannot read, or a copy the app would not take.
+    let mut held_back: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let now = Utc::now();
     for id in ids {
         let chat = key(id);
@@ -637,6 +652,7 @@ pub fn plan(
             continue;
         };
         let won = &winner.tasks[id];
+        winners.insert(id.as_str(), winner.account.as_str());
         // The newest last run goes everywhere, with the scheduled run of the copy that counts
         // as run last: after a run started by hand, that copy has no scheduled run, and an
         // older one put back would count runs as missed again. The app keeps run times when a
@@ -679,8 +695,7 @@ pub fn plan(
             _ => stamp.clone(),
         };
         for file in &files {
-            // Nothing is added to or changed in a list the app cannot read.
-            if file.broken.is_some() || deleted_in.contains(&file.account.as_str()) {
+            if deleted_in.contains(&file.account.as_str()) {
                 continue;
             }
             if runs_import(file) && !file.tasks.contains_key(id) {
@@ -729,6 +744,22 @@ pub fn plan(
                 Some(own) => (Action::Update, differing(own, &target)),
                 None => (Action::Add, Vec::new()),
             };
+            // A copy that stays as it is, though it is not the one the others hold, in what
+            // every account has to agree on. Run times are no such difference: they are
+            // judged as everywhere else in the sync, in the shared form.
+            let mut hold_back = |account: &str| {
+                if own.is_some_and(|own| shared(own) != shared(&target)) {
+                    held_back
+                        .entry(chat.clone())
+                        .or_default()
+                        .insert(account.to_string());
+                }
+            };
+            // Nothing is added to or changed in a list the app cannot read.
+            if file.broken.is_some() {
+                hold_back(&file.account);
+                continue;
+            }
             if let Some(field) = rejected(&target) {
                 refused.entry(chat.clone()).or_insert_with(|| {
                     format!(
@@ -736,6 +767,7 @@ pub fn plan(
                         title(&target, id)
                     )
                 });
+                hold_back(&file.account);
                 continue;
             }
             steps.push(Step {
@@ -760,13 +792,147 @@ pub fn plan(
             });
         }
     }
+    let items = items(
+        listings,
+        &files,
+        &unread,
+        &winners,
+        Differing::Planned(&held_back),
+    );
     TaskPlan {
         steps,
         removals,
         deleted,
         notes,
         refused,
+        items,
     }
+}
+
+/// Every account's task list, and the accounts whose list cannot be read.
+fn read_all(listings: &[(String, PathBuf)]) -> (Vec<TaskFile>, Vec<&str>) {
+    let mut files = Vec::new();
+    let mut unread = Vec::new();
+    for (account, dir) in listings {
+        match read(account, dir) {
+            Ok(file) => files.push(file),
+            Err(_) => unread.push(account.as_str()),
+        }
+    }
+    (files, unread)
+}
+
+/// Which copies of a task count as another version than the one shown.
+enum Differing<'a> {
+    /// The plan was made: per task, the accounts whose copy it leaves as it is though the
+    /// others are to hold another one. Every other copy is, or is made, the one shown.
+    Planned(&'a BTreeMap<String, BTreeSet<String>>),
+    /// No plan was made (what chatkeep records about tasks cannot be read), so every task is
+    /// left as it is: a copy that is not the one shown, in what the accounts have to agree
+    /// on, differs.
+    Unplanned,
+}
+
+/// Every task of `files`, with how each member of `listings` holds it. The copy shown is the
+/// one of `winners` for a task the plan brings in step, and otherwise the copy in the list
+/// that changed last, as the plan picks one when nothing else decides.
+fn items(
+    listings: &[(String, PathBuf)],
+    files: &[TaskFile],
+    unread: &[&str],
+    winners: &BTreeMap<&str, &str>,
+    differing: Differing,
+) -> Vec<Item> {
+    let labels: BTreeSet<&str> = listings.iter().map(|(label, _)| label.as_str()).collect();
+    let file_of = |account: &str| files.iter().find(|file| file.account == account);
+    // Per account, the tasks it runs as the app's own import, by the id of the original.
+    let imports = |file: &TaskFile, original: &str| {
+        file.tasks
+            .values()
+            .any(|task| imported_from(task, &labels) == Some(original))
+    };
+    let ids: BTreeSet<&String> = files.iter().flat_map(|file| file.tasks.keys()).collect();
+    let mut found = Vec::new();
+    for id in ids {
+        let holders: Vec<&TaskFile> = files
+            .iter()
+            .filter(|file| file.tasks.contains_key(id))
+            .collect();
+        let shown = winners
+            .get(id.as_str())
+            .and_then(|account| file_of(account))
+            .filter(|file| file.tasks.contains_key(id))
+            .or_else(|| {
+                holders.iter().copied().max_by(|a, b| {
+                    a.modified
+                        .cmp(&b.modified)
+                        .then_with(|| b.account.cmp(&a.account))
+                })
+            });
+        let Some(shown) = shown else {
+            continue;
+        };
+        let copy = &shown.tasks[id];
+        let accounts = listings
+            .iter()
+            .map(|(account, _)| {
+                // The app reads a list with a task it rejects as empty, so what such a list
+                // holds is not known any more than of a list that cannot be read at all.
+                let file = file_of(account)
+                    .filter(|_| !unread.contains(&account.as_str()))
+                    .filter(|file| file.broken.is_none());
+                let Some(file) = file else {
+                    return ItemAccount::holding(account, Holding::Unknown);
+                };
+                match file.tasks.get(id) {
+                    Some(own) => {
+                        let differs = match &differing {
+                            Differing::Planned(held_back) => held_back
+                                .get(&key(id))
+                                .is_some_and(|accounts| accounts.contains(account)),
+                            Differing::Unplanned => shared(own) != shared(copy),
+                        };
+                        ItemAccount {
+                            enabled: own.get("enabled").and_then(Value::as_bool),
+                            cloud_linked: in_cloud(own),
+                            ..ItemAccount::holding(
+                                account,
+                                if differs {
+                                    Holding::Differs
+                                } else {
+                                    Holding::Listed
+                                },
+                            )
+                        }
+                    }
+                    None if imports(file, id) => ItemAccount::holding(account, Holding::Imported),
+                    None => ItemAccount::holding(account, Holding::Missing),
+                }
+            })
+            .collect();
+        let mut item = Item::found(Kind::Task, key(id), title(copy, id), accounts);
+        item.cron = copy
+            .get("cronExpression")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        item.fire_at = copy.get("fireAt").and_then(|value| {
+            value.as_i64().or_else(|| {
+                value
+                    .as_f64()
+                    .filter(|at| at.is_finite())
+                    .map(|at| at as i64)
+            })
+        });
+        item.enabled = copy.get("enabled").and_then(Value::as_bool);
+        item.last_run = newest(&holders, id, "lastRunAt")
+            .and_then(|(_, value)| value.as_str().map(str::to_string));
+        item.imported_from = holders
+            .iter()
+            .find_map(|file| imported_from(&file.tasks[id], &labels))
+            .map(key);
+        found.push(item);
+    }
+    found
 }
 
 /// The copy of task `id` the app uses in `list`: the last one, when it is named twice.

@@ -3,38 +3,19 @@ import SwiftUI
 
 @Observable
 final class AccountsModel {
-    enum Tab: String, CaseIterable, Identifiable {
-        case accounts
-        case profiles
-        case log
-
-        var id: Self { self }
-
-        var title: String {
-            switch self {
-            case .accounts: "Accounts"
-            case .profiles: "Sync Profiles"
-            case .log: "Sync Log"
-            }
-        }
-    }
-
     let runner: ChatkeepRunner
-    var tab = Tab.accounts
     var selection: Account.ID?
     let list = Loadable<AccountList>()
     let profiles = Loadable<SyncProfiles>()
-    let log = Loadable<SyncLog>()
     let auto = Loadable<AutoSyncStatus>()
     /// What waits for a decision: items one account deleted while another still lists them, and
     /// environments that differ between accounts. Read for the sidebar badge too, so before this
     /// page is opened.
     let pending = Loadable<SyncPending>()
     private(set) var isSwitchingAuto = false
-    /// The account whose name is being edited, and the name typed so far. Kept here so the
-    /// menu bar can start it as well as the page.
+    /// The account whose name is being edited. Kept here so the menu bar can start it as well
+    /// as the page.
     var renaming: Account?
-    var newName = ""
     var actionError: ChatkeepError?
 
     init(runner: ChatkeepRunner) {
@@ -42,12 +23,20 @@ final class AccountsModel {
     }
 
     func loadAll() {
-        list.load(CLI.accounts(), with: runner) { $0.data }
+        loadList()
         profiles.load(CLI.syncProfiles(), with: runner) { $0.data }
-        log.load(CLI.syncLog(last: 200), with: runner) { $0.data }
         loadAuto()
         loadPending()
     }
+
+    /// The accounts and what the Claude app has open, read again so the Claude App column and the
+    /// To Do cards follow the app.
+    func loadList() {
+        list.load(CLI.accounts(), with: runner) { $0.data }
+    }
+
+    /// What the Claude app has open; `nil` until the list is read, and from an older tool.
+    var app: AccountList.App? { list.value?.app }
 
     func loadPending() {
         pending.load(CLI.syncPending(), with: runner) { $0.data }
@@ -81,6 +70,11 @@ final class AccountsModel {
         pendingProfile(profile)?.error
     }
 
+    /// The profiles whose waiting items could not be read, with why.
+    var unreadProfiles: [(name: String, error: String)] {
+        (pending.value?.profiles ?? []).compactMap { profile in profile.error.map { (profile.name, $0) } }
+    }
+
     /// Every deleted item that waits, over every profile.
     var allPending: [SyncPending.Chat] {
         (pending.value?.profiles ?? []).flatMap(\.chats)
@@ -107,20 +101,83 @@ final class AccountsModel {
 
     var accounts: [Account] { list.value?.accounts ?? [] }
     var selectedAccount: Account? { accounts.first { $0.id == selection } }
+    var profileList: [SyncProfiles.Profile] { profiles.value?.profiles ?? [] }
 
-    /// The best name for an `account/organization` value, as the accounts list shows it.
+    /// The profiles an account syncs in.
+    func profileNames(for member: String) -> [String] {
+        profiles.value?.names(containing: member) ?? []
+    }
+
+    /// Every `account/organization` any loaded list knows, set up by `AppModel`: the one set
+    /// every screen numbers organizations from.
+    var knownMembers = KnownMembers()
+
+    /// The best name for an `account/organization` value, as the accounts list shows it, with
+    /// the organization in words where one account has several: the label every screen shows.
     func label(for member: String?) -> String {
         guard let member else { return "" }
-        if let account = accounts.first(where: { $0.member == member }) { return account.label }
-        // The accounts list loads with this page; the profiles know the same names.
-        let members = (profiles.value?.profiles ?? []).flatMap(\.accounts)
-        return members.first { $0.member == member }?.label ?? Format.shortID(member)
+        let base: String
+        if let account = accounts.first(where: { $0.member == member }) {
+            base = account.label
+        } else {
+            // The accounts list loads with this page; the profiles know the same names.
+            let members = profileList.flatMap(\.accounts)
+            base = members.first { $0.member == member }?.label ?? Format.shortID(member)
+        }
+        return knownMembers.labels.label(base, member: member)
     }
 
     /// Several accounts in a sentence: `Work`, `Work and Personal`.
     func labels(for members: [String]) -> String {
         members.map { label(for: $0) }.formatted(.list(type: .and))
     }
+
+    /// Several accounts in a sentence, two by name and the rest counted: `Work, Acme team and
+    /// 4 more`.
+    func shortLabels(for members: [String]) -> String {
+        NameList.sentence(members.map { label(for: $0) })
+    }
+
+    // MARK: - Why an action cannot run now, for its tooltip; `nil` when it can
+
+    var nameProblem: String? {
+        selectedAccount == nil ? "Select an account in the list first." : nil
+    }
+
+    /// Name Account and Show Chat List in Finder in the menu bar: they act on the account
+    /// selected on the Accounts screen.
+    func menuAccountProblem(screen: Screen) -> String? {
+        screen == .accounts ? nameProblem : "Open Accounts and select an account first."
+    }
+
+    var copyChatsProblem: String? {
+        list.hasLoaded && accounts.count < 2 ? "Copying chats needs a second account." : nil
+    }
+
+    /// Copy Chats for the account selected in the list.
+    var selectedCopyChatsProblem: String? {
+        copyChatsProblem ?? nameProblem
+    }
+
+    var newProfileProblem: String? {
+        list.hasLoaded && accounts.count < 2 ? "A sync profile needs at least two accounts." : nil
+    }
+
+    var syncNowProblem: String? {
+        guard let profiles = profiles.value else { return "Reading the sync profiles…" }
+        return profiles.profiles.isEmpty ? "Make a sync profile first." : nil
+    }
+
+    func addAccountsProblem(_ profile: SyncProfiles.Profile) -> String? {
+        let inProfile = Set(profile.accounts.map(\.member))
+        return accounts.allSatisfy { inProfile.contains($0.member) } ? "Every account is already in this profile." : nil
+    }
+
+    func decideProblem(_ profile: String) -> String? {
+        waitingCount(in: profile) == 0 ? "Nothing waits for a decision in this profile." : nil
+    }
+
+    // MARK: - Writes without a preview
 
     /// `claude sync auto on` or `off`: it writes without a preview, as at a terminal.
     func setAuto(_ on: Bool) {
@@ -142,7 +199,6 @@ final class AccountsModel {
     }
 
     func startRenaming(_ account: Account) {
-        newName = account.name ?? ""
         renaming = account
     }
 
@@ -165,189 +221,185 @@ struct AccountsView: View {
     @Bindable var model: AccountsModel
     @Environment(AppModel.self) private var app
 
+    private static let profilesHelp = "Accounts in one profile get the same chats, scheduled tasks and environments"
+
     var body: some View {
-        Group {
-            switch model.tab {
-            case .accounts: accounts
-            case .profiles: profiles
-            case .log: SyncLogTable(model: model)
+        content
+            .safeAreaInset(edge: .top, spacing: 0) { banners }
+            .toolbar { toolbar }
+            .sheet(item: $model.renaming) { account in
+                NameAccountSheet(model: model, account: account)
+            }
+            .task {
+                if !model.list.hasLoaded { model.loadAll() }
+            }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if model.list.isLoading, model.accounts.isEmpty {
+            LoadingView(text: "Reading accounts…")
+        } else if model.list.hasLoaded, model.accounts.isEmpty {
+            ContentUnavailableView {
+                Label("No Accounts", systemImage: "person.2")
+            } description: {
+                Text("The Claude app has not signed in on this Mac yet. Sign in there, then come back.")
+            } actions: {
+                Button("Refresh") { model.loadAll() }
+                    .secondaryActionStyle()
+            }
+        } else {
+            VStack(spacing: 0) {
+                accountsTable
+                    .frame(height: tableHeight)
+                ScrollView {
+                    profilesSection
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 16)
+                }
+                .background(Color.primary.opacity(0.03))
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            let waiting = model.waitingForApp
-            if model.pendingCount > 0 || !waiting.isEmpty {
-                VStack(spacing: 8) {
-                    if model.pendingCount > 0 {
-                        PendingDecisionsBanner(model: model)
-                    }
-                    if !waiting.isEmpty {
-                        WaitingForAppBanner(sentences: waiting)
+    }
+
+    /// Room for every account, up to a point; the table scrolls beyond that.
+    private var tableHeight: CGFloat {
+        let rows = CGFloat(max(model.accounts.count, 1))
+        return min(34 + rows * 28, 280)
+    }
+
+    // MARK: - Banners
+
+    @ViewBuilder
+    private var banners: some View {
+        let unread = model.unreadProfiles
+        let waiting = model.waitingForApp
+        let isOff = model.auto.value?.state == .off && !model.profileList.isEmpty
+        let error = model.actionError ?? model.list.error ?? model.profiles.error ?? model.pending.error
+        if error != nil || !unread.isEmpty || isOff || model.pendingCount > 0 || !waiting.isEmpty {
+            BannerStack {
+                if let error {
+                    ErrorNotice(error: error, retryTitle: "Refresh", retry: { model.loadAll() }) {
+                        model.actionError = nil
+                        model.list.error = nil
+                        model.profiles.error = nil
+                        model.pending.error = nil
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-            }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let error = model.actionError ?? model.list.error ?? model.profiles.error ?? model.log.error ?? model.pending.error {
-                ErrorBanner(error: error) {
-                    model.actionError = nil
-                    model.list.error = nil
-                    model.profiles.error = nil
-                    model.log.error = nil
-                    model.pending.error = nil
+                ForEach(unread, id: \.name) { profile in
+                    NoticeBanner(kind: .error, title: "\(profile.name) could not be read", text: profile.error)
                 }
-                .padding(10)
+                if isOff {
+                    NoticeBanner(
+                        kind: .wait,
+                        title: "Background sync is off",
+                        text: "Nothing syncs on its own. Choose Sync Now when you want the accounts made equal."
+                    )
+                }
+                if model.pendingCount > 0 {
+                    PendingDecisionsBanner(model: model)
+                }
+                if !waiting.isEmpty {
+                    WaitingForAppBanner(sentences: waiting)
+                }
             }
-        }
-        .toolbar { toolbar }
-        .alert("Name This Account", isPresented: Binding(get: { model.renaming != nil }, set: { if !$0 { model.renaming = nil } })) {
-            TextField("Name", text: $model.newName)
-            Button("Save") {
-                if let account = model.renaming { model.rename(account, to: model.newName) }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("The name shows instead of the account id, here and in the chatkeep tool. Leave it empty to remove the name.")
-        }
-        .task {
-            if !model.list.hasLoaded { model.loadAll() }
         }
     }
 
     // MARK: - Accounts
 
-    private var accounts: some View {
+    private var accountsTable: some View {
         Table(model.accounts, selection: $model.selection) {
             TableColumn("Account") { account in
                 HStack(spacing: 6) {
-                    Image(systemName: account.signedIn ? "person.crop.circle.fill.badge.checkmark" : "person.crop.circle")
+                    Image(systemName: "person.crop.circle")
                         .foregroundStyle(account.signedIn ? Theme.teal : .secondary)
-                    Text(account.label)
-                    if account.signedIn {
-                        Pill(text: "Signed in", color: Theme.teal)
-                    }
+                        .accessibilityHidden(true)
+                    Text(model.label(for: account.member))
+                }
+                .help("\(Format.count(account.chats)) chats, \(Format.count(account.onDisk)) of them on this Mac. Account ID: \(account.member)")
+            }
+            .width(min: 140, ideal: 200)
+            TableColumn("E-mail") { account in
+                Text(account.email ?? "Unknown").foregroundStyle(account.email == nil ? .tertiary : .secondary)
+            }
+            .width(min: 140, ideal: 200)
+            TableColumn("Syncs In") { account in
+                let names = model.profileNames(for: account.member)
+                if names.isEmpty {
+                    Text("No profile").foregroundStyle(.tertiary)
+                } else {
+                    Text(names.joined(separator: ", ")).lineLimit(1).help(names.joined(separator: ", "))
                 }
             }
-            .width(min: 160, ideal: 220)
-            TableColumn("E-mail") { account in
-                Text(account.email ?? "Not known yet").foregroundStyle(account.email == nil ? .tertiary : .secondary)
+            .width(min: 110, ideal: 170)
+            TableColumn("Claude App") { account in
+                let presence = ClaudeAppPresence.of(account, app: model.app)
+                if presence.isHighlighted {
+                    Pill(text: presence.text, color: .accentColor)
+                        .help(presence.help)
+                } else {
+                    Text(presence.text)
+                        .foregroundStyle(.secondary)
+                        .help(presence.help)
+                }
             }
-            .width(min: 140, ideal: 220)
-            TableColumn("Organization") { account in
-                Text(Format.shortID(account.organization)).font(.callout.monospaced()).foregroundStyle(.secondary)
-                    .help(account.organization)
-            }
-            .width(min: 80, ideal: 100)
-            TableColumn("Chats") { account in
-                Text(Format.count(account.chats)).monospacedDigit()
-            }
-            .width(60)
-            TableColumn("On This Mac") { account in
-                Text(Format.count(account.onDisk)).monospacedDigit().foregroundStyle(.secondary)
-                    .help("Chats whose transcript is on this Mac")
-            }
-            .width(90)
+            .width(min: 90, ideal: 130)
         }
         .contextMenu(forSelectionType: Account.ID.self) { ids in
             if let account = model.accounts.first(where: { ids.contains($0.id) }) {
-                Button("Name…") { startRenaming(account) }
-                Button("Copy Chats to Another Account…") { app.present(.copyAccountChats(from: account)) }
+                Button("Name…") { model.startRenaming(account) }
+                Button(MenuTitle.make("Copy Chats to Another Account…", unavailable: model.copyChatsProblem)) {
+                    app.present(.copyAccountChats(from: account))
+                }
+                .disabled(model.copyChatsProblem != nil)
                 Divider()
                 Button("Copy Account ID") { Reveal.copy(account.member) }
                 Button("Show Chat List in Finder") { Reveal.inFinder(account.dir) }
             }
         }
-        .overlay {
-            if model.list.isLoading, model.accounts.isEmpty {
-                LoadingView(text: "Reading accounts…")
-            } else if model.list.hasLoaded, model.accounts.isEmpty {
-                ContentUnavailableView(
-                    "No Desktop App Accounts",
-                    systemImage: "person.2",
-                    description: Text("The Claude desktop app keeps no chat lists on this Mac.")
-                )
-            }
-        }
-    }
-
-    private func startRenaming(_ account: Account) {
-        model.startRenaming(account)
     }
 
     // MARK: - Sync profiles
 
-    @ViewBuilder
-    private var profiles: some View {
-        let profiles = model.profiles.value?.profiles ?? []
-        List {
-            ForEach(profiles) { profile in
-                Section {
-                    if let problem = model.pendingError(in: profile.name) {
-                        Label(problem, systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(Theme.warning)
-                            .textSelection(.enabled)
-                            .help("What waits for a decision in this profile cannot be checked until this is solved")
-                    }
-                    ForEach(profile.accounts) { member in
-                        HStack {
-                            Image(systemName: member.signedIn ? "person.crop.circle.fill.badge.checkmark" : "person.crop.circle")
-                                .foregroundStyle(member.signedIn ? Theme.teal : .secondary)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(member.label)
-                                Text(member.email ?? Format.shortID(member.member))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button("Remove", systemImage: "minus.circle") {
-                                app.present(.removeFromSyncProfile(name: profile.name, members: [member.member]))
-                            }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.borderless)
-                            .help("Stop syncing this account with \(profile.name)")
-                        }
-                    }
-                } header: {
-                    HStack {
-                        Text(profile.name).font(.headline)
-                        Text("\(profile.accounts.count) accounts").foregroundStyle(.secondary)
-                        let waiting = model.waitingCount(in: profile.name)
-                        if waiting > 0 {
-                            Pill(text: "\(waiting) to decide", color: Theme.warning, systemImage: "exclamationmark.triangle.fill")
-                                .help("\(model.waitingWords(in: profile.name)) \(waiting == 1 ? "needs" : "need") your decision")
-                        }
-                        Spacer()
-                        if waiting > 0 {
-                            Button("Decide…") { app.present(.decideSync(profile: profile.name)) }
-                                .primaryActionStyle()
-                        }
-                        Button("Sync Now…") { app.present(.syncNow(profile: profile.name)) }
-                            .actionStyle(prominent: waiting == 0)
-                        Button("Add Accounts…") { app.present(.editSyncProfile(name: profile.name, adding: true)) }
-                            .secondaryActionStyle()
-                        Menu("More") {
-                            Button("Choose Accounts Again…") { app.present(.editSyncProfile(name: profile.name, adding: false)) }
-                            Button("Remove Profile…", role: .destructive) {
-                                app.present(.removeFromSyncProfile(name: profile.name, members: []))
-                            }
-                        }
-                        .fixedSize()
-                    }
-                    .controlSize(.small)
-                }
+    private var profilesSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 6) {
+                Text("Sync Profiles").font(.headline)
+                HelpTip(text: Self.profilesHelp)
+                Spacer()
+                AutoSyncToggle(model: model)
+                    .padding(.trailing, 8)
+                Button("New Profile…") { app.present(.editSyncProfile(name: nil, adding: false)) }
+                    .secondaryActionStyle()
+                    .disabled(model.newProfileProblem != nil)
+                    .help(model.newProfileProblem ?? "Choose accounts that should share their chats, scheduled tasks and environments")
             }
-        }
-        .overlay {
-            if model.profiles.isLoading, profiles.isEmpty {
-                LoadingView(text: "Reading sync profiles…")
-            } else if model.profiles.hasLoaded, profiles.isEmpty {
-                ContentUnavailableView {
-                    Label("No Sync Profiles", systemImage: "arrow.triangle.2.circlepath")
-                } description: {
-                    Text("A sync profile keeps the chat lists, scheduled tasks and saved environments of several accounts the same, so every account shows every chat, runs every task and can start work the same way.")
-                } actions: {
-                    Button("New Sync Profile…") { app.present(.editSyncProfile(name: nil, adding: false)) }
+            let profiles = model.profileList
+            if !profiles.isEmpty {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 340), spacing: 16, alignment: .top)], alignment: .leading, spacing: 16) {
+                    ForEach(profiles) { profile in
+                        ProfileCard(model: model, profile: profile)
+                    }
+                }
+            } else if model.profiles.isLoading || !model.profiles.hasLoaded {
+                InlineProgress(text: "Reading sync profiles…")
+            } else if model.accounts.count < 2 {
+                EmptyCard(
+                    title: "Sync Needs Two Accounts",
+                    systemImage: "person.2",
+                    text: "Sign in to a second account in the Claude app, or switch to another organization once. It then shows up here."
+                ) {
+                    Button("Refresh") { model.loadAll() }
+                        .secondaryActionStyle()
+                }
+            } else {
+                EmptyCard(
+                    title: "No Sync Profile",
+                    systemImage: "person.2",
+                    text: "Put accounts in a profile and they get the same chats, scheduled tasks and environments."
+                ) {
+                    Button("New Profile…") { app.present(.editSyncProfile(name: nil, adding: false)) }
                         .primaryActionStyle()
                 }
             }
@@ -358,70 +410,177 @@ struct AccountsView: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .principal) {
-            Picker("Show", selection: $model.tab) {
-                ForEach(AccountsModel.Tab.allCases) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .fixedSize()
-        }
-        ToolbarItem(placement: .primaryAction) {
-            AutoSyncToggle(model: model)
-        }
-        ToolbarGap()
         ToolbarItemGroup(placement: .primaryAction) {
-            switch model.tab {
-            case .accounts:
-                Button("Name", systemImage: "pencil") {
-                    if let account = model.selectedAccount { startRenaming(account) }
-                }
-                .disabled(model.selectedAccount == nil)
-                .help("Give the selected account a name")
-                Button("Copy Chats", systemImage: "arrow.right.doc.on.clipboard") {
-                    app.present(.copyAccountChats(from: model.selectedAccount))
-                }
-                .help("Make one account's chats show up for another account too")
-            case .profiles:
-                Button("New Profile", systemImage: "plus") { app.present(.editSyncProfile(name: nil, adding: false)) }
-                    .help("Choose accounts that should share their chats, scheduled tasks and saved environments")
-                Button("Sync Now", systemImage: "arrow.triangle.2.circlepath") { app.present(.syncNow(profile: nil)) }
-                    .disabled(model.profiles.value?.profiles.isEmpty ?? true)
-                    .help("Sync every profile now")
-            case .log:
-                EmptyView()
+            ToolbarIconButton("Name", systemImage: "pencil", problem: model.nameProblem) {
+                if let account = model.selectedAccount { model.startRenaming(account) }
             }
+            ToolbarIconButton("Copy Chats", systemImage: "doc.on.doc", problem: model.selectedCopyChatsProblem) {
+                app.present(.copyAccountChats(from: model.selectedAccount))
+            }
+            ToolbarIconButton("Refresh", systemImage: "arrow.clockwise") { model.loadAll() }
         }
         ToolbarGap()
         ToolbarItem(placement: .primaryAction) {
-            Button("Refresh", systemImage: "arrow.clockwise") { model.loadAll() }
-                .help("Read accounts, profiles and the log again")
+            SyncNowToolbarButton(problem: model.syncNowProblem) { app.present(.syncNow(profile: nil)) }
         }
     }
 }
 
-/// The background sync, switched with `claude sync auto on` and `off`.
+/// One sync profile: its accounts, and what can be done with it.
+struct ProfileCard: View {
+    let model: AccountsModel
+    let profile: SyncProfiles.Profile
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+            if !profile.accounts.isEmpty {
+                Divider()
+                WrappingLayout(spacing: 6) {
+                    ForEach(profile.accounts) { member in
+                        MemberChip(member: member, label: model.label(for: member.member), profile: profile.name, removeProblem: profile.removeMemberProblem) {
+                            app.present(.removeFromSyncProfile(name: profile.name, member: member.member))
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 10)
+                .padding(.bottom, 12)
+            }
+        }
+        .cardBackground()
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Text(profile.name).font(.headline)
+            Text(profile.accounts.count == 1 ? "1 account" : "\(profile.accounts.count) accounts")
+                .foregroundStyle(.secondary)
+            let waiting = model.waitingCount(in: profile.name)
+            if let problem = model.pendingError(in: profile.name) {
+                Pill(text: "Not read", color: Theme.failure, systemImage: "exclamationmark.octagon.fill")
+                    .help(problem)
+            } else if waiting > 0 {
+                Pill(text: "\(waiting) to decide", color: Theme.warning, systemImage: "exclamationmark.triangle.fill")
+                    .help("\(model.waitingWords(in: profile.name)) \(waiting == 1 ? "needs" : "need") your decision")
+            }
+            Spacer(minLength: 0)
+            let adding = model.addAccountsProblem(profile)
+            Button("Add Accounts…") { app.present(.editSyncProfile(name: profile.name, adding: true)) }
+                .secondaryActionStyle()
+                .disabled(adding != nil)
+                .help(adding ?? "Let more accounts share their chats, scheduled tasks and environments with \(profile.name)")
+            Menu("More") {
+                Button("Sync Now…") { app.present(.syncNow(profile: profile.name)) }
+                let decide = model.decideProblem(profile.name)
+                Button(MenuTitle.make("Decide…", unavailable: decide)) { app.present(.decideSync(profile: profile.name)) }
+                    .disabled(decide != nil)
+                Divider()
+                Button("Choose Accounts Again…") { app.present(.editSyncProfile(name: profile.name, adding: false)) }
+                Button("Remove Profile…", role: .destructive) {
+                    app.present(.removeFromSyncProfile(name: profile.name, member: nil))
+                }
+            }
+            .pillMenuStyle()
+            .fixedSize()
+            .help("Sync, decide, choose the accounts again or remove \(profile.name)")
+        }
+        .controlSize(.small)
+    }
+}
+
+/// One account of a sync profile as a chip: its name, and a small button that takes it out of
+/// the profile after a preview. The e-mail address is in the tooltip. A profile keeps at least
+/// two accounts, so the button is switched off, with the reason, when only two are left.
+struct MemberChip: View {
+    let member: SyncProfiles.Member
+    /// Its name as every screen shows it.
+    let label: String
+    let profile: String
+    /// Why the account cannot be taken out; `nil` when it can.
+    let removeProblem: String?
+    let remove: () -> Void
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "person.crop.circle")
+                .foregroundStyle(member.signedIn ? Theme.teal : .secondary)
+                .accessibilityHidden(true)
+            Text(label)
+                .lineLimit(1)
+            Button("Remove \(label) from \(profile)", systemImage: "xmark", action: remove)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .imageScale(.small)
+                .foregroundStyle(.secondary)
+                .disabled(removeProblem != nil)
+                .help(removeProblem ?? "Remove \(label) from \(profile)")
+                .accessibilityHint(removeProblem ?? "")
+        }
+        .padding(.leading, 9)
+        .padding(.trailing, 7)
+        .frame(height: 26)
+        .background(Color.primary.opacity(0.045), in: Capsule())
+        .help(member.email ?? "Unknown e-mail address")
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(member.email.map { "\(label), \($0)" } ?? label)
+    }
+}
+
+/// The background sync, switched with `claude sync auto on` and `off`: a plain small switch in
+/// the header of the sync profiles.
 struct AutoSyncToggle: View {
     let model: AccountsModel
 
     var body: some View {
         let status = model.auto.value
-        Toggle(isOn: Binding(
-            get: { status?.state == .on },
-            set: { model.setAuto($0) }
-        )) {
-            Label(title(status), systemImage: "arrow.triangle.2.circlepath.circle")
+        HStack(spacing: 8) {
+            // The switch alone cannot tell stopped from off, so the state is in the words.
+            Text(title(status))
+                .foregroundStyle(status?.state == .stopped ? AnyShapeStyle(Theme.warning) : AnyShapeStyle(.secondary))
+            Toggle("Background sync", isOn: Binding(
+                get: { status?.state == .on },
+                set: { model.setAuto($0) }
+            ))
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .labelsHidden()
+            .accessibilityValue(state(status))
         }
-        .toggleStyle(.switch)
         .disabled(status == nil || model.isSwitchingAuto)
-        .help(help(status))
+        .help(problem(status) ?? help(status))
+        .fixedSize()
     }
 
+    /// Why the switch cannot be used now, for its tooltip; `nil` when it can.
+    private func problem(_ status: AutoSyncStatus?) -> String? {
+        if model.isSwitchingAuto { return "Switching background sync…" }
+        if status == nil { return model.auto.error == nil ? "Reading whether background sync is on…" : "Whether background sync is on could not be read. Choose Refresh to try again." }
+        return nil
+    }
+
+    /// The label next to the switch: `Background sync on`, `stopped` or `off`, as on the main
+    /// branch's Accounts page.
     private func title(_ status: AutoSyncStatus?) -> String {
         switch status?.state {
         case .on: "Background sync on"
         case .stopped: "Background sync stopped"
         case .off, nil: "Background sync off"
-        case .unknown(let raw): "Background sync: \(raw)"
+        case .unknown: "Background sync"
+        }
+    }
+
+    /// The state in words, for VoiceOver.
+    private func state(_ status: AutoSyncStatus?) -> String {
+        switch status?.state {
+        case .on: "On"
+        case .stopped: "Stopped"
+        case .off: "Off"
+        case nil: "Reading"
+        case .unknown(let raw): raw
         }
     }
 
@@ -431,98 +590,6 @@ struct AutoSyncToggle: View {
         case .stopped: "Set up, but not running right now. Switch it on to start it again."
         case .off, nil: "Switch on to sync the profiles whenever a chat list, task list or saved environment changes, from login on."
         case .unknown: "This version of the app does not know this state. Switch on or off to set it."
-        }
-    }
-}
-
-struct SyncLogTable: View {
-    let model: AccountsModel
-
-    private struct Row: Identifiable {
-        let id: Int
-        let entry: SyncLog.Entry
-    }
-
-    var body: some View {
-        let rows = (model.log.value?.entries ?? []).enumerated().reversed().map { Row(id: $0.offset, entry: $0.element) }
-        Table(rows) {
-            TableColumn("When") { row in
-                Text(Format.date(row.entry.at)).foregroundStyle(.secondary)
-            }
-            .width(min: 110, ideal: 140)
-            TableColumn("What") { row in
-                Pill(text: Self.action(row.entry.action), color: Self.color(row.entry.action))
-            }
-            .width(80)
-            TableColumn("Kind") { row in
-                if let kind = row.entry.shownKind {
-                    if kind == .chat {
-                        Text("Chat").foregroundStyle(.secondary)
-                    } else {
-                        SyncKindPill(kind: kind, short: true)
-                    }
-                }
-            }
-            .width(100)
-            // Chats, scheduled tasks and environments share this column, so it holds their name.
-            TableColumn("Name") { row in
-                Text(row.entry.title ?? row.entry.chat.map(Format.shortID) ?? "")
-                    .lineLimit(1)
-                    .help(row.entry.changed.isEmpty ? "" : "Changed: \(row.entry.changed.joined(separator: ", "))")
-            }
-            .width(min: 180, ideal: 300)
-            TableColumn("Account") { row in
-                Text(model.label(for: row.entry.account)).foregroundStyle(.secondary)
-            }
-            .width(min: 100, ideal: 160)
-            TableColumn("Profile") { row in
-                Text(row.entry.profile ?? "").foregroundStyle(.secondary)
-            }
-            .width(min: 60, ideal: 90)
-            TableColumn("By") { row in
-                Text(Self.source(row.entry.source)).foregroundStyle(.secondary)
-            }
-            .width(80)
-            TableColumn("Times") { row in
-                Text(row.entry.times > 1 ? "\(row.entry.times)×" : "").monospacedDigit().foregroundStyle(.secondary)
-            }
-            .width(50)
-        }
-        .overlay {
-            if model.log.isLoading, rows.isEmpty {
-                LoadingView(text: "Reading the sync log…")
-            } else if model.log.hasLoaded, rows.isEmpty {
-                ContentUnavailableView("Nothing Synced Yet", systemImage: "list.bullet.rectangle", description: Text("Every chat, scheduled task and environment a sync adds, updates or removes is listed here."))
-            }
-        }
-    }
-
-    static func source(_ source: SyncLog.Entry.Source) -> String {
-        switch source {
-        case .manual: "You"
-        case .watch: "Background"
-        case .unknown(let raw): raw
-        }
-    }
-
-    static func action(_ action: SyncLog.Entry.Action) -> String {
-        switch action {
-        case .add: "Added"
-        case .update: "Updated"
-        case .remove: "Removed"
-        case .keep: "Kept"
-        case .note: "Note"
-        case .unknown(let raw): raw
-        }
-    }
-
-    static func color(_ action: SyncLog.Entry.Action) -> Color {
-        switch action {
-        case .add: .green
-        case .update: Theme.teal
-        case .remove: Theme.failure
-        case .keep: .blue
-        case .note, .unknown: .secondary
         }
     }
 }
@@ -537,18 +604,11 @@ struct PendingDecisionsBanner: View {
     var body: some View {
         let count = model.pendingCount
         let profiles = model.profilesWithPending
-        HStack(spacing: 12) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(Theme.warning)
-                .font(.title3)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("\(SyncPending.counted(model.allPending, conflicts: model.allConflicts)) \(count == 1 ? "needs" : "need") your decision")
-                    .fontWeight(.medium)
-                Text(explanation)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
+        NoticeBanner(
+            kind: .decide,
+            title: "\(SyncPending.counted(model.allPending, conflicts: model.allConflicts)) \(count == 1 ? "needs" : "need") your decision",
+            text: explanation
+        ) {
             if profiles.count == 1, let profile = profiles.first {
                 Button("Decide…") { app.present(.decideSync(profile: profile)) }
                     .primaryActionStyle()
@@ -560,13 +620,11 @@ struct PendingDecisionsBanner: View {
                         }
                     }
                 }
+                .pillMenuStyle(prominent: true)
                 .fixedSize()
                 .help("Choose the profile to decide for")
             }
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .chatkeepGlass(in: RoundedRectangle(cornerRadius: 14))
     }
 
     /// Why they wait: deleted in one account, different in each account, or some of both.
@@ -590,42 +648,66 @@ struct WaitingForAppBanner: View {
     let sentences: [String]
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Image(systemName: "hourglass")
-                .foregroundStyle(.secondary)
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(sentences, id: \.self) { sentence in
-                    Text("\(sentence).")
-                }
-            }
-            Spacer(minLength: 0)
+        if let first = sentences.first {
+            NoticeBanner(
+                kind: .wait,
+                title: "\(first).",
+                text: sentences.dropFirst().map { "\($0)." }.joined(separator: "\n")
+            )
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .chatkeepGlass(in: RoundedRectangle(cornerRadius: 14))
-        .accessibilityElement(children: .combine)
     }
 }
 
-/// What a row is when it is not a chat: a scheduled task or an environment of the desktop app,
-/// or a kind from a newer tool as it wrote it. A chat gets no pill.
-struct SyncKindPill: View {
-    let kind: SyncKind
-    /// `Task` instead of `Scheduled task`, for a narrow column.
-    var short = false
+/// `claude accounts name`: a centered sheet with the account's name in the title and one field.
+/// An empty name removes the name.
+struct NameAccountSheet: View {
+    let model: AccountsModel
+    let account: Account
+    @State private var name: String
+    @State private var saving = InFlight()
+    @FocusState private var isFocused: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    init(model: AccountsModel, account: Account) {
+        self.model = model
+        self.account = account
+        _name = State(initialValue: account.name ?? "")
+    }
 
     var body: some View {
-        switch kind {
-        case .chat:
-            EmptyView()
-        case .task:
-            Pill(text: short ? "Task" : "Scheduled task", color: .secondary, systemImage: "clock")
-                .help("A scheduled task of the Claude desktop app")
-        case .environment:
-            Pill(text: "Environment", color: .secondary, systemImage: "slider.horizontal.3")
-                .help("A saved environment of the Claude desktop app: the folders, model and effort to start work with")
-        case .unknown(let raw):
-            Pill(text: raw, color: .secondary)
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 6) {
+                Text("Name \(model.label(for: account.member))").font(.title2.weight(.semibold))
+                HelpTip(text: "The name shows instead of the e-mail address, here and in the chatkeep tool. Leave it empty to remove the name.")
+            }
+            TextField("Name", text: $name, prompt: Text(account.email ?? "Name"))
+                .labelsHidden()
+                .pillField()
+                .focused($isFocused)
+            GlassGroup(spacing: 8) {
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    Button("Cancel", role: .cancel) { dismiss() }
+                        .secondaryActionStyle()
+                        .keyboardShortcut(.cancelAction)
+                    // Return in the field presses this button: the one way to save.
+                    Button("Save", action: save)
+                        .primaryActionStyle()
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(saving.isRunning)
+                        .help(name.trimmedOrNil == nil ? "Remove the name" : "Save the name")
+                }
+                .controlSize(.large)
+            }
         }
+        .padding(20)
+        .frame(width: 420)
+        .onAppear { isFocused = true }
+    }
+
+    private func save() {
+        guard saving.start() else { return }
+        model.rename(account, to: name)
+        dismiss()
     }
 }

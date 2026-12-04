@@ -172,24 +172,28 @@ enum Format {
 
 // MARK: - Small views
 
-/// A small rounded label, used for the tool of a project and for statuses.
+/// A small rounded label, used for the tool of a project, for statuses and for account names.
 struct Pill: View {
     var text: String
     var color: Color
     var systemImage: String?
+    /// A long text is cut to the width there is, on one line, instead of keeping its full width.
+    var truncates = false
 
     var body: some View {
         HStack(spacing: 4) {
             if let systemImage {
                 Image(systemName: systemImage).font(.system(size: 9, weight: .bold))
             }
-            Text(text).font(.system(size: 11, weight: .semibold))
+            Text(text)
+                .font(.system(size: 11, weight: .semibold))
+                .lineLimit(1)
         }
         .foregroundStyle(color)
         .padding(.horizontal, 7)
         .padding(.vertical, 2.5)
         .background(color.opacity(0.13), in: Capsule())
-        .fixedSize()
+        .fixedSize(horizontal: !truncates, vertical: true)
     }
 }
 
@@ -238,7 +242,7 @@ struct ErrorBanner: View {
                 Text(error.message)
                     .fontWeight(.medium)
                     .textSelection(.enabled)
-                if let hint = error.hint {
+                if let hint = error.plainHint {
                     Text(hint)
                         .font(.callout)
                         .foregroundStyle(.secondary)
@@ -325,26 +329,61 @@ extension View {
     @ViewBuilder
     func primaryActionStyle() -> some View {
         if #available(macOS 26, *) {
-            buttonStyle(.glassProminent).tint(Theme.brandTeal)
+            buttonStyle(.glassProminent).tint(Theme.brandTeal).buttonBorderShape(.capsule)
         } else {
-            buttonStyle(.borderedProminent).tint(Theme.brandTeal)
+            buttonStyle(.borderedProminent).tint(Theme.brandTeal).buttonBorderShape(.capsule)
         }
     }
 
-    /// Prominent when the action is the next step, plain otherwise.
+    /// Prominent when the action is the next step, plain otherwise. A destructive step is red.
     @ViewBuilder
-    func actionStyle(prominent: Bool) -> some View {
-        if prominent { primaryActionStyle() } else { secondaryActionStyle() }
+    func actionStyle(prominent: Bool, destructive: Bool = false) -> some View {
+        if prominent, destructive {
+            destructiveActionStyle()
+        } else if prominent {
+            primaryActionStyle()
+        } else {
+            secondaryActionStyle()
+        }
+    }
+
+    /// The main action when it takes something away: prominent glass in red.
+    @ViewBuilder
+    func destructiveActionStyle() -> some View {
+        if #available(macOS 26, *) {
+            buttonStyle(.glassProminent).tint(Theme.failure).buttonBorderShape(.capsule)
+        } else {
+            buttonStyle(.borderedProminent).tint(Theme.failure).buttonBorderShape(.capsule)
+        }
     }
 
     /// Other actions next to it: plain glass, or a bordered button.
     @ViewBuilder
     func secondaryActionStyle() -> some View {
         if #available(macOS 26, *) {
-            buttonStyle(.glass)
+            buttonStyle(.glass).buttonBorderShape(.capsule)
         } else {
-            buttonStyle(.bordered)
+            buttonStyle(.bordered).buttonBorderShape(.capsule)
         }
+    }
+}
+
+extension View {
+    /// A menu shown as a button: pill-shaped like every other button.
+    @ViewBuilder
+    func pillMenuStyle(prominent: Bool = false) -> some View {
+        menuStyle(.button)
+            .actionStyle(prominent: prominent)
+    }
+
+    /// A text field as a pill: plain text in a rounded outline, as the search of the account
+    /// picker.
+    func pillField() -> some View {
+        textFieldStyle(.plain)
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .background(.background, in: Capsule())
+            .overlay(Capsule().strokeBorder(.separator, lineWidth: 1))
     }
 }
 
@@ -389,7 +428,7 @@ extension View {
         ) {
             Button("OK") {}
         } message: {
-            Text(error.wrappedValue?.hint ?? "")
+            Text(error.wrappedValue?.plainHint ?? "")
         }
     }
 }

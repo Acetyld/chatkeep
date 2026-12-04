@@ -18,6 +18,22 @@ struct WriteSheet<Payload: ReportPayload, Fields: View, Extra: View>: View {
     /// What shows while the change runs, when it is not the usual text about keeping the tools
     /// closed.
     var applyingText: String?
+    /// The change takes something away, so its button is red.
+    var destructive = false
+    /// A short text at the bottom left, in line with the buttons, such as `2 of 3 chosen`.
+    var footer: String?
+    /// Why Preview and Apply cannot run while `command` is `nil`, for their tooltip.
+    var incompleteReason: String?
+    /// The title once the change is made, when it says what happened.
+    var finishedTitle: String?
+    /// Whether the line that asks to choose Preview shows before a preview.
+    var showsEditingHint = true
+    /// After a failure: Try Again, which previews again, in place of Back, Preview and Apply.
+    var retriesOnFailure = false
+    /// Show in Activity next to Done, once the change is made.
+    var showsActivity = false
+    /// What shows once the change is made, in place of the report.
+    var appliedContent: ((Response<Payload>) -> AnyView)?
     @ViewBuilder var fields: () -> Fields
     /// What a payload shows beyond its report, such as the chats of a split.
     @ViewBuilder var extra: (Response<Payload>) -> Extra
@@ -35,7 +51,7 @@ struct WriteSheet<Payload: ReportPayload, Fields: View, Extra: View>: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text(title).font(.title2.weight(.semibold))
+                    Text(flow.isFinished ? finishedTitle ?? title : title).font(.title2.weight(.semibold))
                     if let help { HelpTip(text: help) }
                 }
                 if !summary.isEmpty {
@@ -60,11 +76,13 @@ struct WriteSheet<Payload: ReportPayload, Fields: View, Extra: View>: View {
                         fields()
                     }
                     .disabled(flow.isBusy || flow.isFinished)
-                    Section {
-                        outcome
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                    if showsOutcome {
+                        Section {
+                            outcome
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .id(Self.outcomeID)
                     }
-                    .id(Self.outcomeID)
                 }
                 .formStyle(.grouped)
                 .onChange(of: stageName) {
@@ -85,6 +103,12 @@ struct WriteSheet<Payload: ReportPayload, Fields: View, Extra: View>: View {
     }
 
     private static var outcomeID: String { "outcome" }
+
+    /// Before a preview there is nothing to show when the hint is left out.
+    private var showsOutcome: Bool {
+        if case .editing = flow.stage { return showsEditingHint }
+        return true
+    }
 
     /// Which stage the flow is in, without its data, to follow changes.
     private var stageName: String {
@@ -121,9 +145,13 @@ struct WriteSheet<Payload: ReportPayload, Fields: View, Extra: View>: View {
         case .applying:
             InlineProgress(text: applyingText ?? "Making the changes… Keep Cursor and Claude Code closed until this is done.")
         case .applied(let response):
-            VStack(alignment: .leading, spacing: 14) {
-                ReportList(response: response, heading: "Done")
-                extra(response)
+            if let appliedContent {
+                appliedContent(response)
+            } else {
+                VStack(alignment: .leading, spacing: 14) {
+                    ReportList(response: response, heading: "Done")
+                    extra(response)
+                }
             }
         case .failed(let error, let whilePreviewing):
                 VStack(alignment: .leading, spacing: 14) {
@@ -167,13 +195,27 @@ struct WriteSheet<Payload: ReportPayload, Fields: View, Extra: View>: View {
     private var buttons: some View {
         GlassGroup(spacing: 8) {
             HStack(spacing: 8) {
-                if case .failed = flow.stage {
+                if isFailed, !retriesOnFailure {
                     Button("Back") { flow.reset() }
                         .secondaryActionStyle()
                         .help("Change the fields and try again")
                 }
+                if let footer {
+                    Text(footer)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
                 Spacer(minLength: 0)
                 if flow.isFinished {
+                    if showsActivity {
+                        Button("Show in Activity") {
+                            app.screen = .activity
+                            dismiss()
+                        }
+                        .secondaryActionStyle()
+                        .help("See every change of the sync in Activity")
+                    }
                     Button("Done") { dismiss() }
                         .primaryActionStyle()
                         .keyboardShortcut(.defaultAction)
@@ -189,23 +231,39 @@ struct WriteSheet<Payload: ReportPayload, Fields: View, Extra: View>: View {
                         .primaryActionStyle()
                         .help("Store this change and run it later from the Queue, once Cursor and Claude Code are closed")
                     }
-                    Button("Preview") {
-                        if let command { flow.preview(command, with: app.runner) }
+                    if isFailed, retriesOnFailure {
+                        Button("Try Again") {
+                            if let command { flow.preview(command, with: app.runner) }
+                        }
+                        .actionStyle(prominent: queueArguments == nil)
+                        .disabled(command == nil)
+                        .keyboardShortcut(.defaultAction)
+                        .help(command == nil ? incompleteReason ?? "Fill in the fields first." : "Check again what will change. Nothing changes yet.")
+                    } else {
+                        Button("Preview") {
+                            if let command { flow.preview(command, with: app.runner) }
+                        }
+                        .actionStyle(prominent: !canApply && queueArguments == nil)
+                        .disabled(command == nil || flow.isBusy)
+                        .keyboardShortcut(canApply ? nil : .defaultAction)
+                        .help(command == nil ? incompleteReason ?? "Fill in the fields first." : "See what will change. Nothing changes yet.")
+                        Button(applyLabel, role: destructive ? .destructive : nil) {
+                            flow.apply(with: app.runner) { app.dataChanged() }
+                        }
+                        .actionStyle(prominent: canApply, destructive: destructive)
+                        .disabled(!canApply)
+                        .keyboardShortcut(canApply ? .defaultAction : nil)
+                        .help(command == nil ? incompleteReason ?? "Fill in the fields first." : "Make the changes shown in the preview")
                     }
-                    .actionStyle(prominent: !canApply && queueArguments == nil)
-                    .disabled(command == nil || flow.isBusy)
-                    .keyboardShortcut(canApply ? nil : .defaultAction)
-                    Button(applyLabel) {
-                        flow.apply(with: app.runner) { app.dataChanged() }
-                    }
-                    .actionStyle(prominent: canApply)
-                    .disabled(!canApply)
-                    .keyboardShortcut(canApply ? .defaultAction : nil)
-                    .help("Make the changes shown in the preview")
                 }
             }
             .controlSize(.large)
         }
+    }
+
+    private var isFailed: Bool {
+        if case .failed = flow.stage { return true }
+        return false
     }
 
     private var canApply: Bool {
@@ -244,6 +302,8 @@ extension WriteSheet where Extra == EmptyView {
         command: WriteCommand<Payload>?,
         flow: WriteFlow<Payload>,
         previewAutomatically: Bool = false,
+        help: String? = nil,
+        footer: String? = nil,
         @ViewBuilder fields: @escaping () -> Fields
     ) {
         self.init(
@@ -253,6 +313,8 @@ extension WriteSheet where Extra == EmptyView {
             command: command,
             flow: flow,
             previewAutomatically: previewAutomatically,
+            help: help,
+            footer: footer,
             fields: fields,
             extra: { _ in EmptyView() }
         )

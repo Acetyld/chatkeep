@@ -93,6 +93,62 @@ pub struct Store {
     /// keeps per organisation. A name is unique within the account, so [`write`] refuses a
     /// preset that takes one of them.
     pub taken_names: BTreeMap<String, BTreeSet<String>>,
+    /// By account uuid, the size of its stored value and of the parts a write replaces,
+    /// measured once per read for [`refusal`].
+    measures: BTreeMap<String, Measure>,
+}
+
+/// The length of one account's stored value, written as [`write`] writes it, and of the
+/// parts of its state a write replaces: so the length after a write is known without
+/// writing the whole value out again for every change asked about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Measure {
+    /// The whole value.
+    text: usize,
+    /// The state object in it.
+    state: usize,
+    /// How many fields the state object has.
+    fields: usize,
+    /// `state.presets` and `state.placeDefaults`, when the state has them.
+    presets: Option<usize>,
+    place_defaults: Option<usize>,
+}
+
+impl Measure {
+    fn of(envelope: &Map<String, Value>, state: &Map<String, Value>) -> Self {
+        let length = |value: &Value| value.to_string().len();
+        Self {
+            text: Value::Object(envelope.clone()).to_string().len(),
+            state: Value::Object(state.clone()).to_string().len(),
+            fields: state.len(),
+            presets: state.get("presets").map(length),
+            place_defaults: state.get("placeDefaults").map(length),
+        }
+    }
+
+    /// The length of the value once its state holds `merged`, which
+    /// [`rules::merged_state`] made: the state as it was with `presets` and `placeDefaults`
+    /// set, in that order, each in its place or added at the end.
+    fn after(&self, merged: &Map<String, Value>) -> usize {
+        let mut state = self.state;
+        let mut fields = self.fields;
+        for (key, before) in [
+            ("presets", self.presets),
+            ("placeDefaults", self.place_defaults),
+        ] {
+            let now = merged.get(key).map_or(0, |value| value.to_string().len());
+            match before {
+                Some(before) => state = state - before + now,
+                None => {
+                    // `,"key":value`, without the comma in an empty object.
+                    let comma = usize::from(fields > 0);
+                    state += comma + Value::from(key).to_string().len() + 1 + now;
+                    fields += 1;
+                }
+            }
+        }
+        self.text - self.state + state
+    }
 }
 
 impl Store {
@@ -178,6 +234,11 @@ pub fn read(rt: &Runtime) -> Result<StoreRead> {
         return Ok(StoreRead::NoStore);
     };
     let contents = Contents::of(&ldb::snapshot_rows(&paths.store)?);
+    let measures = contents
+        .accounts
+        .iter()
+        .filter_map(|(uuid, row)| Some((uuid.clone(), row.measure.clone()?)))
+        .collect();
     Ok(StoreRead::Store(Store {
         known_form: contents.unknown_form().is_none(),
         accounts: contents
@@ -186,6 +247,7 @@ pub fn read(rt: &Runtime) -> Result<StoreRead> {
             .map(|(uuid, row)| (uuid, row.account))
             .collect(),
         taken_names: contents.organisation_names,
+        measures,
     }))
 }
 
@@ -226,6 +288,8 @@ struct AccountRow {
     key: Vec<u8>,
     value: Vec<u8>,
     account: Account,
+    /// For an account understood.
+    measure: Option<Measure>,
 }
 
 /// What the rows of the store mean.
@@ -273,14 +337,18 @@ impl Contents {
                 }
                 continue;
             }
-            let account = match understand(value) {
-                Ok((_, state)) => Account::Known(Box::new(state)),
-                Err(why) => Account::NotUnderstood(why),
+            let (account, measure) = match understand(value) {
+                Ok((envelope, state)) => {
+                    let measure = Measure::of(&envelope, &state.raw);
+                    (Account::Known(Box::new(state)), Some(measure))
+                }
+                Err(why) => (Account::NotUnderstood(why), None),
             };
             let row = AccountRow {
                 key: key.clone(),
                 value: value.clone(),
                 account,
+                measure,
             };
             if let Some(first) = accounts.insert(uuid.to_string(), row) {
                 // The same script key in both encodings: which one the page reads is not
@@ -289,6 +357,7 @@ impl Contents {
                     uuid.to_string(),
                     AccountRow {
                         account: Account::NotUnderstood(NotUnderstood::StoredTwice),
+                        measure: None,
                         ..first
                     },
                 );
@@ -457,6 +526,10 @@ pub enum Refusal {
     MirrorNotUnderstood(PathBuf),
     #[error("There is no backup of the saved environments to put back.")]
     NoBackup,
+    #[error(
+        "The backup {expected} that was shown is not the newest backup of the saved environments any more: the newest is {newest}. Look at it again before you put it back."
+    )]
+    BackupChanged { expected: String, newest: String },
 }
 
 impl Refusal {
@@ -468,6 +541,33 @@ impl Refusal {
             self,
             Refusal::AppRunning(_) | Refusal::StoreLocked(_) | Refusal::ProcessesUnknown(_)
         )
+    }
+
+    /// This refusal with nothing in it that moves for another reason than what would be
+    /// written: the byte count of a value that is too large changes with every use of an
+    /// environment, so it is left out.
+    pub fn without_counts(&self) -> Refusal {
+        match self {
+            Refusal::TooLarge { account, .. } => Refusal::TooLarge {
+                account: account.clone(),
+                bytes: 0,
+            },
+            other => other.clone(),
+        }
+    }
+
+    /// A word for why [`restore_latest`] refused, that stays the same when the message is
+    /// worded anew: what `--json` gives as `error.reason`. None for a refusal that has none.
+    pub fn reason(&self) -> Option<&'static str> {
+        match self {
+            Refusal::AppRunning(_) => Some("app_running"),
+            Refusal::StoreLocked(_) => Some("storage_in_use"),
+            Refusal::ProcessesUnknown(_) => Some("processes_unknown"),
+            Refusal::NoStore => Some("no_environments"),
+            Refusal::NoBackup => Some("no_backup"),
+            Refusal::BackupChanged { .. } => Some("backup_changed"),
+            _ => None,
+        }
     }
 }
 
@@ -610,35 +710,30 @@ pub fn write_observed(
         if !seen.insert(account.as_str()) {
             return Err(Refusal::AccountTwice(account.clone()).into());
         }
-        let row = contents
-            .accounts
-            .get(account)
-            .ok_or_else(|| Refusal::AccountAbsent(account.clone()))?;
-        if let Account::NotUnderstood(why) = row.account {
-            return Err(Refusal::AccountNotUnderstood {
-                account: account.clone(),
-                why,
-            }
-            .into());
-        }
+        let row = contents.accounts.get(account);
+        let (length, merged) = prepared(
+            change,
+            row.map(|row| (&row.account, row.measure.as_ref())),
+            contents.organisation_names.get(account),
+        )?;
+        let Some(row) = row else {
+            return Err(Refusal::AccountAbsent(account.clone()).into());
+        };
         // Understood above, so this cannot fail; asking again hands out the whole object.
-        let (mut envelope, state) =
+        let (mut envelope, _) =
             understand(&row.value).map_err(|why| Refusal::AccountNotUnderstood {
                 account: account.clone(),
                 why,
             })?;
-        check(change, contents.organisation_names.get(account))?;
-
-        let merged = rules::merged_state(&state.raw, &change.presets, &change.place_defaults);
         set_mirror_entry(&mut mirror, account, &merged);
         envelope.insert("state".to_string(), Value::Object(merged));
         let text = Value::Object(envelope).to_string();
-        if text.len() > MAX_JSON_BYTES {
-            return Err(Refusal::TooLarge {
-                account: account.clone(),
-                bytes: text.len(),
-            }
-            .into());
+        if text.len() != length {
+            // The size checked is not the size written: write nothing rather than trust it.
+            return Err(Error::Unchanged(anyhow!(
+                "the size of the new environments of account {account} was misjudged ({length} bytes, written {})",
+                text.len()
+            )));
         }
         let value = codec::encode_text(&text);
         if value != row.value {
@@ -707,11 +802,82 @@ pub fn write_observed(
     Ok(outcome)
 }
 
+/// How long one account's stored value is after `change`, with its new state: or why the
+/// app would not take it. `row` is the account in the store and the measure of its value;
+/// `taken` the names of its cloud environments. [`write`] asks it for every account it
+/// writes, and [`refusal`] asks it without writing.
+fn prepared(
+    change: &AccountChange,
+    row: Option<(&Account, Option<&Measure>)>,
+    taken: Option<&BTreeSet<String>>,
+) -> Result<(usize, Map<String, Value>), Refusal> {
+    let account = &change.account;
+    let Some((stored, measure)) = row else {
+        return Err(Refusal::AccountAbsent(account.clone()));
+    };
+    let (state, measure) = match (stored, measure) {
+        (Account::Known(state), Some(measure)) => (state, measure),
+        (Account::NotUnderstood(why), _) => {
+            return Err(Refusal::AccountNotUnderstood {
+                account: account.clone(),
+                why: *why,
+            });
+        }
+        (Account::Known(_), None) => {
+            return Err(Refusal::AccountNotUnderstood {
+                account: account.clone(),
+                why: NotUnderstood::NoState,
+            });
+        }
+    };
+    check(change, taken)?;
+    let merged = rules::merged_state(&state.raw, &change.presets, &change.place_defaults);
+    let length = measure.after(&merged);
+    if length > MAX_JSON_BYTES {
+        return Err(Refusal::TooLarge {
+            account: account.clone(),
+            bytes: length,
+        });
+    }
+    Ok((length, merged))
+}
+
+/// Why the file that mirrors the saved environments keeps [`write`] from writing now, in
+/// the words of the error the write would give: the same reading of it. None when it may.
+pub fn mirror_problem(layout: &Layout) -> Option<String> {
+    let paths = Paths::of(layout)?;
+    read_mirror(&paths.mirror).err().map(|err| err.to_string())
+}
+
+/// Why [`write`] would refuse `changes` for what they are, against the store as `store`
+/// read it: the checks the write makes of every account before it writes anything. None
+/// when it would take them. Whether the store may be written now (the app, a lock) is not
+/// asked here.
+pub fn refusal(store: &Store, changes: &[AccountChange]) -> Option<Refusal> {
+    let mut seen = BTreeSet::new();
+    for change in changes {
+        let account = &change.account;
+        if !seen.insert(account.as_str()) {
+            return Some(Refusal::AccountTwice(account.clone()));
+        }
+        let row = store
+            .accounts
+            .get(account)
+            .map(|stored| (stored, store.measures.get(account)));
+        if let Err(refusal) = prepared(change, row, store.taken_names.get(account)) {
+            return Some(refusal);
+        }
+    }
+    None
+}
+
 /// What [`restore_latest`] put back, or with `dry_run` would put back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Restored {
     /// The backup that was put back.
     pub backup: PathBuf,
+    /// What names that backup: the name of its folder. [`restore_backup`] takes it.
+    pub id: String,
     /// When that backup was taken: the moment the whole store went back to.
     pub taken_at: Option<chrono::DateTime<chrono::Utc>>,
     /// The backup taken of the store as it was right before, so the restore can be undone
@@ -726,13 +892,31 @@ pub struct Restored {
 /// What is there now is backed up first, the same way, so restoring once more undoes it.
 /// Refuses while the app runs. With `rt.dry_run` it only reports which backup it would take.
 pub fn restore_latest(rt: &Runtime) -> Result<Restored, Error> {
+    restore_backup(rt, None)
+}
+
+/// [`restore_latest`], but when `expected` names a backup (its [`Restored::id`], as a dry run
+/// showed it), only that one: when the newest backup is another one, it refuses and changes
+/// nothing, so a backup made since the user looked is never put back unseen.
+pub fn restore_backup(rt: &Runtime, expected: Option<&str>) -> Result<Restored, Error> {
     let paths = Paths::of(&rt.layout).ok_or(Refusal::NoStore)?;
     refuse_while_in_use(rt, &paths)?;
     let root = backup_root(&rt.layout);
     let backup = backup::newest(&root).ok_or(Refusal::NoBackup)?;
+    let id = backup::id(&backup);
+    if let Some(expected) = expected
+        && expected != id
+    {
+        return Err(Refusal::BackupChanged {
+            expected: expected.to_string(),
+            newest: id,
+        }
+        .into());
+    }
     let mut restored = Restored {
         taken_at: backup::taken_at(&backup),
         backup: backup.clone(),
+        id,
         replaced: None,
     };
     if rt.dry_run {
@@ -969,4 +1153,50 @@ fn write_mirror(path: &Path, bytes: &[u8]) -> Result<()> {
             .with_context(|| format!("failed to set the mode of {}", path.display()))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The length a measure gives is the length of the value written out whole.
+    #[test]
+    fn a_measure_knows_the_length_of_the_value_after_a_change() {
+        let presets = [json!({"id": "n", "name": "New", "lastUsedAt": 12,
+            "target": {"kind": "local", "cwd": "/n"}, "settings": {"modelId": "opus"}})];
+        let defaults = BTreeMap::from([(
+            "local::/n".to_string(),
+            Some(PlaceDefaults {
+                model_id: Some("opus".to_string()),
+                ..PlaceDefaults::default()
+            }),
+        )]);
+        let states = [
+            json!({}),
+            json!({"presets": []}),
+            json!({"placeDefaults": {}}),
+            json!({"builtIns": {"a": 1}, "presets": [{"id": "o", "name": "Old"}],
+                "placeDefaults": {"local::/o": {"modelId": "x"}}, "padding": "x".repeat(4000)}),
+            json!({"padding": "é\"\\\n", "presets": [], "zz": [1, 2.5, null, true]}),
+        ];
+        for state in states {
+            let state = state.as_object().cloned().unwrap_or_default();
+            let envelope = json!({"state": state, "version": 4, "other": "kept"})
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            let measure = Measure::of(&envelope, &state);
+            for (presets, defaults) in [(&presets[..], &defaults), (&[][..], &BTreeMap::new())] {
+                let merged = rules::merged_state(&state, presets, defaults);
+                let mut whole = envelope.clone();
+                whole.insert("state".to_string(), Value::Object(merged.clone()));
+                assert_eq!(
+                    measure.after(&merged),
+                    Value::Object(whole).to_string().len(),
+                    "{state:?}"
+                );
+            }
+        }
+    }
 }

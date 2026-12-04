@@ -72,21 +72,23 @@ command, `--version`) give one result with `null`.
     "kind": "tool_running",
     "message": "Cursor is running: default (Cursor, pid 4242).",
     "hint": "Queue it with: chatkeep queue add -- mv -y /Users/me/old/app /Users/me/new/app",
-    "queue_args": ["mv", "-y", "/Users/me/old/app", "/Users/me/new/app"]
+    "queue_args": ["mv", "-y", "/Users/me/old/app", "/Users/me/new/app"],
+    "reason": null
   },
   "results": []
 }
 ```
 
-| Field              | Type           | Meaning                                                                             |
-| ------------------ | -------------- | ----------------------------------------------------------------------------------- |
-| `ok`               | bool           | Always `false`.                                                                     |
-| `command`          | string or null | The command's words; `null` when the arguments could not be parsed.                 |
-| `error.kind`       | string         | One of the [error kinds](#error-kinds).                                             |
-| `error.message`    | string         | What went wrong, in one line, for people.                                           |
-| `error.hint`       | string or null | What to do about it, for people.                                                    |
-| `error.queue_args` | array or null  | Only with `tool_running`: the arguments `queue add` would store, see below.         |
-| `results`          | array          | The parts that finished before the error, in the result shape above. Usually empty. |
+| Field              | Type           | Meaning                                                                                                                                                    |
+| ------------------ | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ok`               | bool           | Always `false`.                                                                                                                                            |
+| `command`          | string or null | The command's words; `null` when the arguments could not be parsed.                                                                                        |
+| `error.kind`       | string         | One of the [error kinds](#error-kinds).                                                                                                                    |
+| `error.message`    | string         | What went wrong, in one line, for people.                                                                                                                  |
+| `error.hint`       | string or null | What to do about it, for people.                                                                                                                           |
+| `error.queue_args` | array or null  | Only with `tool_running`: the arguments `queue add` would store, see below.                                                                                |
+| `error.reason`     | string or null | Only with `failed`, for the refusals listed under [Reasons](#reasons): why, as a word that stays the same when the message is worded anew. Null otherwise. |
+| `results`          | array          | The parts that finished before the error, in the result shape above. Usually empty.                                                                        |
 
 `results` is not empty in two cases: a command that ran for both tools and failed in its Cursor
 part after its Claude Code part was done (the Claude Code result is there), and `queue execute`,
@@ -110,7 +112,7 @@ whose result describes every entry also when the run stopped early.
 | `needs_confirmation`  | A write command got neither `-n` nor `-y`.                                                                                                                                             |
 | `tool_running`        | Cursor is open, or a Claude Code session or the Claude desktop app uses the chats. Nothing was changed by the part that hit it.                                                        |
 | `unsupported_in_json` | The command has no JSON output: `update`, `uninstall`, `github`, `help` (and `-h`), `claude sync watch`, `__refresh-index`.                                                            |
-| `failed`              | Anything else: no project matches, an archive is broken, a refused combination of flags. Read `message`.                                                                               |
+| `failed`              | Anything else: no project matches, an archive is broken, a refused combination of flags. Read `message`. Some carry a [`reason`](#reasons).                                            |
 
 **Queueing a blocked command.** With `tool_running`, `queue_args` is non-null when the command
 can be queued: run `chatkeep --json queue add -- <queue_args...>` and run
@@ -123,6 +125,37 @@ already given), so positionals after `--` stay positionals. For example
 same way. `queue_args` is `null` when `queue execute` itself was blocked: the entries are
 already queued.
 
+### Reasons
+
+Some refusals of kind `failed` are worth telling apart without reading `message`. They carry a
+`reason`; every other error has `reason` null. New values may be added, so show an unknown one
+as the plain `failed` it also is.
+
+| Command                            | `reason`            | When                                                                                                                                   |
+| ---------------------------------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `claude sync decide`               | `conflict_changed`  | A conflict named with `--expect` is not as it was shown any more, or is no conflict now. Nothing changed.                              |
+| `claude sync restore-environments` | `app_running`       | The Claude desktop app is running. Quit it and run the command again.                                                                  |
+| `claude sync restore-environments` | `storage_in_use`    | Another program has the app's page storage open, though the app itself is not running. Quit that program and run the command again.    |
+| `claude sync restore-environments` | `processes_unknown` | chatkeep could not check whether the Claude desktop app is running: the running programs could not be read. Nothing changed.           |
+| `claude sync restore-environments` | `no_environments`   | The desktop app keeps no saved environments on this computer, so there is nothing to put back.                                         |
+| `claude sync restore-environments` | `no_backup`         | chatkeep has made no backup of the saved environments yet.                                                                             |
+| `claude sync restore-environments` | `backup_changed`    | The backup `--backup ID` named is not the newest backup any more: a newer one was made, or the named one was removed. Nothing changed. |
+
+```json
+{
+  "ok": false,
+  "command": "claude sync restore-environments",
+  "error": {
+    "kind": "failed",
+    "message": "The Claude desktop app is running (pid 4242). Quit it first.",
+    "hint": null,
+    "queue_args": null,
+    "reason": "app_running"
+  },
+  "results": []
+}
+```
+
 ## Command names
 
 `command` is the command's words with aliases resolved: `ls`, `mv`, `cp`, `split`, `combine`,
@@ -132,7 +165,7 @@ already queued.
 `claude accounts name`, `claude accounts doctor`, `claude accounts prune`, `claude cache clear`,
 `claude cache stats`, `claude sync` (running a sync), `claude sync profiles`, `claude sync set`,
 `claude sync add`, `claude sync rm`, `claude sync log`, `claude sync pending`,
-`claude sync decide`, `claude sync restore-environments`, `claude sync auto on`,
+`claude sync items`, `claude sync decide`, `claude sync restore-environments`, `claude sync auto on`,
 `claude sync auto off`, `claude sync auto status`, `claude connectors ls`,
 `claude connectors make-local`, `claude connectors remove-local`, `claude connectors todo`,
 `claude plugins ls`, `claude plugins make-local`, `claude plugins remove-local`,
@@ -799,8 +832,21 @@ One result, `tool: "claude"`. `data`: `enabled` (false with `CHATKEEP_NO_INDEX`)
 
 `chatkeep claude accounts ls --json`
 
-One result, `tool: "claude"`. `data` is `{"accounts": [...]}`, one row per organization of each
-desktop app account:
+One result, `tool: "claude"`. `data` is `{"app": {...}, "accounts": [...]}`. `app` says what the
+desktop app has open, by the same look at its processes, settings and log that a sync takes
+before it lets a change wait:
+
+| Field        | Type           | Meaning                                                                                                                                                                                                                       |
+| ------------ | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `running`    | bool or null   | The desktop app runs. Null when that is not known: the running programs could not be looked at (see `error`).                                                                                                                 |
+| `open`       | string or null | The `account/organization` it has open, when its settings and its log say so beyond doubt. Null while it is quit, and while it runs or may run and that is not known.                                                         |
+| `open_known` | bool           | Whether `open` can be believed: true while the app is quit (nothing is open) and when `open` is set; false otherwise, so any list of the signed-in account, or of any account when the app's settings name none, may be open. |
+| `error`      | string or null | Why the running programs could not be looked at, on a platform where chatkeep cannot list them or when the list came back incomplete. `running` and `open` are then null and `open_known` is false. Null otherwise.           |
+
+The accounts are listed all the same when `error` is set. A sync (`claude sync`) does not run
+then: it fails, as it cannot tell which lists the app holds.
+
+`accounts` has one row per organization of each desktop app account:
 
 | Field          | Type           | Meaning                                                                             |
 | -------------- | -------------- | ----------------------------------------------------------------------------------- |
@@ -824,6 +870,12 @@ desktop app account:
     {
       "tool": "claude",
       "data": {
+        "app": {
+          "running": true,
+          "open": "31aa22bb-0000-4000-8000-000000000031/d60c0c0c-0000-4000-8000-0000000000d6",
+          "open_known": true,
+          "error": null
+        },
         "accounts": [
           {
             "account": "31aa22bb-0000-4000-8000-000000000031",
@@ -1026,16 +1078,17 @@ account.
 
 Each entry of `conflicts`:
 
-| Field           | Type            | Meaning                                                                                                                                                                                                                                                                                 |
-| --------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `key`           | string          | `env:NAME`; pass it to `claude sync decide --use` or `--keep-apart`.                                                                                                                                                                                                                    |
-| `kind`          | string          | Always `environment`.                                                                                                                                                                                                                                                                   |
-| `title`         | string          | The name of the environment, as the version used last spells it.                                                                                                                                                                                                                        |
-| `agreed_before` | bool            | The accounts held one version at an earlier sync and changed it differently since.                                                                                                                                                                                                      |
-| `waits`         | bool            | Choosing a version cannot be carried out now: the desktop app is open. Keeping them apart can.                                                                                                                                                                                          |
-| `differs`       | array of string | The fields of the [environment](#environment) that are not the same in every version: `name`, `target`, `cwd`, `folders`, `folder_settings`, `model`, `effort`, `worktree`, `fast_mode`, and `other` for a difference those fields do not show.                                         |
-| `also_changes`  | array of string | Always present. The names of other environments, in any account of the profile, whose model, effort, chip level or fast mode would change when one of the versions is picked: they start in the same folder as that version in an account that would get it. Empty when there are none. |
-| `versions`      | array           | The versions, the one used last first. Each is `{"accounts": [...], "environment": {...}}`: the `account/organization` of every account that holds it, and the [environment](#environment) itself.                                                                                      |
+| Field           | Type            | Meaning                                                                                                                                                                                                                                                                                                        |
+| --------------- | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `key`           | string          | `env:NAME`; pass it to `claude sync decide --use` or `--keep-apart`.                                                                                                                                                                                                                                           |
+| `kind`          | string          | Always `environment`.                                                                                                                                                                                                                                                                                          |
+| `title`         | string          | The name of the environment, as the version used last spells it.                                                                                                                                                                                                                                               |
+| `agreed_before` | bool            | The accounts held one version at an earlier sync and changed it differently since.                                                                                                                                                                                                                             |
+| `waits`         | bool            | Choosing a version cannot be carried out now: the desktop app is open. Keeping them apart can.                                                                                                                                                                                                                 |
+| `differs`       | array of string | The fields of the [environment](#environment) that are not the same in every version: `name`, `target`, `cwd`, `folders`, `folder_settings`, `model`, `effort`, `worktree`, `fast_mode`, and `other` for a difference those fields do not show.                                                                |
+| `also_changes`  | array of string | Always present. The names of other environments, in any account of the profile, whose model, effort, chip level or fast mode a pick of one of the versions changes along, as the pick would carry it out: they start in the same folder as that version in an account that gets it. Empty when there are none. |
+| `fingerprint`   | string          | What this conflict is now, as an opaque text: pass it to `claude sync decide --expect`. Equal while the conflict is the same; see below what changes it.                                                                                                                                                       |
+| `versions`      | array           | The versions, the one used last first. Each is `{"accounts": [...], "environment": {...}}`: the `account/organization` of every account that holds it, and the [environment](#environment) itself.                                                                                                             |
 
 `versions` holds one version when every account that lists the environment agrees, and it cannot
 be copied to another account: an environment there starts in the same folder with another model
@@ -1043,6 +1096,56 @@ or effort, and the desktop app keeps one model and effort per folder. `differs` 
 The same goes for an environment that is in `also_changes` of another one once that one was
 picked: its model or effort changed along, nobody chose that for it, so it is in `conflicts`
 itself until it is picked too, kept apart, or every account holds one version of it.
+
+`fingerprint` is worked out by the same code a decision runs. For each version, chatkeep works
+out what `claude sync decide --use KEY=ACCOUNT` with an account of that version would do, and
+what `--keep-apart KEY` would do, without writing anything. The fingerprint is a hash of all
+of that together with what this entry shows:
+
+- per choice, every write to the saved environments (account, add, update or removal, the
+  environment as it is written, the environment it replaces, and the folder values it
+  replaces in that account, also when no environment of that account starts in the folder),
+  the lines the run would report, and every change it would make to what chatkeep records
+  about the environments;
+- per choice, whether the app's storage would take those writes: the checks the store write
+  makes before it writes anything, asked of the same functions, against the store as this
+  read saw it. Those are: whether the file that mirrors the store (`ccd-session-presets.json`)
+  can be read, an account that is not in the store or in a form chatkeep does not know, a name
+  twice in an account (cloud environments included), an id twice, an environment the app
+  would drop, more environments than the app keeps, a place that is no folder, and the size of
+  an account's stored environments. When the store would refuse, the choice counts with the
+  words the write would say (`environments were not changed: ...`), but without the byte
+  count of a value that is too large: that count moves each time the app uses an environment
+  of that account, while what would be written does not. A write the store refuses is
+  refused whole: nothing is written for any account;
+- per choice, a refusal of the decision itself (two picked versions that cannot both hold),
+  with its reason;
+- what is shown: the versions in their order, every setting of each (also one that only
+  counts as `other` in `differs`), the accounts that hold each, `differs`, `waits` and
+  `agreed_before`.
+
+Not in it: whether the storage may be written right now (the app is open or another program
+holds it): that is `waits`, shown, and the write checks it itself; and anything that changes
+after this read, see `claude sync decide --expect`.
+
+So anything that changes what a choice does changes it: an account that joins, leaves, or
+can be read since; a keep that was recorded; a cloud environment of that name in an account a
+pick reaches; an account at the most environments the app keeps, or near the size the app
+keeps per account; another environment in the same folder that changes or gets a change of
+its own; a folder value a pick replaces. It does not change for what changes neither: not
+from one run to the next, not for the id and times a new copy would get, not when the app
+stores fields in another order, and not when the profile names its accounts or an account's
+organizations in another order. A version's `last_used` counts only through the order of
+`versions`. It is a SHA-256 in hexadecimal now; compare it only as a whole text.
+
+`also_changes` comes from the same work: the other environments some pick changes along, as
+the pick would carry it out. This work is done only where it is used: by `claude sync pending`
+(for every conflict, also in the terminal), by `claude sync` in a terminal when it asks about
+conflicts, and by `claude sync decide --expect` (only for the conflicts it names). A sync run
+without questions, the watcher and `claude sync items` do not do it. Where it is done, it is
+done once per version and once for keeping apart, per conflict, from what was already read:
+the app's store is read once, each account in it is read and measured once, and each choice
+only plans the profile's environments again in memory, without the chats and scheduled tasks.
 
 #### Environment
 
@@ -1073,6 +1176,7 @@ itself until it is picked too, kept apart, or every account holds one version of
       "waits": false,
       "differs": ["cwd", "model"],
       "also_changes": ["Api tests"],
+      "fingerprint": "5f0c1e9a7d2b4c6e8a1f3b5d7c9e0a2b4d6f8a0c2e4b6d8f0a1c3e5b7d9f1a3c",
       "versions": [
         {
           "accounts": [
@@ -1121,9 +1225,200 @@ itself until it is picked too, kept apart, or every account holds one version of
 }
 ```
 
+### `claude sync items`
+
+`chatkeep claude sync items --json [PROFILE]`
+
+Every chat, scheduled task and environment that any account of a sync profile lists, with how
+each account holds it and where it stands, so a screen can show one table per kind with one
+column per account. It is worked out by the same plan as a sync and `claude sync pending`, so
+the three never disagree, and it writes nothing: no list, no record, no log line. One result,
+`tool: "claude"`. `data` is `{"profiles": [...]}`, one row per sync profile:
+
+| Field                | Type            | Meaning                                                                                             |
+| -------------------- | --------------- | --------------------------------------------------------------------------------------------------- |
+| `name`               | string          | The sync profile.                                                                                   |
+| `error`              | string or null  | Why this profile could not be read. The three lists are then empty.                                 |
+| `accounts`           | array of string | The `account/organization` of every member, in the profile's order: the columns. Also on `error`.   |
+| `chats`              | array           | The chats, see below.                                                                               |
+| `tasks`              | array           | The scheduled tasks of the desktop app, see below.                                                  |
+| `environments`       | array           | The saved environments, see below.                                                                  |
+| `environments_error` | string or null  | Why the desktop app's store of environments cannot be read right now. `environments` is then empty. |
+
+Every item in the three lists has these fields:
+
+| Field        | Type            | Meaning                                                                                                    |
+| ------------ | --------------- | ---------------------------------------------------------------------------------------------------------- |
+| `kind`       | string          | `chat`, `task` or `environment`.                                                                           |
+| `key`        | string          | The chat id, `task:ID` or `env:NAME`: what `claude sync decide` takes.                                     |
+| `title`      | string or null  | The chat title, or the name of the task or the environment.                                                |
+| `status`     | string          | Where it stands, see below. New values may be added: show an unknown one as not in sync.                   |
+| `waits`      | array of string | For `waits`: why, with the `reason` values of [`claude sync pending`](#claude-sync-pending). Else empty.   |
+| `changed_at` | time or null    | A chat: when its entry changed last, the newest of the accounts. Always null for a task or an environment. |
+| `accounts`   | array           | One entry per member, in the order of `accounts` above, see below.                                         |
+
+`status`:
+
+- `in_sync`: a sync has nothing to do. Every account lists it, runs the app's own import of it,
+  or the user chose to keep it out of that account after it was deleted there.
+- `ready`: the next sync changes it.
+- `waits`: a change for it waits for the desktop app; `waits` says why.
+- `to_decide`: it is in `chats` or `conflicts` of `claude sync pending`.
+- `kept_apart`: an environment whose versions the user keeps apart, and none of them changed
+  since.
+- `left_alone`: the accounts do not hold it alike, and the sync leaves it as it is: a scheduled
+  task that is the app's own import (`imported_from`), an account whose list cannot be read, a
+  chat without a transcript on this computer, a task the desktop app would not take, and the
+  like. `claude sync -n` says why.
+
+Each entry of an item's `accounts`:
+
+| Field          | Type         | Meaning                                                                                                                                                           |
+| -------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `account`      | string       | The `account/organization`.                                                                                                                                       |
+| `state`        | string       | `listed`, `missing` (it does not list it), `differs` (it holds another version than the one shown, see below), `imported` or `unknown` (its list cannot be read). |
+| `enabled`      | bool or null | Tasks only: whether this account's copy is switched on. Null when it does not list it.                                                                            |
+| `cloud_linked` | bool         | Tasks only: this account's copy moved to the cloud, so the sync keeps it switched off there: switching the task on in another account does not reach it.          |
+
+`imported` is for a task: the account runs the desktop app's own import of it under another id
+(`<id>-imported`), so it does not get the task itself. `unknown` for a task: the account's list
+cannot be read, or it holds a task the desktop app rejects, so the app reads the whole list as
+empty; every task of such a list is `unknown` in that account, and the sync leaves the list as
+it is. `differs` for a task: the account's copy is not the one shown, and the sync leaves it as
+it is, because the desktop app would not take the copy (its id or another field), or what
+chatkeep records about tasks cannot be read. A copy that only ran at another time does not
+differ. A task that is `unknown` or `differs` in an account is `left_alone`, unless the next
+sync still changes the copy of another member: then it is `ready` or `waits`. A copy the next
+sync changes is `listed`. The environments of an account belong to all of its organizations, so
+every member of one account has the same `state`.
+
+A chat also has `folder` (string or null): the folder it runs in, as the entry that changed last
+says.
+
+A task also has:
+
+| Field           | Type           | Meaning                                                                                                               |
+| --------------- | -------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `schedule`      | object         | `{"cron": string or null, "fire_at": time or null}`: the cron line, or when a one-time task runs, as the list has it. |
+| `enabled`       | bool or null   | Whether the copy shown is switched on.                                                                                |
+| `last_run`      | time or null   | The newest last run of the accounts.                                                                                  |
+| `imported_from` | string or null | For the app's own import of a task of another account of the profile: the `key` of that task. Status `left_alone`.    |
+
+The copy shown is the one a sync gives every account, or while nothing decides that, the copy
+in the list that changed last.
+
+An environment also has `environment`: the [environment](#environment) as the accounts are to
+hold it, or while they hold different versions and nothing decides which, the version used last.
+Its `cwd` and `folders` are the folders a session uses. It also has `renamed_from` (string or
+null): when one account renamed it and the next sync renames it in at least one other account
+too, the key it had. A rename the sync cannot carry out anywhere (another account has a cloud
+environment of that name, say) is no rename here: then both keys are items of their own. Such
+an environment is one item, under its new key: an account that still holds it under the old
+name has `state` `differs`, and the old key is no item of its own.
+
+`environments` is empty while the app keeps no environments on this computer, and for a profile
+whose members all belong to one account; `environments_error` is null then. While the app's
+store cannot be read (a form this chatkeep does not know, or a file that cannot be read right
+now), `environments` is empty too and `environments_error` says why. The text form says it in a
+line above the tables.
+
+```json
+{
+  "name": "work",
+  "error": null,
+  "accounts": [
+    "9eee66ff-0000-4000-8000-00000000009e/3a0a0a0a-0000-4000-8000-00000000003a",
+    "5d2c8e11-0b7a-4c3e-9a51-6a1f1f0c2b77/77c1d9a2-51f0-4a3b-8e0d-2f1b6d3c9a10"
+  ],
+  "chats": [
+    {
+      "kind": "chat",
+      "key": "70aa11bb-0000-4000-8000-000000000070",
+      "title": "Plan the release",
+      "status": "waits",
+      "waits": ["app_open"],
+      "changed_at": "2026-12-02T09:14:03Z",
+      "accounts": [
+        {
+          "account": "9eee66ff-0000-4000-8000-00000000009e/3a0a0a0a-0000-4000-8000-00000000003a",
+          "state": "listed"
+        },
+        {
+          "account": "5d2c8e11-0b7a-4c3e-9a51-6a1f1f0c2b77/77c1d9a2-51f0-4a3b-8e0d-2f1b6d3c9a10",
+          "state": "listed"
+        }
+      ],
+      "folder": "/Users/me/projects/api"
+    }
+  ],
+  "tasks": [
+    {
+      "kind": "task",
+      "key": "task:mail",
+      "title": "Morning mail",
+      "status": "in_sync",
+      "waits": [],
+      "changed_at": null,
+      "accounts": [
+        {
+          "account": "9eee66ff-0000-4000-8000-00000000009e/3a0a0a0a-0000-4000-8000-00000000003a",
+          "state": "listed",
+          "enabled": false,
+          "cloud_linked": true
+        },
+        {
+          "account": "5d2c8e11-0b7a-4c3e-9a51-6a1f1f0c2b77/77c1d9a2-51f0-4a3b-8e0d-2f1b6d3c9a10",
+          "state": "listed",
+          "enabled": true,
+          "cloud_linked": false
+        }
+      ],
+      "schedule": { "cron": "0 8 * * 1-5", "fire_at": null },
+      "enabled": true,
+      "last_run": "2026-12-02T08:00:12Z",
+      "imported_from": null
+    }
+  ],
+  "environments": [
+    {
+      "kind": "environment",
+      "key": "env:api",
+      "title": "Api",
+      "status": "kept_apart",
+      "waits": [],
+      "changed_at": null,
+      "accounts": [
+        {
+          "account": "9eee66ff-0000-4000-8000-00000000009e/3a0a0a0a-0000-4000-8000-00000000003a",
+          "state": "listed"
+        },
+        {
+          "account": "5d2c8e11-0b7a-4c3e-9a51-6a1f1f0c2b77/77c1d9a2-51f0-4a3b-8e0d-2f1b6d3c9a10",
+          "state": "differs"
+        }
+      ],
+      "environment": {
+        "name": "Api",
+        "target": "local",
+        "cwd": "/Users/me/projects/api",
+        "folders": [],
+        "folder_settings": {},
+        "model": "claude-opus-4-5",
+        "effort": "high",
+        "worktree": true,
+        "fast_mode": null,
+        "last_used": "2026-11-29T16:02:11Z"
+      },
+      "renamed_from": null
+    }
+  ],
+  "environments_error": null
+}
+```
+
 ### `claude sync decide`
 
-`chatkeep claude sync decide --json NAME [--remove ID]... [--keep ID]... [--restore ID]... [--use KEY=ACCOUNT]... [--keep-apart KEY]... -y|-n`
+`chatkeep claude sync decide --json NAME [--remove ID]... [--keep ID]... [--restore ID]... [--use KEY=ACCOUNT]... [--keep-apart KEY]... [--exact] [--expect KEY=FINGERPRINT]... -y|-n`
 
 A write: it answers with a report like `claude sync`. `--remove` takes the chat, scheduled task
 or environment out of the accounts that still list it, `--keep` leaves it there and stops
@@ -1136,6 +1431,56 @@ holds, except an account that deleted the environment. KEY is the `key` of the c
 start of it; ACCOUNT is an `account/organization` from `versions[].accounts`, the account id, or
 the start of that id. `--keep-apart KEY` leaves every version where it is and stops asking; when
 one of those versions changes later, the environment is in `conflicts` again.
+
+**`--exact`.** Without it, an ID or KEY that matches no key in full is taken as the start of
+one, so a key that went stale (`env:api`, after that environment was decided elsewhere) can
+name another item (`env:api tests`). With `--exact` every ID and KEY must be a whole `chat` or
+`key`, and ACCOUNT a whole `account/organization` or account id, all taken as given, outer
+spaces included (without `--exact` an ACCOUNT is trimmed). One that matches nothing fails
+with `failed` and changes nothing, also when the other decisions of the same run would match.
+An app that passes the keys it was shown should always give `--exact`.
+
+**`--expect KEY=FINGERPRINT`.** Ties a choice to what was shown. KEY is matched like the other
+keys (in full under `--exact`); FINGERPRINT is the `fingerprint` of that conflict in
+`claude sync pending`. Give it for every conflict the run decides on. Before anything else, a
+dry run and a real run alike check that each KEY is still a conflict with that fingerprint.
+When one is not (it changed, also by a sync in the background, or it is no conflict any more),
+the run fails with `failed`, `reason` `conflict_changed`, and changes nothing: no list, no
+record, no log line, no page storage, also not for the other decisions of the same run. Show
+`claude sync pending` again and ask again. Without `--expect` nothing is checked.
+
+A decision reads the saved environments twice: once to find the conflicts (that read is
+checked against the fingerprints), and once more to work out what to write. With `--expect`,
+right after the second read and before anything else (before it looks at the app again, and
+before it refuses two picked versions that cannot both hold), it works out what the decision
+asked for does to the environments from the first read and from the second, by the same code,
+and compares the two: the writes, the report lines, the changes to the records, whether the
+store would take the writes, and whether the decision is refused and why. When they differ,
+or when any list of the profile's accounts in the store changed between the two reads, the
+run fails with `conflict_changed` and nothing is written. What remains is the short time
+between the second read and the write: right before it writes, chatkeep checks again that the
+lists of the profile's accounts are what the second read saw, but cloud environments and the
+folder values the app keeps outside any environment are not part of that last check, and
+nothing keeps two chatkeep runs apart. The store write itself makes its checks again then,
+and refuses the whole write for any of them.
+
+```json
+{
+  "ok": false,
+  "command": "claude sync decide",
+  "error": {
+    "kind": "failed",
+    "message": "Api changed since it was shown. Look at it again before you choose.",
+    "hint": null,
+    "queue_args": null,
+    "reason": "conflict_changed"
+  },
+  "results": []
+}
+```
+
+The message names the environment by its `title` now, or by KEY as given when it is no
+conflict any more.
 
 A picked version brings its model, effort and fast mode to its folder in every account that gets
 it, and so to every other environment of that account that starts in the same folder
@@ -1151,7 +1496,7 @@ work at once.
 
 ### `claude sync restore-environments`
 
-`chatkeep claude sync restore-environments --json -y|-n`
+`chatkeep claude sync restore-environments --json [--backup ID] -y|-n`
 
 A write. Before a sync changes the environments it copies the desktop app's page storage and the
 file that mirrors it to `~/.chatkeep/backups/environments/`, one folder per write, and keeps the
@@ -1165,12 +1510,46 @@ the user how old the backup is (`backup.taken_at`) before running it with `-y`.
 What is there now is backed up first, the same way, so running the command once more undoes it.
 The old storage is only removed once the backup is in place and reads back as it should;
 otherwise it is moved back and the command fails with `failed`, saying that the storage is as it
-was. It also fails with `failed` while the desktop app is open, and when there is no backup.
+was. It also fails with `failed`, and changes nothing, with this `reason` (see
+[Reasons](#reasons)):
+
+- `no_environments`: the app keeps no saved environments on this computer.
+- `processes_unknown`: the running programs could not be read, so it is not known whether the
+  app runs.
+- `app_running`: the desktop app is running.
+- `storage_in_use`: the app is not running, but another program has its page storage open.
+- `no_backup`: there is no backup.
+- `backup_changed`: `--backup ID` was given and that backup is not the newest one any more.
+
+They are checked in this order, so the first that holds is the one reported.
+
+**`--backup ID`.** Without it the command puts back whatever backup is newest when it runs. A
+sync between the dry run and the real run makes a newer backup, which would then go back
+unseen. So pass the `backup.id` of the dry run: the real run then puts back that backup only,
+and when that backup is not the newest one any more (a newer one was made, or it was removed)
+it fails with `failed`, `reason` `backup_changed`, and changes nothing. Show the new dry run and ask again. A dry run with `--backup` checks the
+same.
+
+```json
+{
+  "ok": false,
+  "command": "claude sync restore-environments",
+  "error": {
+    "kind": "failed",
+    "message": "The backup 20261130T172634.657Z that was shown is not the newest backup of the saved environments any more: the newest is 20261130T191502.114Z. Look at it again before you put it back.",
+    "hint": null,
+    "queue_args": null,
+    "reason": "backup_changed"
+  },
+  "results": []
+}
+```
 
 It answers with a report, title `Restore environments (Claude Code)`, plus `backup`:
 
 | Field       | Type           | Meaning                                                                |
 | ----------- | -------------- | ---------------------------------------------------------------------- |
+| `id`        | string         | What names the backup: the name of its folder. `--backup` takes it.    |
 | `path`      | string         | The folder of the backup that is put back.                             |
 | `taken_at`  | time or null   | When that backup was taken: the moment the page storage goes back to.  |
 | `kept_path` | string or null | The backup made of what was there until now. Null in a dry run (`-n`). |
@@ -1189,6 +1568,7 @@ differ are in `conflicts` of `claude sync pending`, and no sync picks one of the
   ],
   "rewritten_keys": [],
   "backup": {
+    "id": "20261130T172634.657Z",
     "path": "/Users/me/.chatkeep/backups/environments/20261130T172634.657Z",
     "taken_at": "2026-11-30T17:26:34Z",
     "kept_path": null
@@ -1206,11 +1586,11 @@ One result, `tool: "claude"`. `data` is `{"entries": [...]}`, the newest N, olde
 | --------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | `at`      | time or null    | When (the last time, for a repeated change).                                                                                    |
 | `profile` | string or null  | The sync profile.                                                                                                               |
-| `action`  | string          | `add`, `update`, `remove`, `keep`, or `note` (from the watcher, or about a backup).                                             |
+| `action`  | string          | `add`, `update`, `remove`, `keep`, `note` (from the watcher, or about a backup), `make_local` or `remove_local`.                |
 | `chat`    | string or null  | The chat id, `task:ID` for a scheduled task, or `env:NAME` for an environment.                                                  |
 | `title`   | string or null  | The chat title, the name of the task or the environment, or the text of a note.                                                 |
 | `account` | string or null  | The `account/organization` whose list changed. For an environment, the first member of the profile that belongs to the account. |
-| `kind`    | string          | `chat`, `task` for a scheduled task, or `environment`. A note about environments has `environment` too.                         |
+| `kind`    | string          | `chat`, `task` for a scheduled task, `environment`, `connector` or `plugin`. A note about environments has `environment` too.   |
 | `source`  | string          | `manual` for a sync someone ran, `watch` for the watcher.                                                                       |
 | `changed` | array of string | For an update: what differed, e.g. `title`.                                                                                     |
 | `times`   | int             | How often this happened in a row.                                                                                               |
@@ -1223,6 +1603,13 @@ rename is an `update` with `name` in `changed`, under the new key. Choosing a ve
 picked version (it starts in the same folder of that account) is logged as an `update` too, with
 the fields that changed in `changed`: `model`, `effort`, `fast_mode` or `chip_level`. The watcher notes an environment that differs
 or was deleted once, with the environment in `chat`, and again when its versions change.
+
+A successful `claude connectors make-local` or `claude plugins make-local` logs a `make_local`,
+and `claude connectors remove-local` or `claude plugins remove-local` a `remove_local`, with
+`kind` `connector` or `plugin` and the name in Claude Code in `title`: the local server name, or
+the plugin name. Nothing else of it is logged, never an address. `profile`, `chat` and `account`
+are null, `source` is `manual`. A dry run, a run with nothing to do and a run that fails log
+nothing.
 
 ```json
 {
@@ -1267,6 +1654,18 @@ or was deleted once, with the environment in `chat`, and again when its versions
             "account": null,
             "kind": "environment",
             "source": "watch",
+            "changed": [],
+            "times": 1
+          },
+          {
+            "at": "2026-12-01T14:30:00Z",
+            "profile": null,
+            "action": "make_local",
+            "chat": null,
+            "title": "plane",
+            "account": null,
+            "kind": "connector",
+            "source": "manual",
             "changed": [],
             "times": 1
           }
@@ -2082,7 +2481,9 @@ runs. A name never starts with a dash and always stands behind `--`. Only an htt
 address, trimmed and written out again by the parser, is handed over. chatkeep then reads the
 settings back: the run fails when the server is not there with that address (or still there). It
 copies no sign-in: the user connects once in Claude Code afterwards. They never wait for Claude
-Code to be closed, so they give no `tool_running`. `-n` runs nothing.
+Code to be closed, so they give no `tool_running`. `-n` runs nothing. A run that changed
+something adds a line with the server's name, and nothing else of it, to the
+[sync log](#claude-sync-log).
 
 A connector whose `needs_url` is `true` fails with `missing_argument` without `--url`: the address
 chatkeep knows is masked, so the user types it (or gives the whole address as `CONNECTOR`). The
@@ -2173,7 +2574,8 @@ deletes the copy. A removal that stopped half way can be finished: a row with a 
 has `can_remove_local: true`, and `remove-local` then only cleans up. A failed install leaves
 nothing behind: no copy, and no marketplace in Claude Code when no other copy uses it. `-n` copies
 and runs nothing. After a run chatkeep reads Claude Code's list again and fails when the plugin
-is not installed under the id it expected (or still is).
+is not installed under the id it expected (or still is). A run that changed something adds a
+line with the plugin's name to the [sync log](#claude-sync-log).
 
 `data` is the [Report](#report) plus `plugin` (the name in Claude Code), `commands` (what Claude
 Code is asked to run, for display), `source` (`upstream`, `cached`, or `null` for a removal or when
@@ -2361,9 +2763,9 @@ still open, it is `tool_running` with `queue_args: null`, and `results` holds th
 ## Errors, examples
 
 ```json
-{"ok":false,"command":"mv","error":{"kind":"missing_argument","message":"mv needs FROM and TO, or --replace FROM TO","hint":"Pass it on the command line; --json never asks.","queue_args":null},"results":[]}
-{"ok":false,"command":"mv","error":{"kind":"needs_confirmation","message":"mv changes data and --json never asks","hint":"Pass -n to see the plan, or -y to run it.","queue_args":null},"results":[]}
-{"ok":false,"command":"mv","error":{"kind":"missing_argument","message":"/Users/me/projects/auth exists in profiles default, resolved","hint":"Pass --profile with one of: default, resolved.","queue_args":null},"results":[]}
-{"ok":false,"command":null,"error":{"kind":"usage","message":"unrecognized subcommand 'bogus'","hint":null,"queue_args":null},"results":[]}
-{"ok":false,"command":"update","error":{"kind":"unsupported_in_json","message":"update has no JSON output","hint":"Run it without --json.","queue_args":null},"results":[]}
+{"ok":false,"command":"mv","error":{"kind":"missing_argument","message":"mv needs FROM and TO, or --replace FROM TO","hint":"Pass it on the command line; --json never asks.","queue_args":null,"reason":null},"results":[]}
+{"ok":false,"command":"mv","error":{"kind":"needs_confirmation","message":"mv changes data and --json never asks","hint":"Pass -n to see the plan, or -y to run it.","queue_args":null,"reason":null},"results":[]}
+{"ok":false,"command":"mv","error":{"kind":"missing_argument","message":"/Users/me/projects/auth exists in profiles default, resolved","hint":"Pass --profile with one of: default, resolved.","queue_args":null,"reason":null},"results":[]}
+{"ok":false,"command":null,"error":{"kind":"usage","message":"unrecognized subcommand 'bogus'","hint":null,"queue_args":null,"reason":null},"results":[]}
+{"ok":false,"command":"update","error":{"kind":"unsupported_in_json","message":"update has no JSON output","hint":"Run it without --json.","queue_args":null,"reason":null},"results":[]}
 ```

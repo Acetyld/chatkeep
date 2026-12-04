@@ -84,19 +84,23 @@ struct MenuCommands: Commands {
                 .keyboardShortcut("r", modifiers: [.command, .shift])
                 .disabled(app.screen != .projects && app.screen != .stats)
             Divider()
-            ForEach(Array(Screen.allCases.enumerated()), id: \.element) { index, screen in
-                Button(screen.title) { app.screen = screen }
-                    .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
+            // The screens in sidebar order, a divider between the groups, as in the sidebar.
+            ForEach(Screen.Group.allCases, id: \.self) { group in
+                ForEach(Screen.screens(in: group)) { screen in
+                    if let shortcut = screen.shortcut {
+                        Button(screen.title) { app.screen = screen }
+                            .keyboardShortcut(KeyEquivalent(shortcut.key), modifiers: shortcut.option ? [.command, .option] : .command)
+                    } else {
+                        Button(screen.title) { app.screen = screen }
+                    }
+                }
+                Divider()
             }
-            Divider()
             Picker("Projects of", selection: Binding(get: { app.projects.filter }, set: { show($0) })) {
                 ForEach(ProjectsModel.Filter.allCases) { Text($0.title).tag($0) }
             }
-            Picker("Accounts & Sync Page", selection: Binding(get: { app.accounts.tab }, set: { show($0) })) {
-                ForEach(AccountsModel.Tab.allCases) { Text($0.title).tag($0) }
-            }
-            Picker("Connectors & Plugins Page", selection: Binding(get: { app.connectors.tab }, set: { app.connectors.show($0, in: app) })) {
-                ForEach(ConnectorsModel.Tab.allCases) { Text($0.title).tag($0) }
+            Picker("Activity of", selection: Binding(get: { app.activity.filter }, set: { show($0) })) {
+                ForEach(ActivityFilter.allCases) { Text($0.title).tag($0) }
             }
             Picker("Stats of", selection: Binding(get: { app.stats.tool }, set: { show($0) })) {
                 Text(Tool.claude.label).tag(Tool.claude)
@@ -175,8 +179,9 @@ struct MenuCommands: Commands {
 
     private var accountsMenu: some Commands {
         CommandMenu("Accounts") {
-            Button("Sync Now…") { app.present(.syncNow(profile: nil)) }
+            Button(MenuTitle.make("Sync Now…", unavailable: app.accounts.syncNowProblem)) { app.present(.syncNow(profile: nil)) }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
+                .disabled(app.accounts.syncNowProblem != nil)
             Menu("Decide on Deleted Items") {
                 ForEach(app.accounts.profilesWithPending, id: \.self) { profile in
                     Button("\(profile) (\(app.accounts.waitingCount(in: profile)))…") {
@@ -191,14 +196,21 @@ struct MenuCommands: Commands {
             ))
             .disabled(app.accounts.auto.value == nil || app.accounts.isSwitchingAuto)
             Divider()
-            Button("New Sync Profile…") { app.present(.editSyncProfile(name: nil, adding: false)) }
+            Button(MenuTitle.make("New Sync Profile…", unavailable: app.accounts.newProfileProblem)) {
+                app.present(.editSyncProfile(name: nil, adding: false))
+            }
+            .disabled(app.accounts.newProfileProblem != nil)
             Divider()
-            Button("Name Account…") {
+            let accountProblem = app.accounts.menuAccountProblem(screen: app.screen)
+            Button(MenuTitle.make("Name Account…", unavailable: accountProblem)) {
                 if let account = selectedAccount { app.accounts.startRenaming(account) }
             }
             .disabled(selectedAccount == nil)
-            Button("Copy Chats to Another Account…") { app.present(.copyAccountChats(from: selectedAccount)) }
-            Button("Show Chat List in Finder") {
+            Button(MenuTitle.make("Copy Chats to Another Account…", unavailable: app.accounts.copyChatsProblem)) {
+                app.present(.copyAccountChats(from: selectedAccount))
+            }
+            .disabled(app.accounts.copyChatsProblem != nil)
+            Button(MenuTitle.make("Show Chat List in Finder", unavailable: accountProblem)) {
                 if let account = selectedAccount { Reveal.inFinder(account.dir) }
             }
             .disabled(selectedAccount == nil)
@@ -207,9 +219,9 @@ struct MenuCommands: Commands {
         }
     }
 
-    /// The account the Accounts menu acts on: the selected one, while the accounts list shows.
+    /// The account the Accounts menu acts on: the selected one, while the Accounts screen shows.
     private var selectedAccount: Account? {
-        app.screen == .accounts && app.accounts.tab == .accounts ? app.accounts.selectedAccount : nil
+        app.screen == .accounts ? app.accounts.selectedAccount : nil
     }
 
     // MARK: - Tools
@@ -263,7 +275,13 @@ struct MenuCommands: Commands {
         case .history: app.history.load()
         case .stats: app.stats.load(fresh: fresh)
         case .accounts: app.accounts.loadAll()
-        case .connectors: app.connectors.loadAll()
+        case .chats, .tasks, .environments: app.syncItems.reload(with: app.accounts)
+        case .connectors, .plugins: app.connectors.loadAll()
+        case .todo:
+            app.connectors.loadAll()
+            // What the Claude app has open sets the state of each card.
+            app.accounts.loadList()
+        case .activity: app.activity.load()
         case .maintenance: app.maintenance.load()
         }
     }
@@ -274,9 +292,9 @@ struct MenuCommands: Commands {
         app.projects.filter = filter
     }
 
-    private func show(_ tab: AccountsModel.Tab) {
-        app.screen = .accounts
-        app.accounts.tab = tab
+    private func show(_ filter: ActivityFilter) {
+        app.screen = .activity
+        app.activity.filter = filter
     }
 
     private func show(_ tool: Tool) {

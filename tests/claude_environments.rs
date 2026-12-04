@@ -572,6 +572,40 @@ mod store {
     // Refusals
     // -----------------------------------------------------------------------------------
 
+    /// Iterating a store must always end at once. The LevelDB library samples reads with a
+    /// random period, and as published (3.0.3) half of those periods were negative, so a
+    /// sample could spin for seconds or minutes; `vendor/rusty-leveldb-3.0.3` fixes that one
+    /// line. Without it, some of these twenty thousand reads take seconds (or never end), while
+    /// with it each one takes milliseconds.
+    #[test]
+    fn many_reads_of_a_store_all_end_quickly() {
+        let fixture = Fixture::new();
+        let store = fixture.store.clone();
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut db = DB::open(&store, reopen()).unwrap();
+            let (mut key, mut value) = (Vec::new(), Vec::new());
+            let mut slowest = std::time::Duration::ZERO;
+            for _ in 0..20_000 {
+                let started = std::time::Instant::now();
+                let mut iter = db.new_iter().unwrap();
+                while iter.advance() {
+                    assert!(iter.current(&mut key, &mut value));
+                }
+                slowest = slowest.max(started.elapsed());
+            }
+            db.close().unwrap();
+            done.send(slowest).unwrap();
+        });
+        let slowest = finished
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("20000 reads of the store did not end within 60 seconds");
+        assert!(
+            slowest < std::time::Duration::from_secs(1),
+            "the slowest of 20000 reads of the store took {slowest:?}"
+        );
+    }
+
     #[test]
     fn refuses_while_the_app_runs() {
         let mut fixture = Fixture::new();
@@ -590,6 +624,85 @@ mod store {
         let app = LockHolder::hold(HOLD_LOCK, &fixture.store.join("LOCK"));
         let refusal = fixture.refused(&[change(A, vec![local("n", "New", 1, "/n")])]);
         assert_eq!(refusal, Refusal::StoreLocked(Some(app.0.id())));
+    }
+
+    /// The reason and the message of a refused `claude sync restore-environments`.
+    fn restore_reason(rt: &chatkeep::claude::Runtime, expected: Option<&str>) -> (String, String) {
+        let err = chatkeep::claude::sync::restore_environments(rt, expected).unwrap_err();
+        let reasoned = err
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<chatkeep::ui::Reasoned>())
+            .unwrap_or_else(|| panic!("no reason: {err:#}"));
+        (reasoned.reason.to_string(), reasoned.message.clone())
+    }
+
+    /// A process table that cannot be read.
+    struct NoProcessTable;
+
+    impl ProcessSource for NoProcessTable {
+        fn processes(&self) -> anyhow::Result<Vec<ProcessInfo>> {
+            anyhow::bail!("no table")
+        }
+    }
+
+    #[test]
+    fn a_restore_while_the_storage_is_held_or_the_processes_are_unknown_says_why() {
+        let mut fixture = Fixture::new();
+        fixture
+            .write(&[change(A, vec![local("n", "New", 1, "/n")])])
+            .unwrap();
+        let before = (fixture.rows(), fixture.backups());
+        {
+            let app = LockHolder::hold(HOLD_LOCK, &fixture.store.join("LOCK"));
+            let (reason, message) = restore_reason(&fixture.home.rt, None);
+            assert_eq!(reason, "storage_in_use");
+            assert_eq!(
+                message,
+                format!(
+                    "Another program has the app's page storage open (pid {}). Quit it first.",
+                    app.0.id()
+                )
+            );
+        }
+        fixture.home.rt.processes = Arc::new(NoProcessTable);
+        let (reason, message) = restore_reason(&fixture.home.rt, None);
+        assert_eq!(reason, "processes_unknown");
+        assert_eq!(
+            message,
+            "Could not check whether the Claude desktop app is running: no table"
+        );
+        assert!((fixture.rows(), fixture.backups()) == before);
+    }
+
+    #[test]
+    fn a_named_backup_that_is_not_the_newest_any_more_is_refused_in_true_words() {
+        let fixture = Fixture::new();
+        for round in 0..2u64 {
+            fixture
+                .write(&[change(A, vec![local("n", "New", round, "/n")])])
+                .unwrap();
+        }
+        let made = fixture.backups();
+        let id = |path: &Path| path.file_name().unwrap().to_string_lossy().into_owned();
+        let (older, newest) = (id(&made[0]), id(&made[1]));
+        let before = (fixture.rows(), fixture.backups());
+        let words = |named: &str| {
+            format!(
+                "The backup {named} that was shown is not the newest backup of the saved environments any more: the newest is {newest}. Look at it again before you put it back."
+            )
+        };
+        // An older backup that still exists.
+        assert_eq!(
+            restore_reason(&fixture.home.rt, Some(&older)),
+            ("backup_changed".to_string(), words(&older))
+        );
+        // A backup that was removed since.
+        fs::remove_dir_all(&made[0]).unwrap();
+        assert_eq!(
+            restore_reason(&fixture.home.rt, Some(&older)),
+            ("backup_changed".to_string(), words(&older))
+        );
+        assert!((fixture.rows(), fixture.backups()) == (before.0, made[1..].to_vec()));
     }
 
     #[test]

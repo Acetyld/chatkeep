@@ -174,6 +174,10 @@ pub enum SyncAction {
     /// are still listed in another, the environments whose accounts hold different
     /// versions, and how many changes wait for the desktop app.
     Pending(SyncPendingArgs),
+    /// Show every chat, scheduled task and environment of a sync profile, with which
+    /// accounts list it and whether it is in sync, waits for the desktop app, or waits for a
+    /// decision.
+    Items(SyncPendingArgs),
     /// Decide what happens to those chats, scheduled tasks and environments: remove them from
     /// the other accounts, keep them there, or put them back. For an environment whose
     /// accounts hold different versions: pick the version every account gets, or keep the
@@ -182,7 +186,17 @@ pub enum SyncAction {
     /// Put the newest backup of the desktop app's page storage back: everything the app keeps
     /// there, for every account, as it was before the last sync that changed the
     /// environments. What is there now is backed up first. The desktop app must be quit.
-    RestoreEnvironments(WriteFlags),
+    RestoreEnvironments(RestoreEnvironmentsArgs),
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct RestoreEnvironmentsArgs {
+    #[command(flatten)]
+    pub flags: WriteFlags,
+    /// Put back only this backup: its id, as a dry run (-n) shows it. When a newer backup was
+    /// made since, nothing changes.
+    #[arg(long, value_name = "ID", value_hint = ValueHint::Other)]
+    pub backup: Option<String>,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -219,6 +233,15 @@ pub struct SyncDecideArgs {
     /// of them changes.
     #[arg(long, value_name = "KEY", value_hint = ValueHint::Other)]
     pub keep_apart: Vec<String>,
+    /// Take every ID and KEY only in full, and ACCOUNT only as account/organization or a
+    /// whole account id. One that matches nothing is an error, and nothing changes.
+    #[arg(long)]
+    pub exact: bool,
+    /// Decide only while environment KEY (matched like the other keys) still differs as it
+    /// did when it was shown: FINGERPRINT is its fingerprint in claude sync pending --json.
+    /// When it changed since, nothing changes.
+    #[arg(long, value_name = "KEY=FINGERPRINT", value_hint = ValueHint::Other)]
+    pub expect: Vec<String>,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -2379,8 +2402,8 @@ pub fn common_of(command: &Command) -> CommonArgs {
                 }
                 Some(SyncAction::Rm(args)) => flags_only(args.flags.dry_run, args.flags.yes),
                 Some(SyncAction::Decide(args)) => flags_only(args.flags.dry_run, args.flags.yes),
-                Some(SyncAction::RestoreEnvironments(flags)) => {
-                    flags_only(flags.dry_run, flags.yes)
+                Some(SyncAction::RestoreEnvironments(args)) => {
+                    flags_only(args.flags.dry_run, args.flags.yes)
                 }
                 Some(_) => flags_only(false, false),
             },
@@ -2695,6 +2718,9 @@ pub fn command_args(command: &Command) -> Vec<String> {
                 Some(SyncAction::Pending(args)) => {
                     vec!["pending".into(), args.profile.clone().unwrap_or_default()]
                 }
+                Some(SyncAction::Items(args)) => {
+                    vec!["items".into(), args.profile.clone().unwrap_or_default()]
+                }
                 Some(SyncAction::Decide(args)) => std::iter::once("decide".to_string())
                     .chain(std::iter::once(args.name.clone()))
                     .chain(
@@ -2722,8 +2748,22 @@ pub fn command_args(command: &Command) -> Vec<String> {
                             .iter()
                             .flat_map(|key| ["--keep-apart".to_string(), key.clone()]),
                     )
+                    .chain(args.exact.then(|| "--exact".to_string()))
+                    .chain(
+                        args.expect
+                            .iter()
+                            .flat_map(|pair| ["--expect".to_string(), pair.clone()]),
+                    )
                     .collect(),
-                Some(SyncAction::RestoreEnvironments(_)) => vec!["restore-environments".into()],
+                Some(SyncAction::RestoreEnvironments(args)) => {
+                    std::iter::once("restore-environments".to_string())
+                        .chain(
+                            args.backup
+                                .iter()
+                                .flat_map(|id| ["--backup".to_string(), id.clone()]),
+                        )
+                        .collect()
+                }
                 Some(SyncAction::Auto(args)) => vec![
                     "auto".into(),
                     match args.action {

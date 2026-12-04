@@ -2,6 +2,28 @@ import Foundation
 
 /// `claude accounts ls`: one row per organization of each Claude desktop app account.
 public struct AccountList: Codable, Sendable, Hashable, ResultPayload {
+    /// What the Claude app has open, by the same look a sync takes.
+    public struct App: Codable, Sendable, Hashable {
+        /// The Claude app runs; `nil` when the running programs could not be read, so it is not
+        /// known.
+        public var running: Bool?
+        /// The `account/organization` it has open, when that is beyond doubt.
+        public var open: String?
+        /// Whether `open` can be believed: true while the app is quit and when `open` is set.
+        public var openKnown: Bool
+        /// Why `running` is not known; `nil` otherwise and from an older tool.
+        public var error: String?
+
+        public init(running: Bool?, open: String? = nil, openKnown: Bool, error: String? = nil) {
+            self.running = running
+            self.open = open
+            self.openKnown = openKnown
+            self.error = error
+        }
+    }
+
+    /// Missing from a tool from before it said what the app has open.
+    public var app: App?
     public var accounts: [Account]
 }
 
@@ -95,6 +117,12 @@ public struct SyncProfiles: Codable, Sendable, Hashable, ResultPayload {
         public var accounts: [Member]
 
         public var id: String { name }
+
+        /// Why an account cannot be taken out, for the tooltip of its remove button; `nil` when
+        /// it can. A profile syncs between at least two accounts.
+        public var removeMemberProblem: String? {
+            accounts.count > 2 ? nil : "A sync profile needs at least two accounts. Remove the profile instead."
+        }
     }
 
     public struct Member: Codable, Sendable, Hashable, Identifiable {
@@ -113,6 +141,11 @@ public struct SyncProfiles: Codable, Sendable, Hashable, ResultPayload {
     /// Sorted by name.
     public var profiles: [Profile]
     public var auto: AutoSyncStatus
+
+    /// The names of the profiles an `account/organization` syncs in, in the order they are listed.
+    public func names(containing member: String) -> [String] {
+        profiles.filter { $0.accounts.contains { $0.member == member } }.map(\.name)
+    }
 }
 
 /// What a sync carries between accounts: a chat, or an item of the desktop app that syncs the
@@ -216,6 +249,9 @@ public struct SyncPending: Codable, Sendable, Hashable, ResultPayload {
         /// picked: the desktop app keeps one model and effort per folder. Missing from older
         /// tools.
         public var alsoChanges: [String]
+        /// How the conflict is now, for `claude sync decide --expect KEY=FINGERPRINT`: the tool
+        /// refuses with `conflict_changed` when it no longer matches. Missing from older tools.
+        public var fingerprint: String? = nil
 
         public var id: String { key }
 
@@ -249,15 +285,6 @@ public struct SyncPending: Codable, Sendable, Hashable, ResultPayload {
             return accounts == 2
                 ? "Both accounts changed it since the last sync."
                 : "The accounts changed it in different ways since the last sync."
-        }
-
-        /// What picking a version does beyond this environment, as a sentence: `Picking a version
-        /// also changes the model and effort of “api” and “web”`. Nothing when it changes no
-        /// other environment.
-        public var alsoChangesNote: String? {
-            guard !alsoChanges.isEmpty else { return nil }
-            let names = alsoChanges.map { "\u{201C}\($0)\u{201D}" }
-            return "Picking a version also changes the model and effort of \(Words.list(names))"
         }
 
         /// What differs, in words: `folders and model`. The folder work starts in and the other
@@ -408,6 +435,7 @@ extension SyncPending.Conflict {
         versions = try container.decode([Version].self, forKey: .versions)
         // A tool from before it told which other environments a pick changes writes none.
         alsoChanges = try container.decodeIfPresent([String].self, forKey: .alsoChanges) ?? []
+        fingerprint = try container.decodeIfPresent(String.self, forKey: .fingerprint)
     }
 }
 
@@ -582,10 +610,14 @@ public struct SyncLog: Codable, Sendable, Hashable, ResultPayload {
             case keep
             /// A message from the watcher; `title` holds its text.
             case note
+            /// A connector or plugin was added to Claude Code on this Mac.
+            case makeLocal
+            /// A connector or plugin was taken out of Claude Code on this Mac.
+            case removeLocal
             /// A word this app does not know yet, as the tool wrote it.
             case unknown(String)
 
-            public static let known: [Self] = [.add, .update, .remove, .keep, .note]
+            public static let known: [Self] = [.add, .update, .remove, .keep, .note, .makeLocal, .removeLocal]
 
             public var rawValue: String {
                 switch self {
@@ -594,6 +626,8 @@ public struct SyncLog: Codable, Sendable, Hashable, ResultPayload {
                 case .remove: "remove"
                 case .keep: "keep"
                 case .note: "note"
+                case .makeLocal: "make_local"
+                case .removeLocal: "remove_local"
                 case .unknown(let raw): raw
                 }
             }
@@ -629,7 +663,8 @@ public struct SyncLog: Codable, Sendable, Hashable, ResultPayload {
         public var title: String?
         /// The `account/organization` whose list changed.
         public var account: String?
-        public var source: Source
+        /// Who started it. Missing from a row that does not say.
+        public var source: Source?
         /// For an update: what differed. A renamed environment has `name` here.
         public var changed: [String]
         /// How often this happened in a row.
@@ -643,6 +678,50 @@ public struct SyncLog: Codable, Sendable, Hashable, ResultPayload {
     }
 
     public var entries: [Entry]
+
+    public init(entries: [Entry]) {
+        self.entries = entries
+    }
+
+    /// Rows are read one by one: a row this app cannot read, such as one from a newer tool that
+    /// leaves out a field, is skipped instead of hiding the whole list.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        var rows = try container.nestedUnkeyedContainer(forKey: .entries)
+        var entries: [Entry] = []
+        while !rows.isAtEnd {
+            if let entry = try? rows.decode(Entry.self) {
+                entries.append(entry)
+            } else {
+                // Step over the row that could not be read.
+                _ = try rows.decode(Skipped.self)
+            }
+        }
+        self.entries = entries
+    }
+
+    /// Takes any value, so a row that cannot be read is stepped over whatever it holds.
+    private struct Skipped: Decodable {
+        init(from decoder: any Decoder) throws {}
+    }
+}
+
+extension SyncLog.Entry {
+    /// Only the action is needed. The rest is filled in when the row leaves it out, as rows about
+    /// connectors and plugins name no profile or account.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        at = try container.decodeIfPresent(Date.self, forKey: .at)
+        profile = try container.decodeIfPresent(String.self, forKey: .profile)
+        action = try container.decode(Action.self, forKey: .action)
+        chat = try container.decodeIfPresent(String.self, forKey: .chat)
+        kind = try container.decodeIfPresent(SyncKind.self, forKey: .kind)
+        title = try container.decodeIfPresent(String.self, forKey: .title)
+        account = try container.decodeIfPresent(String.self, forKey: .account)
+        source = try container.decodeIfPresent(Source.self, forKey: .source)
+        changed = try container.decodeIfPresent([String].self, forKey: .changed) ?? []
+        times = try container.decodeIfPresent(Int.self, forKey: .times) ?? 1
+    }
 }
 
 /// Words in a sentence.

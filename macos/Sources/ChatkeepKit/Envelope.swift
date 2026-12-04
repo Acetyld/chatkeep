@@ -92,6 +92,8 @@ struct EnvelopeHead: Decodable {
         var message: String
         var hint: String?
         var queueArgs: [String]?
+        /// A stable word for why it was refused; missing from an older tool.
+        var reason: String?
     }
 
     var ok: Bool
@@ -132,6 +134,7 @@ public enum EnvelopeDecoder {
                 message: failure.message,
                 hint: failure.hint,
                 queueArgs: failure.queueArgs,
+                reason: failure.reason,
                 command: head.command,
                 exitCode: exitCode,
                 document: document

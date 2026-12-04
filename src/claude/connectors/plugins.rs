@@ -12,6 +12,7 @@ use super::address::clean;
 use super::args::PluginFrom;
 use super::tool::ClaudeCli;
 use super::{People, reach_warning, record_time};
+use crate::claude::sync::{self, LocalChange};
 use crate::claude::{Layout, Runtime, config, desktop};
 use crate::engine::Report;
 use crate::engine::fsops::{remove_path, write_atomic};
@@ -1271,5 +1272,15 @@ pub fn apply(rt: &Runtime, cli: Option<&ClaudeCli>, plan: &Plan) -> Result<Repor
             if plan.expect_present { "not" } else { "still" }
         );
     }
+    sync::log_local(
+        &rt.layout.chatkeep_home,
+        if plan.expect_present {
+            LocalChange::MadeLocal
+        } else {
+            LocalChange::RemovedLocal
+        },
+        "plugin",
+        &plan.plugin,
+    );
     Ok(plan.report.clone())
 }

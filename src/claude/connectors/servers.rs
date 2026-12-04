@@ -12,6 +12,7 @@ use super::address::{self, Address, clean};
 use super::args::{ConnectorLocalArgs, Transport};
 use super::tool::ClaudeCli;
 use super::{People, reach_warning, record_time};
+use crate::claude::sync::{self, LocalChange};
 use crate::claude::{Layout, Runtime, config, desktop};
 use crate::engine::Report;
 use crate::ui;
@@ -931,5 +932,16 @@ pub fn apply(rt: &Runtime, cli: Option<&ClaudeCli>, plan: &Plan) -> Result<Repor
             );
         }
     }
+    // The name only: an address may hold a secret.
+    sync::log_local(
+        &rt.layout.chatkeep_home,
+        if plan.expect_present {
+            LocalChange::MadeLocal
+        } else {
+            LocalChange::RemovedLocal
+        },
+        "connector",
+        &plan.local_name,
+    );
     Ok(plan.report.clone())
 }

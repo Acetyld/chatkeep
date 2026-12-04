@@ -96,8 +96,9 @@ struct MakeConnectorLocalSheet: View {
             command: command,
             flow: flow,
             previewAutomatically: !connector.needsUrl,
-            help: "Adds this connector to Claude Code for your user on this Mac. It is then ready under every account in Claude Code and in the Code tab of the Claude app. Chat and Cowork do not use it. No sign-in is copied: you connect once afterwards, and that is kept for every account.",
-            applyingText: "Adding it to Claude Code…"
+            help: "Adds it to Claude Code, for every account on this Mac. You sign in to it there once. Chat and Cowork do not use it.",
+            applyingText: "Adding it to Claude Code…",
+            retriesOnFailure: true
         ) {
             Section {
                 LabeledContent {
@@ -132,6 +133,7 @@ struct MakeConnectorLocalSheet: View {
                 } label: {
                     HelpLabel(title: "Connection", help: "How Claude Code talks to the server. Automatic uses SSE for an address that ends in /sse, and HTTP for every other.")
                 }
+                .pickerStyle(.segmented)
             }
         } extra: { response in
             if let report = response.data {
@@ -157,14 +159,15 @@ struct RemoveLocalConnectorSheet: View {
 
     var body: some View {
         WriteSheet(
-            title: servers.count > 1 ? "Remove a Server of \(connector.name) from This Mac" : "Remove \(name) from This Mac",
+            title: "Remove \(connector.name) from Claude Code?",
             summary: "",
             applyLabel: "Remove",
             command: name.isEmpty ? nil : CLI.removeLocalConnector(name),
             flow: flow,
             previewAutomatically: true,
-            help: "Takes the server out of Claude Code, for every account on this Mac. An account that has it as a connector keeps that one.",
-            applyingText: "Removing it from Claude Code…"
+            help: "It goes out of Claude Code on this Mac. The accounts that have it in Claude keep it.",
+            applyingText: "Removing it from Claude Code…",
+            destructive: true
         ) {
             if servers.count > 1 {
                 Section {
@@ -175,6 +178,7 @@ struct RemoveLocalConnectorSheet: View {
                     } label: {
                         HelpLabel(title: "Server", help: "Claude Code has several servers with this address. Choose the one to remove; the others stay.")
                     }
+                    .pickerStyle(.radioGroup)
                 }
             }
         } extra: { response in
@@ -201,15 +205,27 @@ struct MakePluginLocalSheet: View {
 
     var body: some View {
         WriteSheet(
-            title: "Make \(plugin.title) Local",
+            title: "Install \(plugin.title) in Claude Code",
             summary: "",
             applyLabel: "Install",
             command: CLI.makePluginLocal(plugin.key, from: hasChoice ? source : nil),
             flow: flow,
             previewAutomatically: true,
-            help: "Installs this plugin in Claude Code for your user on this Mac, so every account has it in Claude Code and in the Code tab of the Claude app. Chat and Cowork keep using the plugins of the account.",
-            applyingText: "Installing it in Claude Code…"
+            help: "Every account on this Mac can then use it in Claude Code and in the Code tab of the Claude app. Chat and Cowork keep using the plugins of the account.",
+            applyingText: "Installing it in Claude Code…",
+            retriesOnFailure: true
         ) {
+            if !hasChoice, let only = plugin.sources.first {
+                Section {
+                    LabeledContent {
+                        Text(Self.place(only, of: plugin))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    } label: {
+                        HelpLabel(title: "Install from", help: Self.title(only))
+                    }
+                }
+            }
             if hasChoice {
                 Section {
                     Picker(selection: $source) {
@@ -231,6 +247,14 @@ struct MakePluginLocalSheet: View {
         }
     }
 
+    /// Where it comes from, in the words the plugin list uses: its marketplace by name.
+    static func place(_ source: PluginSource, of plugin: Plugin) -> String {
+        switch source {
+        case .upstream: plugin.marketplace ?? title(source)
+        case .cached, .unknown: title(source)
+        }
+    }
+
     static func title(_ source: PluginSource) -> String {
         switch source {
         case .upstream: "Its marketplace"
@@ -247,14 +271,15 @@ struct RemoveLocalPluginSheet: View {
 
     var body: some View {
         WriteSheet(
-            title: "Remove \(plugin.title) from This Mac",
+            title: "Remove \(plugin.title) from Claude Code?",
             summary: "",
             applyLabel: "Remove",
             command: CLI.removeLocalPlugin(plugin.local?.id ?? plugin.key),
             flow: flow,
             previewAutomatically: true,
-            help: "Uninstalls the plugin from Claude Code, for every account on this Mac. An account that has the plugin itself keeps it.",
-            applyingText: "Removing it from Claude Code…"
+            help: "It goes out of Claude Code on this Mac. The accounts that have it in Claude keep it.",
+            applyingText: "Removing it from Claude Code…",
+            destructive: true
         ) {
             EmptyView()
         } extra: { response in

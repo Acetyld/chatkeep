@@ -61,9 +61,13 @@ pub fn perform(rt: &claude::Runtime, command: Command) -> Result<Value> {
                 ..
             }) => pending(rt, args.profile.as_deref()),
             ClaudeCommand::Sync(cli::SyncArgs {
-                action: Some(SyncAction::RestoreEnvironments(_)),
+                action: Some(SyncAction::Items(args)),
                 ..
-            }) => restore_environments(rt),
+            }) => items(rt, args.profile.as_deref()),
+            ClaudeCommand::Sync(cli::SyncArgs {
+                action: Some(SyncAction::RestoreEnvironments(args)),
+                ..
+            }) => restore_environments(rt, args.backup.as_deref()),
             command => finished(claude_cmd::perform(
                 rt,
                 Command::Claude(cli::ClaudeArgs { command }),
@@ -234,7 +238,25 @@ fn account_list(rt: &claude::Runtime) -> Result<Value> {
     let listings = accounts::listings(&rt.layout)?;
     let known = accounts::known_sessions(rt)?;
     let book = identity::book(rt)?;
+    // The accounts are listed also when the processes cannot be looked at: then whether the
+    // app runs, and what it has open, is not known. A sync still refuses to run so.
+    let app = match sync::open_app(rt) {
+        Ok(app) => json!({
+            "running": app.running,
+            "open": app.open,
+            // Quit means nothing is open; running without an `open` means the log does not say.
+            "open_known": !app.running || app.open.is_some(),
+            "error": Value::Null,
+        }),
+        Err(err) => json!({
+            "running": Value::Null,
+            "open": Value::Null,
+            "open_known": false,
+            "error": format!("{err:#}"),
+        }),
+    };
     Ok(json!({
+        "app": app,
         "accounts": listings.iter().map(|listing| {
             let mut value = person(&book, &listing.account);
             if let Some(object) = value.as_object_mut() {
@@ -410,6 +432,7 @@ fn conflict(conflict: &sync::Conflict) -> Value {
         "waits": conflict.waits,
         "differs": conflict.differs,
         "also_changes": conflict.also_changes,
+        "fingerprint": conflict.fingerprint,
         "versions": conflict.versions.iter().map(|version| json!({
             "accounts": version.accounts,
             "environment": environment(&version.summary),
@@ -430,7 +453,9 @@ fn pending(rt: &claude::Runtime, name: Option<&str>) -> Result<Value> {
     }
     .into_iter()
     .map(|(name, profile)| match sync::plan(rt, &name, &profile) {
-        Ok(plan) => json!({
+        Ok(mut plan) => {
+            plan.examine(None);
+            json!({
             "name": name,
             "error": Value::Null,
             "chats": plan.pending().iter().map(|chat| json!({
@@ -448,7 +473,8 @@ fn pending(rt: &claude::Runtime, name: Option<&str>) -> Result<Value> {
                 "changes": waiting.changes,
                 "reason": waiting.reason.word(),
             })).collect::<Vec<_>>(),
-        }),
+            })
+        }
         Err(err) => json!({
             "name": name,
             "error": format!("{err:#}"),
@@ -461,15 +487,115 @@ fn pending(rt: &claude::Runtime, name: Option<&str>) -> Result<Value> {
     Ok(json!({"profiles": profiles}))
 }
 
+/// One chat, scheduled task or environment of a profile, with how every member holds it.
+fn item(item: &sync::Item) -> Value {
+    let mut value = json!({
+        "kind": item.kind.word(),
+        "key": item.key,
+        "title": (!item.title.is_empty()).then(|| item.title.clone()),
+        "status": item.status.word(),
+        "waits": item.waits.iter().map(|reason| reason.word()).collect::<Vec<_>>(),
+        "changed_at": item.changed_at.map(shape::system_time),
+        "accounts": item.accounts.iter().map(|account| {
+            let mut value = json!({
+                "account": account.account,
+                "state": account.holding.word(),
+            });
+            if item.kind == sync::Kind::Task
+                && let Some(object) = value.as_object_mut()
+            {
+                object.insert("enabled".to_string(), json!(account.enabled));
+                object.insert("cloud_linked".to_string(), json!(account.cloud_linked));
+            }
+            value
+        }).collect::<Vec<_>>(),
+    });
+    let Some(object) = value.as_object_mut() else {
+        return value;
+    };
+    match item.kind {
+        sync::Kind::Chat => {
+            object.insert("folder".to_string(), json!(item.folder));
+        }
+        sync::Kind::Task => {
+            object.insert(
+                "schedule".to_string(),
+                json!({
+                    "cron": item.cron,
+                    "fire_at": item.fire_at.and_then(shape::millis),
+                }),
+            );
+            object.insert("enabled".to_string(), json!(item.enabled));
+            object.insert(
+                "last_run".to_string(),
+                json!(item.last_run.as_deref().and_then(shape::rfc3339)),
+            );
+            object.insert("imported_from".to_string(), json!(item.imported_from));
+        }
+        sync::Kind::Environment => {
+            object.insert(
+                "environment".to_string(),
+                item.environment
+                    .as_ref()
+                    .map(environment)
+                    .unwrap_or(Value::Null),
+            );
+            object.insert("renamed_from".to_string(), json!(item.renamed_from));
+        }
+    }
+    value
+}
+
+/// Every chat, scheduled task and environment of each profile, one list per kind, with how
+/// every member holds it and where it stands. It comes from the same plan as a sync and
+/// `claude sync pending`, and writes nothing. A profile that cannot be read says why instead
+/// of hiding the others.
+fn items(rt: &claude::Runtime, name: Option<&str>) -> Result<Value> {
+    let config = sync::load(&rt.layout.chatkeep_home)?;
+    let profiles: Vec<Value> = match sync::selected(&config, name) {
+        Ok(selected) => selected,
+        Err(_) if name.is_none() => Vec::new(),
+        Err(err) => return Err(err),
+    }
+    .into_iter()
+    .map(|(name, profile)| {
+        let found = sync::plan(rt, &name, &profile)
+            .map(|plan| (plan.items(), plan.environments_error.clone()));
+        let (error, found, environments_error) = match found {
+            Ok((found, unreadable)) => (Value::Null, found, unreadable),
+            Err(err) => (json!(format!("{err:#}")), Vec::new(), None),
+        };
+        let of = |kind: sync::Kind| {
+            found
+                .iter()
+                .filter(|found| found.kind == kind)
+                .map(item)
+                .collect::<Vec<_>>()
+        };
+        json!({
+            "name": name,
+            "error": error,
+            "accounts": profile.accounts,
+            "chats": of(sync::Kind::Chat),
+            "tasks": of(sync::Kind::Task),
+            "environments": of(sync::Kind::Environment),
+            "environments_error": environments_error,
+        })
+    })
+    .collect();
+    Ok(json!({"profiles": profiles}))
+}
+
 /// The report of putting a backup of the app's page storage back, with the backup itself:
 /// where it is, when it was taken, and where what it replaced is kept.
-fn restore_environments(rt: &claude::Runtime) -> Result<Value> {
-    let (report, backup) = sync::restore_environments(rt)?;
+fn restore_environments(rt: &claude::Runtime, expected: Option<&str>) -> Result<Value> {
+    let (report, backup) = sync::restore_environments(rt, expected)?;
     let mut value = shape::report("Restore environments (Claude Code)", &report);
     if let Some(object) = value.as_object_mut() {
         object.insert(
             "backup".to_string(),
             json!({
+                "id": backup.id,
                 "path": shape::path(&backup.path),
                 "taken_at": backup.taken_at.and_then(|at| shape::rfc3339(&at.to_rfc3339())),
                 "kept_path": backup.kept.as_deref().map(shape::path),

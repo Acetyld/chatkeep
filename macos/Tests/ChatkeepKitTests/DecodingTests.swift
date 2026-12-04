@@ -304,7 +304,7 @@ struct DecodingTests {
         #expect(waiting.waits)
         // A tool from before `also_changes` writes no such key.
         #expect(waiting.alsoChanges.isEmpty)
-        #expect(waiting.alsoChangesNote == nil)
+        #expect(waiting.alsoChangesTitle == nil)
         #expect(waiting.agreedBefore)
         #expect(waiting.differs == [.name, .other, .unknown("sandbox_mode")])
         #expect(waiting.differences == "name, other settings and sandbox mode")

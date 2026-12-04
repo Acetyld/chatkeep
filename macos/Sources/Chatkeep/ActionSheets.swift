@@ -51,19 +51,15 @@ struct ActionSheetView: View {
         case .copyAccountChats(let from): CopyAccountChatsSheet(from: from)
         case .syncNow(let profile): SyncNowSheet(profile: profile)
         case .decideSync(let profile): SyncDecisionsSheet(profile: profile)
+        case .decideSyncItems(let profile, let part): SyncDecisionsSheet(profile: profile, scope: .part(part))
+        case .compareEnvironment(let profile, let key): EnvironmentCompareSheet(profile: profile, key: key)
+        case .restoreEnvironments: EnvironmentRestoreSheet()
         case .editSyncProfile(let name, let adding): SyncProfileSheet(name: name, adding: adding)
+        case .removeFromSyncProfile(let name, let member): RemoveFromSyncProfileSheet(profile: name, member: member)
         case .makeConnectorLocal(let connector): MakeConnectorLocalSheet(connector: connector)
         case .removeLocalConnector(let connector): RemoveLocalConnectorSheet(connector: connector)
         case .makePluginLocal(let plugin): MakePluginLocalSheet(plugin: plugin)
         case .removeLocalPlugin(let plugin): RemoveLocalPluginSheet(plugin: plugin)
-        case .removeFromSyncProfile(let name, let members): SimpleWriteSheet(
-                title: members.isEmpty ? "Remove Sync Profile \u{201C}\(name)\u{201D}" : "Remove from \u{201C}\(name)\u{201D}",
-                summary: members.isEmpty
-                    ? "The profile goes away. The chat lists, scheduled tasks and saved environments of its accounts stay as they are."
-                    : "The accounts stop syncing with this profile. Their chat lists, scheduled tasks and saved environments stay as they are.",
-                applyLabel: "Remove",
-                command: CLI.removeFromSyncProfile(name, accounts: members)
-            )
         }
     }
 }

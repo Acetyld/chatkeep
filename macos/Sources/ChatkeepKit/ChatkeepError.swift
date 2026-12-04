@@ -45,6 +45,9 @@ public struct ChatkeepError: Error, Sendable, Equatable, LocalizedError {
     public var hint: String?
     /// With `toolRunning`: the arguments `queue add` would store. `nil` when it cannot be queued.
     public var queueArgs: [String]?
+    /// A stable word for why the tool refused, such as `app_running`; `nil` for every other
+    /// error and from an older tool.
+    public var reason: String?
     /// The command's words, as the tool named them.
     public var command: String?
     public var exitCode: Int32?
@@ -56,6 +59,7 @@ public struct ChatkeepError: Error, Sendable, Equatable, LocalizedError {
         message: String,
         hint: String? = nil,
         queueArgs: [String]? = nil,
+        reason: String? = nil,
         command: String? = nil,
         exitCode: Int32? = nil,
         document: Data? = nil
@@ -64,9 +68,31 @@ public struct ChatkeepError: Error, Sendable, Equatable, LocalizedError {
         self.message = message
         self.hint = hint
         self.queueArgs = queueArgs
+        self.reason = reason
         self.command = command
         self.exitCode = exitCode
         self.document = document
+    }
+
+    /// The hint, when it is in plain words: one that holds a command line is left out of the
+    /// interface. A sentence that only names chatkeep stays.
+    public var plainHint: String? {
+        guard let hint, !hint.isEmpty, !Self.holdsCommandLine(hint) else { return nil }
+        return hint
+    }
+
+    /// The first words of the tool's commands, as `src/cli.rs` names them and their aliases.
+    static let commandWords: Set<String> = [
+        "mv", "move", "cp", "copy", "split", "combine", "ls", "list", "rm", "export", "import",
+        "history", "stats", "queue", "cursor", "claude", "update", "uninstall", "github", "help",
+    ]
+
+    /// `chatkeep` followed by one of its commands, or a `run:` or `with:` lead-in.
+    static func holdsCommandLine(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        if lower.contains("run:") || lower.contains("with:") { return true }
+        let words = lower.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        return zip(words, words.dropFirst()).contains { $0 == "chatkeep" && commandWords.contains($1) }
     }
 
     public var errorDescription: String? { message }

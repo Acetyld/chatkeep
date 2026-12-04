@@ -86,6 +86,14 @@ pub(super) fn prune(root: &Path) {
     }
 }
 
+/// What names a backup: the name of its folder, the moment it was taken.
+pub(super) fn id(backup: &Path) -> String {
+    backup
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 /// When a backup was taken, from the name of its folder.
 pub(super) fn taken_at(backup: &Path) -> Option<chrono::DateTime<chrono::Utc>> {
     let name = backup.file_name()?.to_str()?;

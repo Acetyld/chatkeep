@@ -2286,6 +2286,227 @@ fn a_task_the_app_imported_from_another_account_is_left_where_it_is() {
     assert_eq!(task_ids(&b_dir), ["mail-imported"]);
 }
 
+#[test]
+fn what_the_sync_leaves_alone_is_listed_as_left_alone() {
+    let home = Home::new();
+    let (a_one, _, b_two, _) = two_accounts(&home);
+    let (a_dir, b_dir) = (
+        a_one.parent().unwrap().to_path_buf(),
+        b_two.parent().unwrap().to_path_buf(),
+    );
+    // A lists a chat whose transcript is not on this machine, and a task B's list, which
+    // cannot be read right now, may or may not hold.
+    let lost = "44444444-4444-4444-8444-444444444444";
+    home.desktop_entry(A, "org-a", "lost", lost, &home.folder("gone"));
+    write_tasks(&a_dir, &[task("mail", "0 12 * * *", None)], 200);
+    fs::write(b_dir.join(TASKS), "{ half written").unwrap();
+    run(&home, false);
+
+    let config = sync::load(&home.rt.layout.chatkeep_home).unwrap();
+    let items = sync::plan(&home.rt, "work", &config.profiles["work"])
+        .unwrap()
+        .items();
+    let of = |key: &str| items.iter().find(|item| item.key == key).unwrap();
+    let holdings = |key: &str| {
+        of(key)
+            .accounts
+            .iter()
+            .map(|account| account.holding)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(of(lost).status, sync::ItemStatus::LeftAlone);
+    assert_eq!(
+        holdings(lost),
+        [sync::Holding::Listed, sync::Holding::Missing]
+    );
+    assert_eq!(of("task:mail").status, sync::ItemStatus::LeftAlone);
+    assert_eq!(
+        holdings("task:mail"),
+        [sync::Holding::Listed, sync::Holding::Unknown]
+    );
+    // The chats with a transcript are in step after the sync.
+    for chat in [SESSION, OTHER, THIRD] {
+        assert_eq!(of(chat).status, sync::ItemStatus::InSync, "{chat}");
+    }
+    // `items` is an action of `claude sync`, so no profile can be named so.
+    let message = sync::set_profile(&home.rt, "items", &["aaaa".to_string(), "bbbb".to_string()])
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("is an action"), "{message}");
+}
+
+/// The task `key` as `claude sync items` lists it for profile `work`, with the state of A
+/// and of B.
+fn task_item(home: &Home, key: &str) -> (sync::ItemStatus, Vec<sync::Holding>) {
+    let config = sync::load(&home.rt.layout.chatkeep_home).unwrap();
+    let item = sync::plan(&home.rt, "work", &config.profiles["work"])
+        .unwrap()
+        .items()
+        .into_iter()
+        .find(|item| item.key == key)
+        .unwrap();
+    let holdings = item
+        .accounts
+        .iter()
+        .map(|account| account.holding)
+        .collect();
+    (item.status, holdings)
+}
+
+#[test]
+fn a_task_the_app_would_not_take_with_differing_copies_is_listed_as_left_alone() {
+    let home = Home::new();
+    // An id the app does not take: the sync never copies it, so A and B keep their own.
+    let (_, _) = two_task_lists(
+        &home,
+        &[task("Mail", "0 12 * * *", None)],
+        &[task("Mail", "0 9 * * *", None)],
+    );
+    let report = run(&home, false);
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|line| line.contains("would not take its id")),
+        "{:?}",
+        report.warnings
+    );
+    assert_eq!(
+        task_item(&home, "task:Mail"),
+        (
+            sync::ItemStatus::LeftAlone,
+            vec![sync::Holding::Listed, sync::Holding::Differs]
+        )
+    );
+}
+
+#[test]
+fn a_differing_task_in_a_list_the_app_cannot_read_is_listed_as_left_alone() {
+    let home = Home::new();
+    let mut broken = task("other", "0 1 * * *", None);
+    broken["cronExpression"] = json!(5);
+    let (_, b_dir) = two_task_lists(&home, &[task("mail", "0 12 * * *", None)], &[]);
+    run(&home, false);
+    write_tasks(&b_dir, &[task("mail", "0 9 * * *", None), broken], 300);
+    run(&home, false);
+    // The app reads B's list as empty, so what B holds is not known.
+    assert_eq!(
+        task_item(&home, "task:mail"),
+        (
+            sync::ItemStatus::LeftAlone,
+            vec![sync::Holding::Listed, sync::Holding::Unknown]
+        )
+    );
+}
+
+#[test]
+fn every_task_in_a_list_the_app_cannot_read_is_unknown_and_the_sync_leaves_it() {
+    let home = Home::new();
+    let mut broken = task("other", "0 1 * * *", None);
+    broken["cronExpression"] = json!(5);
+    let (a_dir, b_dir) = two_task_lists(
+        &home,
+        &[
+            task("mail", "0 12 * * *", None),
+            task("only-a", "0 3 * * *", None),
+        ],
+        &[],
+    );
+    run(&home, false);
+    let mail = read_tasks(&b_dir)["scheduledTasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|task| task["id"] == "mail")
+        .cloned()
+        .unwrap();
+    write_tasks(&b_dir, &[mail, broken], 300);
+    let a_before = fs::read(a_dir.join(TASKS)).unwrap();
+    let b_before = fs::read(b_dir.join(TASKS)).unwrap();
+    // A copy B holds alike, and a task B does not hold: B's list says nothing the app sees.
+    for key in ["task:mail", "task:only-a"] {
+        assert_eq!(
+            task_item(&home, key),
+            (
+                sync::ItemStatus::LeftAlone,
+                vec![sync::Holding::Listed, sync::Holding::Unknown]
+            ),
+            "{key}"
+        );
+    }
+    // Only the read changed: the sync still leaves both lists as they are.
+    run(&home, false);
+    assert_eq!(fs::read(a_dir.join(TASKS)).unwrap(), a_before);
+    assert_eq!(fs::read(b_dir.join(TASKS)).unwrap(), b_before);
+}
+
+#[test]
+fn a_task_copy_that_only_ran_at_another_time_is_in_sync_only_where_the_app_reads_the_list() {
+    // B's list cannot be read, and B's copy only has an older last run.
+    let home = Home::new();
+    let mut broken = task("other", "0 1 * * *", None);
+    broken["cronExpression"] = json!(5);
+    let (_, b_dir) = two_task_lists(
+        &home,
+        &[task("mail", "0 12 * * *", Some("2026-11-27T11:09:30.230Z"))],
+        &[],
+    );
+    run(&home, false);
+    let mut older = first_task(&b_dir);
+    older["lastRunAt"] = json!("2026-11-20T11:09:30.230Z");
+    write_tasks(&b_dir, &[older, broken], 300);
+    // The app reads B's list as empty, so B's copy is not known, whatever its run times.
+    assert_eq!(
+        task_item(&home, "task:mail"),
+        (
+            sync::ItemStatus::LeftAlone,
+            vec![sync::Holding::Listed, sync::Holding::Unknown]
+        )
+    );
+
+    // The app would not take the id, and the copy shown (A's, in the newer list) only has
+    // an older last run than B's.
+    let home = Home::new();
+    two_task_lists(
+        &home,
+        &[task("Mail", "0 12 * * *", Some("2026-11-20T11:09:30.230Z"))],
+        &[task("Mail", "0 12 * * *", Some("2026-11-27T11:09:30.230Z"))],
+    );
+    assert_eq!(
+        task_item(&home, "task:Mail"),
+        (
+            sync::ItemStatus::InSync,
+            vec![sync::Holding::Listed, sync::Holding::Listed]
+        )
+    );
+}
+
+#[test]
+fn differing_tasks_are_listed_as_left_alone_while_the_task_records_cannot_be_read() {
+    let home = Home::new();
+    two_task_lists(
+        &home,
+        &[
+            task("mail", "0 12 * * *", None),
+            task("same", "0 1 * * *", None),
+        ],
+        &[
+            task("mail", "0 9 * * *", None),
+            task("same", "0 1 * * *", None),
+        ],
+    );
+    fs::write(sync::tasks_path(&home.rt.layout.chatkeep_home), "{ half").unwrap();
+    assert_eq!(
+        task_item(&home, "task:mail"),
+        (
+            sync::ItemStatus::LeftAlone,
+            vec![sync::Holding::Listed, sync::Holding::Differs]
+        )
+    );
+    // Copies that agree are in step all the same.
+    assert_eq!(task_item(&home, "task:same").0, sync::ItemStatus::InSync);
+}
+
 /// Saved environments of the desktop app. They live in the app's page storage, which
 /// chatkeep only writes on Unix.
 #[cfg(unix)]
@@ -2331,6 +2552,14 @@ mod environments {
     fn planned(home: &Home) -> sync::Plan {
         let config = sync::load(&home.rt.layout.chatkeep_home).unwrap();
         sync::plan(&home.rt, "work", &config.profiles["work"]).unwrap()
+    }
+
+    /// [`planned`], with what each choice about a conflict does worked out, as `claude sync
+    /// pending` shows it.
+    fn examined(home: &Home) -> sync::Plan {
+        let mut plan = planned(home);
+        plan.examine(None);
+        plan
     }
 
     fn about(lines: &[String]) -> Vec<&str> {
@@ -3150,6 +3379,55 @@ mod environments {
         );
     }
 
+    /// Api in A and Other in B start in one folder with another model: picking either
+    /// changes the other along.
+    fn api_and_other_share_a_folder(home: &Home) {
+        setup(
+            home,
+            vec![api("a1", "/work", 3000)],
+            vec![page::local("b1", "Other", "/work", 2000)],
+        );
+        page::set_model(home, A, "/work", "opus");
+        page::set_model(home, B, "/work", "sonnet");
+        run(home, false);
+    }
+
+    /// The row of the environment with key `key` in a table of conflicts, as one line.
+    fn row_of<'a>(table: &'a str, key: &str) -> &'a str {
+        table
+            .lines()
+            .find(|line| line.contains(key))
+            .unwrap_or_else(|| panic!("no row for {key}: {table}"))
+    }
+
+    #[test]
+    fn the_terminal_names_what_a_pick_changes_along_when_it_shows_what_waits() {
+        let home = Home::new();
+        api_and_other_share_a_folder(&home);
+        let text = pending_text(&home);
+        assert!(row_of(&text, "env:api").contains("Other"), "{text}");
+        assert!(row_of(&text, "env:other").contains("Api"), "{text}");
+    }
+
+    #[test]
+    fn the_terminal_names_what_a_pick_changes_along_when_a_sync_asks_about_it() {
+        let home = Home::new();
+        api_and_other_share_a_folder(&home);
+        let mut plan = planned(&home);
+        let tables = chatkeep::claude_cmd::conflict_questions(&mut plan, "work");
+        assert_eq!(tables.len(), 2);
+        assert!(
+            row_of(&tables[0], "env:api").contains("Other"),
+            "{}",
+            tables[0]
+        );
+        assert!(
+            row_of(&tables[1], "env:other").contains("Api"),
+            "{}",
+            tables[1]
+        );
+    }
+
     #[test]
     fn a_copy_that_would_change_another_environment_in_the_same_folder_waits_for_a_choice() {
         let home = Home::new();
@@ -3172,7 +3450,7 @@ mod environments {
             "{:?}",
             report.warnings
         );
-        let plan = planned(&home);
+        let plan = examined(&home);
         let keys: Vec<&str> = plan
             .conflicts
             .iter()
@@ -3253,7 +3531,7 @@ mod environments {
             );
         }
         assert_eq!(page::names(&home, A), ["Api"]);
-        let plan = planned(&home);
+        let plan = examined(&home);
         let [waits] = plan.conflicts.as_slice() else {
             panic!("one conflict, got {:?}", plan.conflicts);
         };
@@ -3307,7 +3585,7 @@ mod environments {
         page::delete(&home, C, "Api");
         run(&home, false);
         decide(&home, &[("env:api", sync::Choice::Keep)], &[]);
-        let plan = planned(&home);
+        let plan = examined(&home);
         let api_conflict = plan
             .conflicts
             .iter()
@@ -3348,6 +3626,29 @@ mod environments {
             .unwrap();
         assert_eq!(site_conflict.versions.len(), 2);
         assert_eq!(site_conflict.differs, ["model"]);
+    }
+
+    #[test]
+    fn a_rename_the_sync_cannot_carry_out_is_not_listed_as_a_rename() {
+        let home = Home::new();
+        in_step(&home);
+        // B has a cloud environment named Backend, so A's rename cannot reach B.
+        let cloud = json!({"id": "c1", "name": "Backend", "createdAt": 1, "lastUsedAt": 2,
+            "target": {"kind": "cloud", "worker": {"type": "pool", "id": "w"}, "repos": []}});
+        page::put_organisation(
+            &home,
+            B,
+            "dddddddd-4444-4444-8444-444444444444",
+            vec![cloud],
+        );
+        page::rename(&home, A, "Api", "Backend");
+        let items = planned(&home).items();
+        let keys: Vec<(&str, Option<&str>)> = items
+            .iter()
+            .filter(|item| item.kind == sync::Kind::Environment)
+            .map(|item| (item.key.as_str(), item.renamed_from.as_deref()))
+            .collect();
+        assert_eq!(keys, [("env:api", None), ("env:backend", None)]);
     }
 
     #[test]
@@ -3510,6 +3811,56 @@ mod environments {
         assert!(page::names(&home, B).is_empty());
     }
 
+    /// The reason a refused command carries for an app, if any.
+    fn reason_of(err: &anyhow::Error) -> Option<&'static str> {
+        err.chain()
+            .find_map(|cause| cause.downcast_ref::<chatkeep::ui::Reasoned>())
+            .map(|reasoned| reasoned.reason)
+    }
+
+    #[test]
+    fn the_question_puts_back_only_the_backup_it_named() {
+        let home = Home::new();
+        setup(&home, vec![api("a1", "/work/api", 2000)], Vec::new());
+        run(&home, false);
+        assert_eq!(page::names(&home, B), ["Api"]);
+        let mut asked = home.rt.clone();
+        asked.yes = false;
+
+        // No: nothing is put back.
+        let Err(err) =
+            chatkeep::claude_cmd::restore_environments_asking(&asked, None, |_| Ok(false))
+        else {
+            panic!("a no put a backup back");
+        };
+        assert_eq!(format!("{err:#}"), "aborted");
+        assert_eq!(page::names(&home, B), ["Api"]);
+
+        // A sync makes a newer backup while the question waits: the yes changes nothing.
+        let backups = home.rt.layout.backup_root().join("environments");
+        let refused = chatkeep::claude_cmd::restore_environments_asking(&asked, None, |question| {
+            assert!(
+                question.starts_with("Put all page storage of the Claude app back to"),
+                "{question}"
+            );
+            page::move_to(&home, A, "Api", "/work/moved");
+            run(&home, false);
+            Ok(true)
+        });
+        let Err(err) = refused else {
+            panic!("a backup the question did not name was put back");
+        };
+        assert_eq!(reason_of(&err), Some("backup_changed"), "{err:#}");
+        assert_eq!(cwd(&home, B, "Api"), json!("/work/moved"));
+        assert_eq!(fs::read_dir(&backups).unwrap().count(), 2);
+
+        // Asked again, the yes puts back the backup the question named.
+        assert!(
+            chatkeep::claude_cmd::restore_environments_asking(&asked, None, |_| Ok(true)).is_ok()
+        );
+        assert_eq!(cwd(&home, B, "Api"), json!("/work/api"));
+    }
+
     #[test]
     fn the_command_line_shows_and_takes_decisions_about_environments() {
         let home = Home::new();
@@ -3586,6 +3937,181 @@ mod environments {
             format!("{err:#}").contains("no environment \"env:api\" differs"),
             "{err:#}"
         );
+    }
+
+    /// A and B hold `Api` alike, and `Api tests` too unless the two folders differ.
+    fn api_and_api_tests(home: &Home, tests_a: &str, tests_b: &str) {
+        setup(
+            home,
+            vec![
+                api("a1", "/work/api", 2000),
+                page::local("a2", "Api tests", tests_a, 3000),
+            ],
+            vec![
+                api("b1", "/work/api", 2000),
+                page::local("b2", "Api tests", tests_b, 2000),
+            ],
+        );
+        run(home, false);
+    }
+
+    /// `Api tests` was deleted in A and waits for a decision; `env:api` waits for none, as a
+    /// key that went stale would.
+    fn api_tests_deleted_in_a(home: &Home) {
+        api_and_api_tests(home, "/work/tests", "/work/tests");
+        page::delete(home, A, "Api tests");
+        let waiting: Vec<String> = planned(home)
+            .pending()
+            .iter()
+            .map(|chat| chat.chat.clone())
+            .collect();
+        assert_eq!(waiting, ["env:api tests"]);
+    }
+
+    #[test]
+    fn a_stale_key_to_remove_matches_the_start_of_another_without_exact() {
+        let home = Home::new();
+        api_tests_deleted_in_a(&home);
+        cli(
+            &home,
+            &[
+                "claude", "sync", "decide", "work", "--remove", "env:api", "-y",
+            ],
+        )
+        .unwrap();
+        assert_eq!(page::names(&home, B), ["Api"]);
+    }
+
+    #[test]
+    fn with_exact_a_stale_key_to_remove_is_an_error_that_changes_nothing() {
+        let home = Home::new();
+        api_tests_deleted_in_a(&home);
+        let before = (records(&home), log_text(&home));
+        let err = cli(
+            &home,
+            &[
+                "claude", "sync", "decide", "work", "--exact", "--remove", "env:api", "-y",
+            ],
+        )
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains(
+                "no chat, scheduled task or environment \"env:api\" waits for a decision"
+            ),
+            "{err:#}"
+        );
+        assert_eq!(page::names(&home, B), ["Api", "Api tests"]);
+        assert_eq!((records(&home), log_text(&home)), before);
+        assert_eq!(planned(&home).pending().len(), 1);
+
+        // Its full key matches.
+        cli(
+            &home,
+            &[
+                "claude",
+                "sync",
+                "decide",
+                "work",
+                "--exact",
+                "--remove",
+                "env:api tests",
+                "-y",
+            ],
+        )
+        .unwrap();
+        assert_eq!(page::names(&home, B), ["Api"]);
+    }
+
+    #[test]
+    fn a_stale_key_to_use_matches_the_start_of_another_without_exact() {
+        let home = Home::new();
+        api_and_api_tests(&home, "/work/a", "/work/b");
+        let keys: Vec<String> = planned(&home)
+            .conflicts
+            .iter()
+            .map(|conflict| conflict.key.clone())
+            .collect();
+        assert_eq!(keys, ["env:api tests"]);
+        cli(
+            &home,
+            &[
+                "claude",
+                "sync",
+                "decide",
+                "work",
+                "--use",
+                "env:api=aaaa",
+                "-y",
+            ],
+        )
+        .unwrap();
+        assert_eq!(cwd(&home, B, "Api tests"), json!("/work/a"));
+    }
+
+    #[test]
+    fn with_exact_a_stale_key_or_the_start_of_an_account_to_use_is_an_error_that_changes_nothing() {
+        let home = Home::new();
+        api_and_api_tests(&home, "/work/a", "/work/b");
+        let before = (records(&home), log_text(&home));
+        for pick in [
+            format!("env:api={A_ORG}"),
+            // The key is exact, the account only the start of an id.
+            "env:api tests=aaaa".to_string(),
+        ] {
+            let err = cli(
+                &home,
+                &[
+                    "claude", "sync", "decide", "work", "--exact", "--use", &pick, "-y",
+                ],
+            )
+            .unwrap_err();
+            let said = format!("{err:#}");
+            assert!(
+                said.contains("no environment \"env:api\" differs")
+                    || said.contains("no account aaaa holds a version of environment Api tests"),
+                "{pick}: {said}"
+            );
+            assert_eq!(cwd(&home, B, "Api tests"), json!("/work/b"), "{pick}");
+            assert_eq!((records(&home), log_text(&home)), before, "{pick}");
+        }
+
+        // Under --exact an account is not trimmed either, as no ID or KEY is.
+        let err = cli(
+            &home,
+            &[
+                "claude",
+                "sync",
+                "decide",
+                "work",
+                "--exact",
+                "--use",
+                &format!("env:api tests= {A}"),
+                "-y",
+            ],
+        )
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains(&format!("no account  {A} holds a version")),
+            "{err:#}"
+        );
+        assert_eq!(cwd(&home, B, "Api tests"), json!("/work/b"));
+
+        // The full key with a full account/organization, or a full account id, matches.
+        cli(
+            &home,
+            &[
+                "claude",
+                "sync",
+                "decide",
+                "work",
+                "--exact",
+                "--use",
+                &format!("env:api tests={A}"),
+                "-y",
+            ],
+        )
+        .unwrap();
+        assert_eq!(cwd(&home, B, "Api tests"), json!("/work/a"));
     }
 
     #[test]
@@ -3802,6 +4328,15 @@ mod organizations {
 
     fn sync_orgs(home: &Home, remove: bool) -> chatkeep::engine::Report {
         sync::execute(&home.rt, &planned(home), remove, "manual").unwrap()
+    }
+
+    /// The chat of these tests as `claude sync items` lists it.
+    fn the_chat(home: &Home) -> sync::Item {
+        planned(home)
+            .items()
+            .into_iter()
+            .find(|item| item.key == THIRD)
+            .unwrap()
     }
 
     fn says(report: &chatkeep::engine::Report, words: &str) -> bool {
@@ -4073,6 +4608,25 @@ mod organizations {
             report.warnings
         );
         assert_eq!(held_chats(&home, &format!("{C}/org-other")), 1);
+        // The list of every chat says the same: it waits, and why.
+        let item = the_chat(&home);
+        assert_eq!(item.status, sync::ItemStatus::Waits);
+        assert!(
+            item.waits.contains(&sync::WaitReason::ChatHeld),
+            "{:?}",
+            item.waits
+        );
+        assert_eq!(
+            item.accounts
+                .iter()
+                .map(|account| (account.account.as_str(), account.holding))
+                .collect::<Vec<_>>(),
+            [
+                (format!("{C}/org-c").as_str(), sync::Holding::Listed),
+                (format!("{C}/org-other").as_str(), sync::Holding::Listed),
+                (format!("{A}/org-a").as_str(), sync::Holding::Listed),
+            ]
+        );
 
         // The chat's process stops. The app still holds the chat and saves it a few seconds
         // later, so the entry is not free: chatkeep remembers that the chat ran.
@@ -4353,6 +4907,13 @@ mod organizations {
             [(format!("{A}/org-a"), 1)]
         );
         assert_eq!(sync::WaitReason::LogIncomplete.word(), "log_incomplete");
+        let item = the_chat(home);
+        assert_eq!(item.status, sync::ItemStatus::Waits);
+        assert!(
+            item.waits.contains(&sync::WaitReason::LogIncomplete),
+            "{:?}",
+            item.waits
+        );
     }
 
     #[test]

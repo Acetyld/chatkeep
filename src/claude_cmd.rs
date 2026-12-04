@@ -121,8 +121,13 @@ pub fn perform(rt: &claude::Runtime, command: Command) -> Result<Outcome> {
                 Some(SyncAction::Pending(args)) => {
                     Ok(text(sync_pending(rt, args.profile.as_deref())?))
                 }
+                Some(SyncAction::Items(args)) => Ok(text(sync_items(rt, args.profile.as_deref())?)),
                 Some(SyncAction::Decide(args)) => decide_sync(rt, args),
-                Some(SyncAction::RestoreEnvironments(_)) => restore_environments(rt),
+                Some(SyncAction::RestoreEnvironments(args)) => {
+                    restore_environments_asking(rt, args.backup.as_deref(), |question| {
+                        ui::confirm(question, rt.yes, rt.interactive)
+                    })
+                }
             },
         },
         Command::Cursor(_) => bail!("chatkeep cursor commands only work on Cursor"),
@@ -727,24 +732,35 @@ const CONFLICT_HEADERS: [&str; 6] = [
     "choosing one also changes",
 ];
 
-/// Ask a person at a terminal what to do with each environment whose accounts hold
-/// different versions: use one of them, keep them apart, or decide later.
-fn ask_about_conflicts(
-    name: &str,
-    conflicts: &[sync::Conflict],
-) -> Result<Vec<(String, sync::Resolution)>> {
-    let mut resolutions = Vec::new();
-    for conflict in conflicts {
-        print!(
-            "{}",
+/// The table a terminal shows before it asks about each environment whose accounts hold
+/// different versions in profile `name`, in the order of `plan.conflicts`. It names what
+/// each pick changes along, so that is worked out first.
+pub fn conflict_questions(plan: &mut sync::Plan, name: &str) -> Vec<String> {
+    plan.examine(None);
+    plan.conflicts
+        .iter()
+        .map(|conflict| {
             validation(
                 Theme::stdout(),
                 &format!("Environment {} differs in {name}", conflict.title),
                 &CONFLICT_HEADERS,
                 &conflict_rows(std::slice::from_ref(conflict)),
-                &[]
+                &[],
             )
-        );
+        })
+        .collect()
+}
+
+/// Ask a person at a terminal what to do with each environment whose accounts hold
+/// different versions: use one of them, keep them apart, or decide later. `tables` are
+/// what [`conflict_questions`] shows for each.
+fn ask_about_conflicts(
+    conflicts: &[sync::Conflict],
+    tables: &[String],
+) -> Result<Vec<(String, sync::Resolution)>> {
+    let mut resolutions = Vec::new();
+    for (conflict, table) in conflicts.iter().zip(tables) {
+        print!("{table}");
         let mut items: Vec<String> = (1..=conflict.versions.len())
             .map(|number| format!("Use version {number} for every account"))
             .collect();
@@ -773,7 +789,7 @@ fn run_sync(rt: &claude::Runtime, name: Option<&str>) -> Result<Outcome> {
     let config = sync::load(&rt.layout.chatkeep_home)?;
     let mut report = Report::default();
     for (name, profile) in sync::selected(&config, name)? {
-        let plan = sync::plan(rt, &name, &profile)?;
+        let mut plan = sync::plan(rt, &name, &profile)?;
         let ready: Vec<&sync::Step> = plan.ready().collect();
         if !ready.is_empty() && !rt.quiet {
             print!(
@@ -814,7 +830,8 @@ fn run_sync(rt: &claude::Runtime, name: Option<&str>) -> Result<Outcome> {
         }
         let mut done = sync::execute(rt, &plan, remove, "manual")?;
         if !plan.conflicts.is_empty() && rt.interactive && !rt.dry_run {
-            let resolutions = ask_about_conflicts(&name, &plan.conflicts)?;
+            let tables = conflict_questions(&mut plan, &name);
+            let resolutions = ask_about_conflicts(&plan.conflicts, &tables)?;
             if !resolutions.is_empty() {
                 let decided = sync::decide_with(rt, &name, &[], &resolutions)?;
                 // The sync said how many environments differ; what is left is the ones that
@@ -841,7 +858,9 @@ fn sync_pending(rt: &claude::Runtime, name: Option<&str>) -> Result<String> {
     let config = sync::load(&rt.layout.chatkeep_home)?;
     let mut out = String::new();
     for (name, profile) in sync::selected(&config, name)? {
-        let plan = sync::plan(rt, &name, &profile)?;
+        let mut plan = sync::plan(rt, &name, &profile)?;
+        // The table of environments that differ names what each pick changes along.
+        plan.examine(None);
         let pending = plan.pending();
         // What waits for the app needs no decision, and is said either way.
         for waiting in plan.waiting() {
@@ -926,6 +945,155 @@ fn sync_pending(rt: &claude::Runtime, name: Option<&str>) -> Result<String> {
     Ok(out)
 }
 
+/// `claude sync items`: every chat, scheduled task and environment of each profile, with
+/// which accounts list it and where it stands. Nothing is written.
+fn sync_items(rt: &claude::Runtime, name: Option<&str>) -> Result<String> {
+    let theme = Theme::stdout();
+    let config = sync::load(&rt.layout.chatkeep_home)?;
+    // Only read: the address book is not saved, even when an e-mail address is new.
+    let book = identity::book_unsaved(rt)?;
+    let mut out = String::new();
+    for (name, profile) in sync::selected(&config, name)? {
+        let (found, environments_error) = match sync::plan(rt, &name, &profile) {
+            Ok(plan) => (plan.items(), plan.environments_error.clone()),
+            Err(err) => {
+                out.push_str(&ui::warn_line(
+                    theme,
+                    &format!("{name}: cannot be read: {err:#}"),
+                ));
+                out.push('\n');
+                continue;
+            }
+        };
+        if let Some(why) = &environments_error {
+            out.push_str(&ui::warn_line(
+                theme,
+                &format!("{name}: Environments cannot be read: {why}"),
+            ));
+            out.push('\n');
+        }
+        if found.is_empty() {
+            out.push_str(&ui::info_line(
+                theme,
+                &format!("{name}: no account lists a chat, scheduled task or environment."),
+            ));
+            out.push('\n');
+            continue;
+        }
+        // One column per member; a member of an account that syncs several organizations
+        // names its organization too.
+        let shared_account = |member: &str| {
+            profile
+                .accounts
+                .iter()
+                .filter(|other| account_id(other) == account_id(member))
+                .count()
+                > 1
+        };
+        let headers: Vec<String> = profile
+            .accounts
+            .iter()
+            .map(|member| {
+                let label = book.label(account_id(member));
+                match member.split_once('/') {
+                    Some((_, organization)) if shared_account(member) => {
+                        format!(
+                            "{label}/{}",
+                            organization.chars().take(8).collect::<String>()
+                        )
+                    }
+                    _ => label,
+                }
+            })
+            .collect();
+        for (kind, heading) in [
+            (sync::Kind::Chat, "Chats"),
+            (sync::Kind::Task, "Scheduled tasks"),
+            (sync::Kind::Environment, "Environments"),
+        ] {
+            let rows: Vec<&sync::Item> = found.iter().filter(|item| item.kind == kind).collect();
+            if rows.is_empty() {
+                continue;
+            }
+            let mut columns: Vec<(&str, ui::Align)> =
+                vec![(ITEM, ui::Align::Left), ("state", ui::Align::Left)];
+            columns.extend(
+                headers
+                    .iter()
+                    .map(|header| (header.as_str(), ui::Align::Left)),
+            );
+            let mut sheet = ui::Sheet::new(theme, &columns).flex(0);
+            for item in rows {
+                let mut title = if item.title.is_empty() {
+                    "Untitled".to_string()
+                } else {
+                    item.title.clone()
+                };
+                if let Some(old) = &item.renamed_from {
+                    title.push_str(&format!(
+                        " (renamed from {})",
+                        old.strip_prefix("env:").unwrap_or(old)
+                    ));
+                }
+                let (state, color) = item_state(item);
+                let mut cells = vec![theme.cell(title, None, &[]), theme.cell(state, color, &[])];
+                cells.extend(item.accounts.iter().map(|account| {
+                    let word = match account.holding {
+                        sync::Holding::Listed => "listed",
+                        sync::Holding::Missing => "-",
+                        sync::Holding::Differs => "other version",
+                        sync::Holding::Imported => "as its import",
+                        sync::Holding::Unknown => "cannot be read",
+                    };
+                    theme.cell(word, None, &[])
+                }));
+                sheet.row(cells);
+            }
+            out.push_str(&ui::section_line(theme, &format!("{heading} in {name}")));
+            out.push('\n');
+            out.push_str(&sheet.to_string());
+            out.push('\n');
+        }
+    }
+    Ok(out)
+}
+
+/// Where an item stands, in words, with its color.
+fn item_state(item: &sync::Item) -> (String, Option<comfy_table::Color>) {
+    match item.status {
+        sync::ItemStatus::InSync => ("in sync".to_string(), Some(comfy_table::Color::Green)),
+        sync::ItemStatus::Ready => (
+            "changes at the next sync".to_string(),
+            Some(comfy_table::Color::Cyan),
+        ),
+        sync::ItemStatus::Waits => {
+            let why: Vec<&str> = item
+                .waits
+                .iter()
+                .map(|reason| match reason {
+                    sync::WaitReason::AppOpen => "the Claude app is open with it",
+                    sync::WaitReason::ChatHeld => "the Claude app still holds it",
+                    sync::WaitReason::LogIncomplete => "the app's log is incomplete",
+                    sync::WaitReason::Environments => "until the Claude app is quit",
+                })
+                .collect();
+            (
+                format!("waits: {}", why.join(", ")),
+                Some(comfy_table::Color::Yellow),
+            )
+        }
+        sync::ItemStatus::ToDecide => (
+            "waits for your decision".to_string(),
+            Some(comfy_table::Color::Red),
+        ),
+        sync::ItemStatus::KeptApart => ("kept apart".to_string(), None),
+        sync::ItemStatus::LeftAlone if item.imported_from.is_some() => {
+            ("left alone: the app's own import".to_string(), None)
+        }
+        sync::ItemStatus::LeftAlone => ("left alone".to_string(), None),
+    }
+}
+
 /// `claude sync decide NAME`: remove, keep or put back what waits for a decision, and pick a
 /// version of an environment or keep its versions apart.
 fn decide_sync(rt: &claude::Runtime, args: cli::SyncDecideArgs) -> Result<Outcome> {
@@ -965,10 +1133,36 @@ fn decide_sync(rt: &claude::Runtime, args: cli::SyncDecideArgs) -> Result<Outcom
             ),
         ));
     }
+    let mut expected: Vec<(String, String)> = Vec::new();
+    for pair in &args.expect {
+        // The fingerprint never holds a `=`; the name of an environment may.
+        let Some((key, fingerprint)) = pair.rsplit_once('=') else {
+            return Err(ui::hinted(
+                format!("--expect {pair} names no fingerprint"),
+                format!(
+                    "Write it as --expect KEY=FINGERPRINT, with the fingerprint chatkeep claude sync pending {} --json gives the environment.",
+                    args.name
+                ),
+            ));
+        };
+        expected.push((key.to_string(), fingerprint.to_string()));
+    }
+    let matching = if args.exact {
+        sync::Matching::Exact
+    } else {
+        sync::Matching::Start
+    };
     if !rt.dry_run && !rt.yes {
         let mut preview = rt.clone();
         preview.dry_run = true;
-        let planned = sync::decide_with(&preview, &args.name, &choices, &resolutions)?;
+        let planned = sync::decide_matching(
+            &preview,
+            &args.name,
+            &choices,
+            &resolutions,
+            matching,
+            &expected,
+        )?;
         if !rt.quiet {
             for line in planned.applied.iter().chain(&planned.warnings) {
                 println!("{}", ui::info_line(Theme::stdout(), line));
@@ -978,18 +1172,26 @@ fn decide_sync(rt: &claude::Runtime, args: cli::SyncDecideArgs) -> Result<Outcom
             bail!("aborted");
         }
     }
-    let report = sync::decide_with(rt, &args.name, &choices, &resolutions)?;
+    let report =
+        sync::decide_matching(rt, &args.name, &choices, &resolutions, matching, &expected)?;
     Ok(finished(rt, "Sync decisions (Claude Code)", report))
 }
 
 /// `claude sync restore-environments`: put the newest backup of the desktop app's page
-/// storage back. The question says what goes with it: everything the app stored there since
-/// the backup, for every account.
-fn restore_environments(rt: &claude::Runtime) -> Result<Outcome> {
+/// storage back, or only the backup `expected` names. The question says what goes with it:
+/// everything the app stored there since the backup, for every account. After a yes it puts
+/// back only the backup the question named, so one a sync made while it waited is refused.
+/// `ask` puts the question and gives the answer.
+pub fn restore_environments_asking(
+    rt: &claude::Runtime,
+    expected: Option<&str>,
+    ask: impl FnOnce(&str) -> Result<bool>,
+) -> Result<Outcome> {
+    let mut expected = expected.map(str::to_string);
     if !rt.dry_run && !rt.yes {
         let mut preview = rt.clone();
         preview.dry_run = true;
-        let (planned, backup) = sync::restore_environments(&preview)?;
+        let (planned, backup) = sync::restore_environments(&preview, expected.as_deref())?;
         if !rt.quiet {
             for line in &planned.applied {
                 println!("{}", ui::info_line(Theme::stdout(), line));
@@ -1002,18 +1204,15 @@ fn restore_environments(rt: &claude::Runtime) -> Result<Outcome> {
                 )
             );
         }
-        if !ui::confirm(
-            &format!(
-                "Put all page storage of the Claude app back to {}?",
-                backup.moment()
-            ),
-            rt.yes,
-            rt.interactive,
-        )? {
+        if !ask(&format!(
+            "Put all page storage of the Claude app back to {}?",
+            backup.moment()
+        ))? {
             bail!("aborted");
         }
+        expected = Some(backup.id);
     }
-    let (report, _) = sync::restore_environments(rt)?;
+    let (report, _) = sync::restore_environments(rt, expected.as_deref())?;
     Ok(finished(rt, "Restore environments (Claude Code)", report))
 }
 
@@ -1376,14 +1575,15 @@ fn sync_log(rt: &claude::Runtime, last: usize) -> Result<String> {
             entry.action.clone()
         };
         let color = match entry.action.as_str() {
-            "add" => Some(comfy_table::Color::Green),
+            "add" | "make_local" => Some(comfy_table::Color::Green),
             "update" => Some(comfy_table::Color::Cyan),
-            "remove" => Some(comfy_table::Color::Red),
+            "remove" | "remove_local" => Some(comfy_table::Color::Red),
             _ => None,
         };
         let chat = match (entry.title.is_empty(), entry.kind.as_str()) {
             (true, _) => entry.chat.clone(),
             (false, "task") => format!("{} (scheduled task)", entry.title),
+            (false, kind @ ("connector" | "plugin")) => format!("{} ({kind})", entry.title),
             // A note about environments is a sentence that says so itself.
             (false, "environment") if entry.action != "note" => {
                 format!("{} (environment)", entry.title)

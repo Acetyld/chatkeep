@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use super::{Action, Kind, Step, differing, short};
+use super::{Action, Holding, Item, ItemAccount, Kind, Matching, Step, differing, short};
 use crate::claude::Runtime;
 use crate::claude::environments::{
     self as page, AccountChange, AppCheck, Lookup, MAX_PRESETS, PlaceDefaults, Refusal, StoreRead,
@@ -198,15 +198,47 @@ pub struct Conflict {
     /// The names of other environments, in any account of the profile, whose model, effort,
     /// chip level or fast mode would change when one of the versions is picked: they start in
     /// the same folder as that version in an account that would get it, and the app keeps
-    /// those values once per folder.
+    /// those values once per folder. Filled in from what each pick does, see
+    /// `Plan::examine`; empty as the planner makes it.
     pub also_changes: Vec<String>,
+    /// What this conflict is, as an opaque text that changes whenever what a choice does or
+    /// what is shown of it changes. Filled in by `Plan::examine`.
+    pub fingerprint: String,
 }
 
 impl Conflict {
+    /// What `claude sync pending` shows of this conflict that is not what a choice does: the
+    /// versions in their order, with every setting the accounts have to agree on and the
+    /// accounts that hold each, `differs`, `waits` and `agreed_before`. When a version was last
+    /// used only counts through that order. The accounts of a version count in any order.
+    pub fn shown(&self) -> Value {
+        let versions: Vec<Value> = self
+            .versions
+            .iter()
+            .map(|version| {
+                let mut accounts = version.accounts.clone();
+                accounts.sort();
+                json!({"accounts": accounts, "settings": version.shared})
+            })
+            .collect();
+        canonical(&json!({
+            "key": self.key,
+            "title": self.title,
+            "agreed_before": self.agreed_before,
+            "waits": self.waits,
+            "differs": self.differs,
+            "versions": versions,
+        }))
+    }
+
     /// The version `account` holds: an `account/organization` of the versions, an account id,
-    /// or the start of one.
-    pub fn version_of(&self, account: &str) -> Result<usize> {
-        let wanted = account.trim();
+    /// or with [`Matching::Start`] the start of one.
+    pub fn version_of(&self, account: &str, matching: Matching) -> Result<usize> {
+        // Exact takes an account as it is given, as it takes every ID and KEY.
+        let wanted = match matching {
+            Matching::Start => account.trim(),
+            Matching::Exact => account,
+        };
         if wanted.is_empty() {
             bail!("name the account whose version of {} to use", self.title);
         }
@@ -225,7 +257,10 @@ impl Conflict {
                 version
                     .ids
                     .iter()
-                    .filter(|id| id.starts_with(wanted))
+                    .filter(|id| match matching {
+                        Matching::Start => id.starts_with(wanted),
+                        Matching::Exact => id.as_str() == wanted,
+                    })
                     .map(move |id| (at, id))
             })
             .collect();
@@ -272,8 +307,20 @@ impl Conflict {
 
 /// The lists a plan was made from: per account id, its presets as the app stores them. A
 /// write is only made while they still are what the store holds.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Seen(Vec<(String, Vec<Value>)>);
+
+impl Seen {
+    /// The preset with id `id` that account `account` (an account id) held when the plan was
+    /// made, as the accounts have to agree on it: what a write of that id replaces.
+    pub(super) fn replaced(&self, account: &str, id: &str) -> Option<Value> {
+        let (_, stored) = self.0.iter().find(|(known, _)| known == account)?;
+        stored
+            .iter()
+            .find(|preset| preset.get("id").and_then(Value::as_str) == Some(id))
+            .map(shared)
+    }
+}
 
 /// What brings the environments of a profile in step. Nothing is written.
 #[derive(Debug, Default)]
@@ -296,6 +343,15 @@ pub struct EnvironmentPlan {
     /// The other environments a picked version changes along with it. Each has an update
     /// among `steps`.
     pub also: Vec<Also>,
+    /// Every environment an account lists, with how each account holds it.
+    pub items: Vec<Item>,
+    /// Why the app's store of environments cannot be used now, so none are listed.
+    pub unreadable: Option<String>,
+    /// The environments whose versions the user keeps apart, and none of them changed since.
+    apart: BTreeSet<String>,
+    /// The environments one account renamed that the plan renames in the other accounts too:
+    /// the new key, with the old one.
+    renamed: BTreeMap<String, String>,
 }
 
 /// An environment whose model, effort, chip level or fast mode changes in one account
@@ -304,6 +360,8 @@ pub struct EnvironmentPlan {
 pub struct Also {
     /// The environment that changes along, and the first profile member of the account.
     pub key: String,
+    /// Its name, as that account spells it.
+    pub name: String,
     pub account: String,
     /// The fields that change, as a conflict's `differs` names them.
     pub fields: Vec<String>,
@@ -358,6 +416,39 @@ impl Preset {
     fn last_used(&self) -> Option<i64> {
         millis(self.json.get("lastUsedAt"))
     }
+}
+
+/// `values`, each with its fields in name order, in the order of how they are written: a
+/// list whose order means nothing is written alike in any order.
+pub(super) fn in_any_order(values: &[Value]) -> Vec<Value> {
+    let mut found: Vec<Value> = values.iter().map(canonical).collect();
+    found.sort_by_cached_key(Value::to_string);
+    found
+}
+
+/// `value` with the fields of every object in name order, so two values that only differ in
+/// that order are written alike.
+pub(super) fn canonical(value: &Value) -> Value {
+    match value {
+        Value::Object(object) => {
+            let mut names: Vec<&String> = object.keys().collect();
+            names.sort();
+            Value::Object(
+                names
+                    .into_iter()
+                    .map(|name| (name.clone(), canonical(&object[name])))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.iter().map(canonical).collect()),
+        other => other.clone(),
+    }
+}
+
+/// A preset as every account has to agree on it: without what belongs to one account (its id
+/// and times), which a write makes up for a new copy.
+pub(super) fn agreed_form(preset: &Value) -> Value {
+    shared(preset)
 }
 
 /// What every account has to agree on: the preset without what belongs to one account.
@@ -503,14 +594,15 @@ fn read_store(rt: &Runtime) -> Result<StoreRead> {
 }
 
 /// What the store holds for the accounts of a profile.
+#[derive(Debug)]
 enum Found {
     /// The app keeps no environments on this computer.
     NoStore,
     /// Nothing can be used now, and why, in words for the report. With whether the store is
     /// known to hold environments of these accounts.
     Unusable(String, bool),
-    /// What each account of the profile lists.
-    Usable(Vec<Listed>),
+    /// What each account of the profile lists, and the store it was read from.
+    Usable(Vec<Listed>, Box<page::Store>),
 }
 
 fn find(rt: &Runtime, accounts: &[Account]) -> Found {
@@ -530,6 +622,7 @@ fn find(rt: &Runtime, accounts: &[Account]) -> Found {
                 .iter()
                 .map(|account| listed(&store, &account.id))
                 .collect(),
+            Box::new(store),
         ),
         Err(err) => Found::Unusable(
             format!("the Claude app's storage cannot be read right now ({err:#})"),
@@ -541,7 +634,7 @@ fn find(rt: &Runtime, accounts: &[Account]) -> Found {
 /// The accounts of a profile, what each lists now, and what the profile recorded.
 struct Lists<'a> {
     accounts: Vec<Account>,
-    listed: Vec<Listed>,
+    listed: &'a [Listed],
     records: &'a Environments,
 }
 
@@ -707,40 +800,6 @@ impl Lists<'_> {
         })
     }
 
-    /// The other environments whose place values change when one of `versions` of `key` is
-    /// picked: in each account that would get the version, the ones that start in the same
-    /// place with other values.
-    fn also_changes(&self, key: &str, versions: &[Version]) -> Vec<String> {
-        let mut names: BTreeSet<String> = BTreeSet::new();
-        for version in versions {
-            let place = place_of(&version.preset);
-            let values = place_values(&version.preset);
-            for index in self.readable() {
-                let Some(held) = self.held(index) else {
-                    continue;
-                };
-                match held.presets.get(key) {
-                    Some(own) if own.shared() == version.shared => continue,
-                    // An account that deleted it does not get it back by a pick.
-                    None if self.recorded(index, key) => continue,
-                    _ => {}
-                }
-                names.extend(
-                    held.presets
-                        .iter()
-                        .filter(|(other, preset)| {
-                            other.as_str() != key
-                                && place.is_some()
-                                && place_of(&preset.json) == place
-                                && place_values(&preset.json) != values
-                        })
-                        .map(|(_, preset)| preset.name.clone()),
-                );
-            }
-        }
-        names.into_iter().collect()
-    }
-
     /// The versions the accounts in `holders` hold, the one used last first.
     fn versions(&self, holders: &[(usize, &Preset)]) -> Vec<Version> {
         let mut found: Vec<Version> = Vec::new();
@@ -770,6 +829,76 @@ impl Lists<'_> {
         });
         found
     }
+
+    /// Every environment an account lists, with how each member of `listings` holds it. The
+    /// version shown is the one the accounts are to hold, as [`Lists::outcome`] decides it;
+    /// while nothing decides one, the version used last. An environment in `apart` is kept
+    /// apart.
+    ///
+    /// An environment the plan renames in the other accounts is one item, under its new key:
+    /// an account that still holds it under the old name holds another version of it.
+    fn items(
+        &self,
+        listings: &[(String, PathBuf)],
+        apart: &BTreeSet<String>,
+        renamed: &BTreeMap<String, String>,
+    ) -> Vec<Item> {
+        let keys: BTreeSet<&String> = self
+            .listed
+            .iter()
+            .flatten()
+            .flat_map(|held| held.presets.keys())
+            .collect();
+        let old_keys: BTreeSet<&String> = renamed.values().collect();
+        let mut found = Vec::new();
+        for key in keys.into_iter().filter(|key| !old_keys.contains(key)) {
+            let old = renamed.get(key);
+            let holders = self.holders(key);
+            let versions = self.versions(&holders);
+            let wanted = match self.outcome(key, &holders) {
+                Outcome::Settled(version) | Outcome::Chosen(version) => {
+                    let wanted = shared(version);
+                    versions.iter().find(|found| found.shared == wanted)
+                }
+                Outcome::Differs | Outcome::Apart => None,
+            };
+            let Some(shown) = wanted.or(versions.first()) else {
+                continue;
+            };
+            let accounts = listings
+                .iter()
+                .map(|(member, _)| {
+                    let index = self
+                        .accounts
+                        .iter()
+                        .position(|account| account.id == short(member));
+                    let holding = match index.map(|index| (index, self.held(index))) {
+                        None | Some((_, None)) => Holding::Unknown,
+                        Some((index, Some(_))) => match self.holds(index, key) {
+                            Some(own) if own.shared() == shown.shared => Holding::Listed,
+                            Some(_) => Holding::Differs,
+                            None if old.is_some_and(|old| self.holds(index, old).is_some()) => {
+                                Holding::Differs
+                            }
+                            None => Holding::Missing,
+                        },
+                    };
+                    ItemAccount::holding(member, holding)
+                })
+                .collect();
+            let mut item = Item::found(
+                Kind::Environment,
+                key.clone(),
+                shown.summary.name.clone(),
+                accounts,
+            );
+            item.environment = Some(shown.summary.clone());
+            item.apart = apart.contains(key);
+            item.renamed_from = old.cloned();
+            found.push(item);
+        }
+        found
+    }
 }
 
 /// The warning for `count` environment changes that wait for the desktop app to quit.
@@ -788,8 +917,47 @@ pub(super) fn wait_warning(count: usize) -> Option<String> {
 
 /// Work out what brings the environments of the profile `name` in step. `listings` are the
 /// members of the profile. Nothing is written.
-pub fn plan(
-    rt: &Runtime,
+/// What the environments of a profile are planned from: the app's store as it was read once,
+/// and what kept a write from starting then. Planning again from one read reads nothing
+/// again, so every plan made from it agrees on what the store held.
+#[derive(Debug)]
+pub struct Read {
+    found: Found,
+    /// Only looked at when the store can be used.
+    busy: Option<Refusal>,
+    /// Why the file that mirrors the store keeps a write from starting, as the write would
+    /// say it. Only looked at when the store can be used.
+    mirror: Option<String>,
+}
+
+/// Read what [`plan_from`] needs for the accounts of `listings`: the store, and whether a
+/// write may start.
+pub fn read(rt: &Runtime, listings: &[(String, PathBuf)]) -> Read {
+    let accounts = accounts(listings);
+    // Members of one account share its environments, so one account has nothing to sync.
+    if accounts.len() < 2 {
+        return Read {
+            found: Found::NoStore,
+            busy: None,
+            mirror: None,
+        };
+    }
+    let found = find(rt, &accounts);
+    let (busy, mirror) = match found {
+        Found::Usable(..) => (page::busy(rt), page::mirror_problem(&rt.layout)),
+        _ => (None, None),
+    };
+    Read {
+        found,
+        busy,
+        mirror,
+    }
+}
+
+/// What brings the environments of a profile in step, from what `read` holds. It reads
+/// nothing, so it can be made again for other records (a decision) at no cost of reading.
+pub fn plan_from(
+    read: &Read,
     name: &str,
     listings: &[(String, PathBuf)],
     records: &Environments,
@@ -807,17 +975,23 @@ pub fn plan(
             .get(&account.id)
             .is_some_and(|keys| !keys.is_empty())
     });
-    let listed = match find(rt, &accounts) {
+    let listed = match &read.found {
         Found::NoStore => return plan,
         Found::Unusable(why, holds) => {
-            if recorded || holds {
+            if recorded || *holds {
                 plan.notes.push(format!("environments left alone: {why}"));
             }
+            plan.unreadable = Some(why.clone());
             return plan;
         }
-        Found::Usable(listed) => listed,
+        Found::Usable(listed, _) => listed,
     };
     let in_store = listed.iter().flatten().any(|held| !held.stored.is_empty());
+    let lists = Lists {
+        accounts,
+        listed,
+        records,
+    };
     // Without any environment in the profile nothing is held back, so there is nothing to say.
     if !recorded && !in_store && records_error.is_none() {
         return plan;
@@ -828,25 +1002,22 @@ pub fn plan(
         if in_store {
             plan.notes.push(format!("environments left alone: {why}"));
         }
+        plan.items = lists.items(listings, &plan.apart, &plan.renamed);
         return plan;
     }
     // What keeps a write from starting now. The app holds the storage while it runs, so that
     // passes; anything else is told and nothing is planned.
-    let waits = match page::busy(rt) {
+    let waits = match read.busy.clone() {
         None => false,
         Some(refusal) if refusal.passes() => true,
         Some(refusal) => {
             plan.notes
                 .push(format!("environments left alone: {refusal}"));
+            plan.items = lists.items(listings, &plan.apart, &plan.renamed);
             return plan;
         }
     };
-    let lists = Lists {
-        accounts,
-        listed,
-        records,
-    };
-    for (account, listed) in lists.accounts.iter().zip(&lists.listed) {
+    for (account, listed) in lists.accounts.iter().zip(lists.listed) {
         if let Err(why) = listed {
             plan.notes.push(format!(
                 "environments of {} left alone: the account {why}",
@@ -858,7 +1029,7 @@ pub fn plan(
         lists
             .accounts
             .iter()
-            .zip(&lists.listed)
+            .zip(lists.listed)
             .filter_map(|(account, listed)| {
                 Some((account.id.clone(), listed.as_ref().ok()?.stored.clone()))
             })
@@ -875,7 +1046,22 @@ pub fn plan(
     let renamed = planner.renames();
     planner.rest(&renamed);
     planner.settle();
-    planner.plan
+    let mut plan = planner.plan;
+    // A rename is one only while a step of it is left: settling may drop every one of them
+    // (a cloud environment of that name, a clash in a folder).
+    let renaming: BTreeSet<&String> = plan
+        .steps
+        .iter()
+        .filter(|step| step.kind == Kind::Environment)
+        .map(|step| &step.chat)
+        .collect();
+    let renamed: BTreeMap<String, String> = std::mem::take(&mut plan.renamed)
+        .into_iter()
+        .filter(|(new, _)| renaming.contains(new))
+        .collect();
+    plan.renamed = renamed;
+    plan.items = lists.items(listings, &plan.apart, &plan.renamed);
+    plan
 }
 
 /// A change to one account's list that is not final yet: it is dropped when it cannot be
@@ -1022,6 +1208,9 @@ impl Planner<'_> {
                 let own = lists.holds(index, old).map(|own| (old, own));
                 self.bring(index, own, new, &preset.json, false);
             }
+            self.plan
+                .renamed
+                .insert((*new).to_string(), old.to_string());
             handled.insert(old.to_string());
             handled.insert((*new).to_string());
         }
@@ -1060,7 +1249,10 @@ impl Planner<'_> {
                 continue;
             }
             let (version, forced) = match outcome {
-                Outcome::Apart => continue,
+                Outcome::Apart => {
+                    self.plan.apart.insert(key.clone());
+                    continue;
+                }
                 Outcome::Differs => {
                     let conflict = self.conflict(key, &holders, None);
                     self.plan.conflicts.push(conflict);
@@ -1176,7 +1368,8 @@ impl Planner<'_> {
             agreed_before: self.lists.agreed_before(key, holders),
             waits: self.waits,
             differs,
-            also_changes: self.lists.also_changes(key, &versions),
+            also_changes: Vec::new(),
+            fingerprint: String::new(),
             versions,
         }
     }
@@ -1292,6 +1485,7 @@ impl Planner<'_> {
                 let account = &self.lists.accounts[index];
                 also.push(Also {
                     key: one.key.to_string(),
+                    name: preset.name.clone(),
                     account: account.members[0].clone(),
                     fields: fields.clone(),
                     line: format!(
@@ -1704,18 +1898,18 @@ pub fn remember(
     if accounts.len() < 2 {
         return after;
     }
-    let Found::Usable(listed) = find(rt, &accounts) else {
+    let Found::Usable(listed, _) = find(rt, &accounts) else {
         return after;
     };
     let lists = Lists {
         accounts,
-        listed,
+        listed: &listed,
         records: before,
     };
     // Every environment some account lists, or may list: an account that cannot be read keeps
     // what it had on record.
     let mut all: BTreeSet<String> = BTreeSet::new();
-    for (account, listed) in lists.accounts.iter().zip(&lists.listed) {
+    for (account, listed) in lists.accounts.iter().zip(lists.listed) {
         match listed {
             Ok(held) => all.extend(held.presets.keys().cloned()),
             Err(_) => all.extend(
@@ -1727,7 +1921,7 @@ pub fn remember(
             ),
         }
     }
-    for (account, listed) in lists.accounts.iter().zip(&lists.listed) {
+    for (account, listed) in lists.accounts.iter().zip(lists.listed) {
         let Ok(held) = listed else {
             continue;
         };
@@ -1859,41 +2053,9 @@ pub fn write<'a>(rt: &Runtime, seen: Option<&Seen>, run: &[&'a Step]) -> Wrote<'
             return changed_since();
         }
     }
-    let mut changes: BTreeMap<&str, AccountChange> = BTreeMap::new();
-    for step in run {
-        let Some(preset) = &step.environment else {
-            continue;
-        };
-        let id = short(&step.account);
-        let Lookup::Known(state) = store.account(id) else {
-            return changed_since();
-        };
-        let change = changes.entry(id).or_insert_with(|| AccountChange {
-            account: id.to_string(),
-            presets: state.presets.clone(),
-            place_defaults: BTreeMap::new(),
-        });
-        let own = preset.get("id");
-        let at = change.presets.iter().position(|item| item.get("id") == own);
-        match (step.action, at) {
-            (Action::Remove, Some(at)) => {
-                change.presets.remove(at);
-            }
-            (Action::Update, Some(at)) => change.presets[at] = preset.clone(),
-            (Action::Add, None) => change.presets.push(preset.clone()),
-            _ => return changed_since(),
-        }
-        if step.action != Action::Remove
-            && let Some(place) = place_of(preset)
-        {
-            // The values belong to the place: set there, they stick for this preset. A
-            // version without any takes them away from the place.
-            let values = place_values(preset);
-            let any = values != PlaceDefaults::default();
-            change.place_defaults.insert(place, any.then_some(values));
-        }
-    }
-    let changes: Vec<AccountChange> = changes.into_values().collect();
+    let Some(changes) = account_changes(&store, run) else {
+        return changed_since();
+    };
     match page::write(rt, &changes) {
         Ok(outcome) => {
             let mut warnings = Vec::new();
@@ -1918,14 +2080,101 @@ pub fn write<'a>(rt: &Runtime, seen: Option<&Seen>, run: &[&'a Step]) -> Wrote<'
                 warnings,
             }
         }
-        Err(page::Error::Refused(refusal)) if refusal.passes() => {
-            nothing(waiting_for(&refusal, run.len()))
-        }
-        Err(page::Error::Refused(refusal)) => {
-            nothing(format!("environments were not changed: {refusal}"))
-        }
+        Err(page::Error::Refused(refusal)) => nothing(refused(&refusal, run.len())),
         // The whole error: what went wrong, and what became of the store.
         Err(err) => nothing(format!("environments were not changed: {err}")),
+    }
+}
+
+/// What the store holds for every account `run` writes to, once `run` is written: its new
+/// list, and the folder values each written environment sets. None when a step does not fit
+/// the list as `store` holds it (it changed since the plan was made).
+fn account_changes(store: &page::Store, run: &[&Step]) -> Option<Vec<AccountChange>> {
+    let mut changes: BTreeMap<&str, AccountChange> = BTreeMap::new();
+    for step in run {
+        let Some(preset) = &step.environment else {
+            continue;
+        };
+        let id = short(&step.account);
+        let Lookup::Known(state) = store.account(id) else {
+            return None;
+        };
+        let change = changes.entry(id).or_insert_with(|| AccountChange {
+            account: id.to_string(),
+            presets: state.presets.clone(),
+            place_defaults: BTreeMap::new(),
+        });
+        let own = preset.get("id");
+        let at = change.presets.iter().position(|item| item.get("id") == own);
+        match (step.action, at) {
+            (Action::Remove, Some(at)) => {
+                change.presets.remove(at);
+            }
+            (Action::Update, Some(at)) => change.presets[at] = preset.clone(),
+            (Action::Add, None) => change.presets.push(preset.clone()),
+            _ => return None,
+        }
+        if step.action != Action::Remove
+            && let Some(place) = place_of(preset)
+        {
+            // The values belong to the place: set there, they stick for this preset. A
+            // version without any takes them away from the place.
+            let values = place_values(preset);
+            let any = values != PlaceDefaults::default();
+            change.place_defaults.insert(place, any.then_some(values));
+        }
+    }
+    Some(changes.into_values().collect())
+}
+
+/// What a write of `count` changes the store refused says.
+fn refused(refusal: &Refusal, count: usize) -> String {
+    if refusal.passes() {
+        waiting_for(refusal, count)
+    } else {
+        format!("environments were not changed: {refusal}")
+    }
+}
+
+impl Read {
+    /// What the store would answer to a write of the environment steps of `run`, as this
+    /// read saw it, by the checks the write itself makes before it writes anything: None
+    /// when it would take them, else what the write would say, without what moves for
+    /// another reason than what would be written (the byte count of a value that is too
+    /// large; the write itself says it). Whether the app holds the store is not asked: that
+    /// is in the plan.
+    pub fn refusal(&self, run: &[&Step]) -> Option<String> {
+        let Found::Usable(_, store) = &self.found else {
+            return None;
+        };
+        let saved: Vec<&Step> = run
+            .iter()
+            .copied()
+            .filter(|step| step.kind == Kind::Environment)
+            .collect();
+        if saved.is_empty() {
+            return None;
+        }
+        // The write reads the mirror file before it looks at any account.
+        if let Some(problem) = &self.mirror {
+            return Some(format!("environments were not changed: {problem}"));
+        }
+        let changes = account_changes(store, &saved)?;
+        page::refusal(store, &changes)
+            .map(|refusal| refused(&refusal.without_counts(), saved.len()))
+    }
+
+    /// The folder values account `account` (an account id) keeps for the place `preset`
+    /// starts in, as this read saw them: what a write of `preset` replaces there.
+    pub fn place_values_of(&self, account: &str, preset: &Value) -> Option<Value> {
+        let Found::Usable(_, store) = &self.found else {
+            return None;
+        };
+        let place = place_of(preset)?;
+        let Lookup::Known(state) = store.account(account) else {
+            return None;
+        };
+        state.place_defaults.get(&place).cloned()
     }
 }
 
@@ -1944,9 +2193,13 @@ fn waiting_for(refusal: &Refusal, count: usize) -> String {
     }
 }
 
-/// Put the newest backup of the app's page storage back. Returns what was put back.
-pub fn restore(rt: &Runtime) -> std::result::Result<page::Restored, page::Error> {
-    page::restore_latest(rt)
+/// Put the newest backup of the app's page storage back, and when `expected` names a backup,
+/// only that one. Returns what was put back.
+pub fn restore(
+    rt: &Runtime,
+    expected: Option<&str>,
+) -> std::result::Result<page::Restored, page::Error> {
+    page::restore_backup(rt, expected)
 }
 
 #[cfg(test)]
@@ -1966,6 +2219,108 @@ mod tests {
             ids: Vec::new(),
             shared: shared(&preset),
             preset,
+        }
+    }
+
+    /// A version that `accounts` (`account/organization`) hold, used last at `last_used`.
+    fn held(preset: Value, accounts: &[&str], last_used: i64) -> Version {
+        Version {
+            accounts: accounts.iter().map(|member| member.to_string()).collect(),
+            summary: summary(&preset, Some(last_used)),
+            ids: accounts
+                .iter()
+                .map(|member| short(member).to_string())
+                .collect(),
+            shared: shared(&preset),
+            preset,
+        }
+    }
+
+    /// Api: A starts it in /a with a variant only `other` covers, B in /b.
+    fn api_conflict() -> Conflict {
+        let a = json!({"id": "a1", "name": "Api", "lastUsedAt": 3,
+            "target": {"kind": "local", "cwd": "/a", "variant": "one"},
+            "settings": {"modelId": "opus", "effort": "high"}});
+        let b = json!({"id": "b1", "name": "Api", "lastUsedAt": 2,
+            "target": {"kind": "local", "cwd": "/b", "variant": "two"}});
+        let versions = vec![held(a, &["a/x"], 3), held(b, &["b/y"], 2)];
+        Conflict {
+            key: "env:api".to_string(),
+            title: "Api".to_string(),
+            agreed_before: false,
+            waits: false,
+            differs: differs(&versions),
+            versions,
+            also_changes: Vec::new(),
+            fingerprint: String::new(),
+        }
+    }
+
+    #[test]
+    fn what_is_shown_is_the_same_for_the_same_conflict_in_any_order_of_its_fields() {
+        let one = api_conflict();
+        assert_eq!(one.shown(), api_conflict().shown());
+        let mut other = api_conflict();
+        let reordered = json!({"settings": {"effort": "high", "modelId": "opus"},
+            "target": {"variant": "one", "cwd": "/a", "kind": "local"},
+            "lastUsedAt": 3, "name": "Api", "id": "a1"});
+        other.versions[0] = held(reordered, &["a/x"], 3);
+        assert_eq!(one.shown(), other.shown());
+        // When a version was used only counts through the order of the versions.
+        let mut used = api_conflict();
+        used.versions[0].summary.last_used = Some(9);
+        used.versions[0].preset["lastUsedAt"] = json!(9);
+        assert_eq!(one.shown(), used.shown());
+        // The accounts of one version count in any order.
+        let mut both = api_conflict();
+        both.versions[1].accounts = vec!["b/y".to_string(), "b/z".to_string()];
+        let mut swapped = api_conflict();
+        swapped.versions[1].accounts = vec!["b/z".to_string(), "b/y".to_string()];
+        assert_eq!(both.shown(), swapped.shown());
+    }
+
+    #[test]
+    fn what_is_shown_changes_with_every_part_of_it() {
+        let one = api_conflict().shown();
+        let mut changes: Vec<(&str, Conflict)> = Vec::new();
+        let mut order = api_conflict();
+        order.versions.reverse();
+        changes.push(("order", order));
+        let mut model = api_conflict();
+        let mut preset = model.versions[0].preset.clone();
+        preset["settings"]["modelId"] = json!("sonnet");
+        model.versions[0] = held(preset, &["a/x"], 3);
+        changes.push(("a setting the summary shows", model));
+        let mut other = api_conflict();
+        let mut preset = other.versions[1].preset.clone();
+        preset["target"]["variant"] = json!("three");
+        other.versions[1] = held(preset, &["b/y"], 2);
+        assert_eq!(differs(&other.versions), api_conflict().differs);
+        assert_eq!(
+            other.versions[1].summary,
+            api_conflict().versions[1].summary
+        );
+        changes.push(("a setting only other covers", other));
+        let mut holders = api_conflict();
+        holders.versions[0].accounts = vec!["b/y".to_string()];
+        holders.versions[1].accounts = vec!["a/x".to_string()];
+        changes.push(("which accounts hold which version", holders));
+        let mut differ = api_conflict();
+        differ.differs.push("model".to_string());
+        changes.push(("differs", differ));
+        let mut waits = api_conflict();
+        waits.waits = true;
+        changes.push(("waits", waits));
+        let mut agreed = api_conflict();
+        agreed.agreed_before = true;
+        changes.push(("agreed_before", agreed));
+        // The title is the name as the version used last spells it, so a change of it alone
+        // comes with a change of that version; still, it is what the entry shows first.
+        let mut title = api_conflict();
+        title.title = "API".to_string();
+        changes.push(("title", title));
+        for (what, changed) in changes {
+            assert_ne!(changed.shown(), one, "{what}");
         }
     }
 

@@ -8,22 +8,8 @@ struct ContentView: View {
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columns) {
-            List(selection: Binding(get: { app.screen }, set: { if let screen = $0 { app.screen = screen } })) {
-                Section {
-                    row(.projects)
-                    row(.queue, badge: app.queue.pendingCount)
-                    row(.history)
-                    row(.stats)
-                }
-                Section("Claude Desktop App") {
-                    row(.accounts, badge: app.accounts.pendingCount)
-                    row(.connectors)
-                }
-                Section {
-                    row(.maintenance)
-                }
-            }
-            .navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 300)
+            Sidebar(app: app)
+                .navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 300)
         } detail: {
             detail
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -58,29 +44,20 @@ struct ContentView: View {
         }
         .errorAlert($app.notice)
         .task {
-            app.queue.load()
-            app.accounts.loadPending()
+            app.loadBadges()
             // The Accounts menu shows whether the background sync is on.
             app.accounts.loadAuto()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            // The queue changes from the terminal too, and chats are deleted in the Claude app;
-            // keep both badges right.
-            app.queue.load()
-            app.accounts.loadPending()
+            // The queue changes from the terminal too, and chats, connectors and plugins change
+            // in the Claude app; keep the badges right.
+            app.loadBadges()
         }
     }
 
     private var dropTitle: String {
         guard let choice = app.dropChoice else { return "" }
         return "\(choice.url.lastPathComponent) on \(choice.project.name)"
-    }
-
-    /// The tag goes last: a modifier after it hides the tag from the list's selection.
-    private func row(_ screen: Screen, badge: Int = 0) -> some View {
-        Label(screen.title, systemImage: screen.systemImage)
-            .badge(badge)
-            .tag(screen)
     }
 
     @ViewBuilder
@@ -91,7 +68,13 @@ struct ContentView: View {
         case .history: HistoryView(model: app.history)
         case .stats: StatsView(model: app.stats)
         case .accounts: AccountsView(model: app.accounts)
+        case .chats: SyncItemsView(model: app.syncItems, part: .chats)
+        case .tasks: SyncItemsView(model: app.syncItems, part: .tasks)
+        case .environments: SyncItemsView(model: app.syncItems, part: .environments)
         case .connectors: ConnectorsView(model: app.connectors)
+        case .plugins: PluginsView(model: app.connectors)
+        case .todo: TodoInClaudeView(model: app.connectors)
+        case .activity: ActivityView(model: app.activity)
         case .maintenance: MaintenanceView(model: app.maintenance)
         }
     }
