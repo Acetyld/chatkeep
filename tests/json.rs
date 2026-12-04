@@ -1284,6 +1284,7 @@ fn a_restore_puts_back_only_the_backup_that_was_shown() {
     );
 }
 
+#[cfg(unix)]
 /// Every file under the fake home with its bytes: the lists, chatkeep's records and sync
 /// log, and the app's page storage. Not chatkeep's history of commands, which notes every
 /// write command that ran, also one that was refused.
@@ -1333,6 +1334,7 @@ fn api_differs(home: &claude_home::Home) {
     page::delete(home, ACCOUNT_A, "Site");
 }
 
+#[cfg(unix)]
 /// The conflicts of profile `work`, as `claude sync pending` gives them.
 fn conflicts(home: &claude_home::Home) -> Vec<Value> {
     let tools = Tools::new(None, Some(home.rt.clone()));
@@ -1343,6 +1345,7 @@ fn conflicts(home: &claude_home::Home) -> Vec<Value> {
         .clone()
 }
 
+#[cfg(unix)]
 /// The fingerprint of conflict `key` as `claude sync pending` gives it now.
 fn fingerprint(home: &claude_home::Home, key: &str) -> String {
     conflicts(home)
@@ -1376,6 +1379,7 @@ fn claude_sync_pending_gives_every_conflict_a_fingerprint() {
     assert_ne!(fingerprint(&home, "env:api"), first);
 }
 
+#[cfg(unix)]
 /// `claude sync decide work` with `args`, as JSON.
 fn decide_json(home: &claude_home::Home, args: &[&str]) -> (Value, i32) {
     let tools = Tools::new(None, Some(home.rt.clone()));
@@ -1563,6 +1567,7 @@ fn claude_sync_decide_catches_a_sync_between_pending_and_the_choice() {
     assert!(whole_home(&home) == before);
 }
 
+#[cfg(unix)]
 const ACCOUNT_C: &str = "cccccccc-3333-4333-8333-333333333333";
 
 /// Accounts A and B hold Api in different folders and never agreed on it. Account C has a
@@ -1586,6 +1591,7 @@ fn api_differs_with_c(home: &claude_home::Home, c_in_profile: bool, c_in_store: 
     set_work(home, c_in_profile);
 }
 
+#[cfg(unix)]
 /// Profile `work` with A and B, and C too when `with_c` says so.
 fn set_work(home: &claude_home::Home, with_c: bool) {
     let mut members = vec!["aaaa".to_string(), "bbbb".to_string()];
@@ -1634,6 +1640,7 @@ fn shown_pick_goes_stale(home: &claude_home::Home, account: &str, change: impl F
     }
 }
 
+#[cfg(unix)]
 const ACCOUNT_D: &str = "dddddddd-4444-4444-8444-444444444444";
 
 /// A cloud environment named Api the app keeps for an organization of `account`, or none.
@@ -2381,9 +2388,11 @@ fn every_choice(home: &claude_home::Home) -> Vec<Value> {
         .collect()
 }
 
+#[cfg(unix)]
 /// A small generator of numbers, so the changes below are many and the same on every run.
 struct Numbers(u64);
 
+#[cfg(unix)]
 impl Numbers {
     fn below(&mut self, bound: u64) -> u64 {
         self.0 = self
