@@ -4,7 +4,7 @@ import Observation
 
 @Observable
 final class ProjectsModel {
-    enum Filter: String, CaseIterable, Identifiable {
+    enum Filter: String, CaseIterable, Identifiable, ToolbarFilter {
         case all
         case cursor
         case claude
@@ -21,13 +21,6 @@ final class ProjectsModel {
             }
         }
 
-        /// For the segmented control in the toolbar.
-        var shortTitle: String {
-            switch self {
-            case .unsaved: "Unsaved"
-            default: title
-            }
-        }
     }
 
     let runner: ChatkeepRunner

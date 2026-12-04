@@ -117,20 +117,12 @@ struct ProjectsView: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .principal) {
-            Picker("Show", selection: $model.filter) {
-                ForEach(ProjectsModel.Filter.allCases) { filter in
-                    Text(filter.shortTitle).tag(filter)
-                }
-            }
-            .pickerStyle(.segmented)
-            .fixedSize()
-            .help("Show the projects of one tool, or Cursor windows that were never saved to a folder")
-        }
         ToolbarItemGroup(placement: .primaryAction) {
             if model.isLoading {
                 ProgressView().controlSize(.small)
             }
+            // The tool to show, behind one icon like the filter of the other screens.
+            ToolbarFilterMenu(selection: $model.filter)
             Menu {
                 Button("Read Fresh", systemImage: "arrow.clockwise.circle") { model.load(fresh: true) }
                     .help("Read every chat from Cursor and Claude Code again instead of from the index")
@@ -140,9 +132,6 @@ struct ProjectsView: View {
                 model.load()
             }
             .help("Read the projects again (⌘R). Hold the menu for Read Fresh.")
-        }
-        ToolbarGap()
-        ToolbarItem(placement: .primaryAction) {
             Menu {
                 if let project = model.selectedProject {
                     ProjectActions(project: project)

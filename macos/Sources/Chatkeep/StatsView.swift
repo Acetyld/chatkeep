@@ -59,17 +59,17 @@ struct StatsView: View {
         }
         .navigationSubtitle(subtitle)
         .toolbar {
-            ToolbarItem(placement: .principal) {
+            ToolbarItemGroup(placement: .primaryAction) {
+                // The tool whose numbers show, as a small menu instead of a wide control.
                 Picker("Tool", selection: $model.tool) {
                     ForEach(Tool.allCases.reversed()) { tool in
                         Label(tool.label, systemImage: Theme.symbol(for: tool)).tag(tool)
                     }
                 }
-                .pickerStyle(.segmented)
+                .pickerStyle(.menu)
                 .labelStyle(.titleAndIcon)
                 .fixedSize()
-            }
-            ToolbarItemGroup(placement: .primaryAction) {
+                .help("The tool whose numbers show")
                 if model.list.isLoading, model.list.hasLoaded {
                     ProgressView().controlSize(.small)
                     Button("Stop", systemImage: "stop.fill") { model.list.stop() }

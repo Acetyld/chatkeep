@@ -42,7 +42,7 @@ struct NoticeBanner<Action: View>: View {
     @ViewBuilder var action: () -> Action
 
     var body: some View {
-        // A slim strip in the color of its kind: the title and its sentence on one line where
+        // A slim strip of glass, tinted in the color of its kind: the title and its sentence on one line where
         // they fit, two at most, so a notice never pushes the list far down.
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: kind.symbol)
@@ -58,7 +58,7 @@ struct NoticeBanner<Action: View>: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(kind.color.opacity(kind == .wait ? 0.07 : 0.10), in: RoundedRectangle(cornerRadius: 10))
+        .chatkeepGlass(in: Capsule(), tint: kind == .wait ? nil : kind.color.opacity(0.14))
     }
 }
 
