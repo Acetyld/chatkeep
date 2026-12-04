@@ -2554,6 +2554,14 @@ mod environments {
         sync::plan(&home.rt, "work", &config.profiles["work"]).unwrap()
     }
 
+    /// [`planned`], with what each choice about a conflict does worked out, as `claude sync
+    /// pending` shows it.
+    fn examined(home: &Home) -> sync::Plan {
+        let mut plan = planned(home);
+        plan.examine(None);
+        plan
+    }
+
     fn about(lines: &[String]) -> Vec<&str> {
         lines
             .iter()
@@ -3393,7 +3401,7 @@ mod environments {
             "{:?}",
             report.warnings
         );
-        let plan = planned(&home);
+        let plan = examined(&home);
         let keys: Vec<&str> = plan
             .conflicts
             .iter()
@@ -3474,7 +3482,7 @@ mod environments {
             );
         }
         assert_eq!(page::names(&home, A), ["Api"]);
-        let plan = planned(&home);
+        let plan = examined(&home);
         let [waits] = plan.conflicts.as_slice() else {
             panic!("one conflict, got {:?}", plan.conflicts);
         };
@@ -3528,7 +3536,7 @@ mod environments {
         page::delete(&home, C, "Api");
         run(&home, false);
         decide(&home, &[("env:api", sync::Choice::Keep)], &[]);
-        let plan = planned(&home);
+        let plan = examined(&home);
         let api_conflict = plan
             .conflicts
             .iter()

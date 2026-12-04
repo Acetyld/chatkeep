@@ -453,7 +453,9 @@ fn pending(rt: &claude::Runtime, name: Option<&str>) -> Result<Value> {
     }
     .into_iter()
     .map(|(name, profile)| match sync::plan(rt, &name, &profile) {
-        Ok(plan) => json!({
+        Ok(mut plan) => {
+            plan.examine(None);
+            json!({
             "name": name,
             "error": Value::Null,
             "chats": plan.pending().iter().map(|chat| json!({
@@ -471,7 +473,8 @@ fn pending(rt: &claude::Runtime, name: Option<&str>) -> Result<Value> {
                 "changes": waiting.changes,
                 "reason": waiting.reason.word(),
             })).collect::<Vec<_>>(),
-        }),
+            })
+        }
         Err(err) => json!({
             "name": name,
             "error": format!("{err:#}"),

@@ -925,6 +925,9 @@ pub struct Read {
     found: Found,
     /// Only looked at when the store can be used.
     busy: Option<Refusal>,
+    /// Why the file that mirrors the store keeps a write from starting, as the write would
+    /// say it. Only looked at when the store can be used.
+    mirror: Option<String>,
 }
 
 /// Read what [`plan_from`] needs for the accounts of `listings`: the store, and whether a
@@ -936,14 +939,19 @@ pub fn read(rt: &Runtime, listings: &[(String, PathBuf)]) -> Read {
         return Read {
             found: Found::NoStore,
             busy: None,
+            mirror: None,
         };
     }
     let found = find(rt, &accounts);
-    let busy = match found {
-        Found::Usable(..) => page::busy(rt),
-        _ => None,
+    let (busy, mirror) = match found {
+        Found::Usable(..) => (page::busy(rt), page::mirror_problem(&rt.layout)),
+        _ => (None, None),
     };
-    Read { found, busy }
+    Read {
+        found,
+        busy,
+        mirror,
+    }
 }
 
 /// What brings the environments of a profile in step, from what `read` holds. It reads
@@ -2131,8 +2139,10 @@ fn refused(refusal: &Refusal, count: usize) -> String {
 impl Read {
     /// What the store would answer to a write of the environment steps of `run`, as this
     /// read saw it, by the checks the write itself makes before it writes anything: None
-    /// when it would take them, else what the write would say. Whether the app holds the
-    /// store is not asked: that is in the plan already.
+    /// when it would take them, else what the write would say, without what moves for
+    /// another reason than what would be written (the byte count of a value that is too
+    /// large; the write itself says it). Whether the app holds the store is not asked: that
+    /// is in the plan.
     pub fn refusal(&self, run: &[&Step]) -> Option<String> {
         let Found::Usable(_, store) = &self.found else {
             return None;
@@ -2145,8 +2155,13 @@ impl Read {
         if saved.is_empty() {
             return None;
         }
+        // The write reads the mirror file before it looks at any account.
+        if let Some(problem) = &self.mirror {
+            return Some(format!("environments were not changed: {problem}"));
+        }
         let changes = account_changes(store, &saved)?;
-        page::refusal(store, &changes).map(|refusal| refused(&refusal, saved.len()))
+        page::refusal(store, &changes)
+            .map(|refusal| refused(&refusal.without_counts(), saved.len()))
     }
 
     /// The folder values account `account` (an account id) keeps for the place `preset`
