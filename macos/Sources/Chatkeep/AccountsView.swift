@@ -257,7 +257,6 @@ struct AccountsView: View {
                         .padding(.horizontal, 20)
                         .padding(.vertical, 16)
                 }
-                .background(Color.primary.opacity(0.03))
             }
         }
     }

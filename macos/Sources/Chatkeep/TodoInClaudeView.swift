@@ -93,7 +93,6 @@ struct TodoInClaudeView: View {
                 .padding(.horizontal, 20)
                 .padding(.vertical, 12)
             }
-            .background(Color.primary.opacity(0.03))
         }
     }
 

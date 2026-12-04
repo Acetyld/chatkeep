@@ -14,9 +14,16 @@ struct ContentView: View {
             detail
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .navigationTitle(app.screen.title)
+                .toolbar {
+                    // A screen with a question mark insets that; the others inset the title.
+                    if !Self.hasPageHelp(app.screen) { TitleInsetItem() }
+                }
                 // No band behind the toolbar and no line under it: with a table below, the
                 // band ended in hard edges against the sidebar.
                 .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+                // One white ground for every screen, as a table has, also where a screen is a
+                // scrolling list of cards and behind the toolbar.
+                .background(Color(nsColor: .textBackgroundColor).ignoresSafeArea())
         }
         .navigationSplitViewStyle(.balanced)
         .environment(app)
@@ -55,6 +62,14 @@ struct ContentView: View {
             // The queue changes from the terminal too, and chats, connectors and plugins change
             // in the Claude app; keep the badges right.
             app.loadBadges()
+        }
+    }
+
+    /// The screens whose toolbar starts with the question mark that explains them.
+    private static func hasPageHelp(_ screen: Screen) -> Bool {
+        switch screen {
+        case .chats, .tasks, .environments, .connectors, .plugins, .todo: true
+        case .projects, .queue, .history, .stats, .accounts, .activity, .maintenance: false
         }
     }
 

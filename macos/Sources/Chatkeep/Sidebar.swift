@@ -72,6 +72,7 @@ struct SidebarRow: View {
     var body: some View {
         HStack(spacing: 6) {
             Label(screen.title, systemImage: screen.systemImage)
+                .labelStyle(SidebarLabelStyle())
             Spacer(minLength: 4)
             if let badge {
                 SidebarBadgeView(badge: badge, isSelected: nil)
@@ -92,6 +93,7 @@ struct PinnedSidebarRow: View {
         Button(action: select) {
             HStack(spacing: 6) {
                 Label(screen.title, systemImage: screen.systemImage)
+                    .labelStyle(SidebarLabelStyle(isSelected: isSelected))
                     .foregroundStyle(isSelected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
                 Spacer(minLength: 4)
                 if let badge {
@@ -135,5 +137,32 @@ struct SidebarBadgeView: View {
             }
         }
         .accessibilityLabel(badge.spoken)
+    }
+}
+
+/// The icon and name of a sidebar row: every icon in a column of one width, with room before
+/// the name, so the names line up whatever the shape of the icon.
+struct SidebarLabelStyle: LabelStyle {
+    /// Whether the row is selected; `nil` takes it from the list row the label sits in.
+    var isSelected: Bool?
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 9) {
+            SidebarIcon(isSelected: isSelected) { configuration.icon }
+                .frame(width: 22, alignment: .center)
+            configuration.title
+        }
+    }
+}
+
+/// The icon of a sidebar row in the accent color, white on the selected row.
+struct SidebarIcon<Icon: View>: View {
+    let isSelected: Bool?
+    @ViewBuilder var icon: () -> Icon
+    @Environment(\.backgroundProminence) private var prominence
+
+    var body: some View {
+        let selected = isSelected ?? (prominence == .increased)
+        icon().foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.tint))
     }
 }

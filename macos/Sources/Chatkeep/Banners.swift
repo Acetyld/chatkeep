@@ -167,6 +167,25 @@ struct PageHelp: ToolbarContent {
     private var tip: some View {
         HelpTip(text: help)
             .accessibilityLabel("About \(title)")
+            .padding(.leading, TitleInset.width)
+    }
+}
+
+/// How far the head of a screen (its title, or the question mark before it) stands in from the
+/// sidebar, so it is in line with the first column of the table and the text of the notices.
+enum TitleInset {
+    static let width: CGFloat = 8
+}
+
+/// Room before the window's own title on a screen that has no question mark.
+struct TitleInsetItem: ToolbarContent {
+    var body: some ToolbarContent {
+        if #available(macOS 26, *) {
+            ToolbarItem(placement: .navigation) { Color.clear.frame(width: TitleInset.width, height: 1) }
+                .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .navigation) { Color.clear.frame(width: TitleInset.width, height: 1) }
+        }
     }
 }
 
