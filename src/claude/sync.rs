@@ -783,39 +783,15 @@ fn read_entries(dir: &Path) -> Result<BTreeMap<String, Entry>> {
         if !is_entry {
             continue;
         }
-        let stamp = fs::metadata(&file)
-            .ok()
-            .and_then(|meta| Some((meta.len(), meta.modified().ok()?)));
-        let known = seen
-            .get(&file)
-            .filter(|known| stamp.is_some() && known.stamp == stamp)
-            .map(|known| Arc::clone(&known.json));
-        let json = match known {
-            Some(json) => json,
-            None => {
-                let Ok(raw) = fs::read_to_string(&file) else {
-                    continue;
-                };
-                // The app may be writing this entry right now; the next sync picks it up.
-                let Ok(json) = serde_json::from_str::<Value>(&raw) else {
-                    continue;
-                };
-                if !json.is_object() {
-                    continue;
-                }
-                let json = Arc::new(json);
-                seen.insert(
-                    file.clone(),
-                    SeenEntry {
-                        stamp,
-                        json: Arc::clone(&json),
-                    },
-                );
-                json
-            }
+        // The app may be writing this entry right now; the next sync picks it up.
+        let Some(known) = look_entry(&file, &mut seen) else {
+            continue;
         };
         kept.insert(file.clone());
-        let modified = stamp.map_or(SystemTime::UNIX_EPOCH, |(_, modified)| modified);
+        let modified = known
+            .stamp
+            .map_or(SystemTime::UNIX_EPOCH, |(_, modified)| modified);
+        let json = Arc::clone(&known.json);
         let key = chat_key(&file, &json);
         let entry = Entry {
             file,
@@ -837,9 +813,87 @@ fn read_entries(dir: &Path) -> Result<BTreeMap<String, Entry>> {
 /// One list entry as the last look found it. The watcher reads every list each round, the
 /// app keeps thousands of entries, and it rewrites one each time its chat is focused: an
 /// entry is parsed again only when its size or modification time changed.
+#[derive(Clone)]
 struct SeenEntry {
     stamp: Option<(u64, SystemTime)>,
     json: Arc<Value>,
+    /// What the entry says apart from [`RESTLESS`], as the watcher compares it.
+    digest: u64,
+}
+
+/// Fields of a list entry that the app rewrites while a chat is only being looked at. They
+/// still go to the other accounts, but with the next real change: on their own they do not
+/// make the watcher run a round.
+const RESTLESS: [&str; 1] = ["lastFocusedAt"];
+
+/// One list entry, from memory when its size and modification time are what they were at
+/// the last look, else read and parsed anew. `None` for an entry that cannot be read or is
+/// not a JSON object, such as one the app is writing right now.
+fn look_entry(file: &Path, seen: &mut HashMap<PathBuf, SeenEntry>) -> Option<SeenEntry> {
+    let stamp = fs::metadata(file)
+        .ok()
+        .and_then(|meta| Some((meta.len(), meta.modified().ok()?)));
+    if let Some(known) = seen
+        .get(file)
+        .filter(|known| stamp.is_some() && known.stamp == stamp)
+    {
+        return Some(known.clone());
+    }
+    let raw = fs::read_to_string(file).ok()?;
+    let json = serde_json::from_str::<Value>(&raw).ok()?;
+    let object = json.as_object()?;
+    let mut hasher = std::hash::DefaultHasher::new();
+    for (key, value) in object {
+        if RESTLESS.contains(&key.as_str()) {
+            continue;
+        }
+        std::hash::Hash::hash(key, &mut hasher);
+        std::hash::Hash::hash(&value.to_string(), &mut hasher);
+    }
+    let fresh = SeenEntry {
+        stamp,
+        digest: std::hash::Hasher::finish(&hasher),
+        json: Arc::new(json),
+    };
+    seen.insert(file.to_path_buf(), fresh.clone());
+    Some(fresh)
+}
+
+/// How the watcher sees the files of one chat list: an entry by what it says apart from
+/// [`RESTLESS`], any other file, or an entry that cannot be read yet, by size and
+/// modification time.
+fn list_stamps(dir: &Path) -> Vec<String> {
+    let Ok(items) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut seen = SEEN_ENTRIES.lock().unwrap_or_else(|poisoned| {
+        let mut seen = poisoned.into_inner();
+        seen.clear();
+        seen
+    });
+    let mut files: Vec<String> = items
+        .flatten()
+        .filter_map(|item| {
+            let name = item.file_name().to_string_lossy().to_string();
+            let file = item.path();
+            if name.starts_with("local_")
+                && name.ends_with(".json")
+                && let Some(known) = look_entry(&file, &mut seen)
+            {
+                return Some(format!("{name}:{:x}", known.digest));
+            }
+            let meta = item.metadata().ok()?;
+            let stamp = meta
+                .modified()
+                .ok()?
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .ok()?
+                .as_millis();
+            Some(format!("{name}:{}:{stamp}", meta.len()))
+        })
+        .collect();
+    files.sort();
+    files
 }
 
 static SEEN_ENTRIES: LazyLock<Mutex<HashMap<PathBuf, SeenEntry>>> =
@@ -3604,28 +3658,7 @@ fn fingerprint_and_app(rt: &Runtime) -> Result<(String, Option<AppMark>)> {
             let Some(listing) = all.iter().find(|listing| &listing.label() == label) else {
                 continue;
             };
-            let mut files: Vec<String> = fs::read_dir(&listing.dir)
-                .map(|items| {
-                    items
-                        .flatten()
-                        .filter_map(|item| {
-                            let meta = item.metadata().ok()?;
-                            let stamp = meta
-                                .modified()
-                                .ok()?
-                                .duration_since(SystemTime::UNIX_EPOCH)
-                                .ok()?
-                                .as_millis();
-                            Some(format!(
-                                "{}:{}:{stamp}",
-                                item.file_name().to_string_lossy(),
-                                meta.len()
-                            ))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            files.sort();
+            let files = list_stamps(&listing.dir);
             parts.push(format!("{label}={}", files.join(",")));
         }
     }
