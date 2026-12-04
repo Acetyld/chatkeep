@@ -58,7 +58,7 @@ struct NoticeBanner<Action: View>: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .chatkeepGlass(in: Capsule(), tint: kind == .wait ? nil : kind.color.opacity(0.14))
+        .chatkeepGlass(in: RoundedRectangle(cornerRadius: 12), tint: kind == .wait ? nil : kind.color.opacity(0.14))
     }
 }
 
