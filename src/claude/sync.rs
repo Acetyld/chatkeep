@@ -18,6 +18,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
 
 use super::accounts::{self, ACCOUNT_BOUND, Listing};
@@ -659,7 +660,8 @@ pub fn selected(config: &Config, name: Option<&str>) -> Result<Vec<(String, Prof
 #[derive(Debug, Clone)]
 struct Entry {
     file: PathBuf,
-    json: Value,
+    /// Shared with the memory of [`read_entries`], so an unchanged entry costs no copy.
+    json: Arc<Value>,
     modified: SystemTime,
 }
 
@@ -667,7 +669,7 @@ impl Entry {
     /// What two entries of the same chat have to agree on: everything except the entry's own
     /// name and what belongs to its account.
     fn shared(&self) -> Value {
-        let mut json = self.json.clone();
+        let mut json = (*self.json).clone();
         if let Some(object) = json.as_object_mut() {
             object.shift_remove("sessionId");
             for key in ACCOUNT_BOUND {
@@ -675,6 +677,25 @@ impl Entry {
             }
         }
         json
+    }
+
+    /// Whether this entry and `other` agree on what they have to share, as [`Entry::shared`]
+    /// compares them, without copying either.
+    fn agrees(&self, other: &Entry) -> bool {
+        let skip = |key: &str| key == "sessionId" || ACCOUNT_BOUND.contains(&key);
+        match (self.json.as_object(), other.json.as_object()) {
+            (Some(mine), Some(theirs)) => {
+                let kept = |object: &serde_json::Map<String, Value>| {
+                    object.keys().filter(|key| !skip(key)).count()
+                };
+                kept(mine) == kept(theirs)
+                    && mine
+                        .iter()
+                        .filter(|(key, _)| !skip(key))
+                        .all(|(key, value)| theirs.get(key) == Some(value))
+            }
+            _ => self.json == other.json,
+        }
     }
 
     fn title(&self) -> String {
@@ -703,6 +724,13 @@ fn chat_key(file: &Path, json: &Value) -> String {
 /// changed last stands for it.
 fn read_entries(dir: &Path) -> Result<BTreeMap<String, Entry>> {
     let mut found: BTreeMap<String, Entry> = BTreeMap::new();
+    // A poisoned lock only means an earlier look panicked: start over from an empty memory.
+    let mut seen = SEEN_ENTRIES.lock().unwrap_or_else(|poisoned| {
+        let mut seen = poisoned.into_inner();
+        seen.clear();
+        seen
+    });
+    let mut kept: HashSet<PathBuf> = HashSet::new();
     for item in fs::read_dir(dir).with_context(|| format!("failed to read {}", dir.display()))? {
         let file = item?.path();
         let is_entry = file
@@ -712,19 +740,39 @@ fn read_entries(dir: &Path) -> Result<BTreeMap<String, Entry>> {
         if !is_entry {
             continue;
         }
-        let Ok(raw) = fs::read_to_string(&file) else {
-            continue;
+        let stamp = fs::metadata(&file)
+            .ok()
+            .and_then(|meta| Some((meta.len(), meta.modified().ok()?)));
+        let known = seen
+            .get(&file)
+            .filter(|known| stamp.is_some() && known.stamp == stamp)
+            .map(|known| Arc::clone(&known.json));
+        let json = match known {
+            Some(json) => json,
+            None => {
+                let Ok(raw) = fs::read_to_string(&file) else {
+                    continue;
+                };
+                // The app may be writing this entry right now; the next sync picks it up.
+                let Ok(json) = serde_json::from_str::<Value>(&raw) else {
+                    continue;
+                };
+                if !json.is_object() {
+                    continue;
+                }
+                let json = Arc::new(json);
+                seen.insert(
+                    file.clone(),
+                    SeenEntry {
+                        stamp,
+                        json: Arc::clone(&json),
+                    },
+                );
+                json
+            }
         };
-        // The app may be writing this entry right now; the next sync picks it up.
-        let Ok(json) = serde_json::from_str::<Value>(&raw) else {
-            continue;
-        };
-        if !json.is_object() {
-            continue;
-        }
-        let modified = fs::metadata(&file)
-            .and_then(|meta| meta.modified())
-            .unwrap_or(SystemTime::UNIX_EPOCH);
+        kept.insert(file.clone());
+        let modified = stamp.map_or(SystemTime::UNIX_EPOCH, |(_, modified)| modified);
         let key = chat_key(&file, &json);
         let entry = Entry {
             file,
@@ -738,8 +786,21 @@ fn read_entries(dir: &Path) -> Result<BTreeMap<String, Entry>> {
             }
         }
     }
+    // Entries that are gone from this list are forgotten; other lists keep theirs.
+    seen.retain(|file, _| file.parent() != Some(dir) || kept.contains(file));
     Ok(found)
 }
+
+/// One list entry as the last look found it. The watcher reads every list each round, the
+/// app keeps thousands of entries, and it rewrites one each time its chat is focused: an
+/// entry is parsed again only when its size or modification time changed.
+struct SeenEntry {
+    stamp: Option<(u64, SystemTime)>,
+    json: Arc<Value>,
+}
+
+static SEEN_ENTRIES: LazyLock<Mutex<HashMap<PathBuf, SeenEntry>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -1343,7 +1404,7 @@ const KEPT_MARGIN: i64 = 2;
 /// The entry `winner` becomes in another account: the same chat, under that account's own
 /// entry name, keeping what belongs to that account.
 fn merged(winner: &Entry, target: Option<&Entry>, name: &str) -> Result<String> {
-    let mut json = winner.json.clone();
+    let mut json = (*winner.json).clone();
     let object = json
         .as_object_mut()
         .context("list entry is not an object")?;
@@ -1395,10 +1456,7 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
         .iter()
         .map(|(_, dir)| read_entries(dir))
         .collect::<Result<_>>()?;
-    let on_disk: HashSet<String> = store::discover(rt)?
-        .into_iter()
-        .flat_map(|project| project.sessions.into_iter().map(|session| session.id))
-        .collect();
+    let on_disk = store::session_ids(rt)?;
     let chats: BTreeSet<&String> = entries.iter().flat_map(|found| found.keys()).collect();
     let empty = BTreeSet::new();
     let mut steps = Vec::new();
@@ -1468,10 +1526,9 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
         else {
             continue;
         };
-        let shared = winner.shared();
         for (index, (account, dir)) in listings.iter().enumerate() {
             match entries[index].get(chat) {
-                Some(entry) if entry.shared() == shared => {}
+                Some(entry) if entry.agrees(winner) => {}
                 Some(entry) => {
                     let own = entry
                         .json
@@ -1499,7 +1556,7 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
                             content: Some((merged(winner, Some(entry), &own)?, winner.modified)),
                             waits: false,
                             cause: None,
-                            changed: differing(&entry.shared(), &shared),
+                            changed: differing(&entry.shared(), &winner.shared()),
                         }
                         .held_by(&app),
                     );
@@ -3081,5 +3138,76 @@ mod tests {
         // The processes the app does not keep are ended some seconds after the later moment.
         assert!(!left.settled(13_600 + TEARDOWN_SECONDS - 1));
         assert!(left.settled(13_600 + TEARDOWN_SECONDS));
+    }
+
+    fn entry(json: Value) -> Entry {
+        Entry {
+            file: PathBuf::from("local_x.json"),
+            json: Arc::new(json),
+            modified: SystemTime::UNIX_EPOCH,
+        }
+    }
+
+    #[test]
+    fn agreeing_entries_are_the_ones_whose_shared_part_is_equal() {
+        let base = serde_json::json!({
+            "sessionId": "local_a", "cliSessionId": "c", "title": "t",
+            "bridgeSessionIds": ["x"], "lastFocusedAt": 1
+        });
+        let cases = [
+            serde_json::json!({
+                "sessionId": "local_b", "cliSessionId": "c", "title": "t",
+                "bridgeSessionIds": ["y"], "lastFocusedAt": 1
+            }),
+            serde_json::json!({"cliSessionId": "c", "title": "t", "lastFocusedAt": 1}),
+            serde_json::json!({
+                "lastFocusedAt": 1, "title": "t", "cliSessionId": "c",
+                "remoteMcpServersConfig": {}
+            }),
+            serde_json::json!({"cliSessionId": "c", "title": "t", "lastFocusedAt": 2}),
+            serde_json::json!({"cliSessionId": "c", "title": "t"}),
+            serde_json::json!({"cliSessionId": "c", "title": "t", "lastFocusedAt": 1, "x": 0}),
+            serde_json::json!([1]),
+        ];
+        let a = entry(base);
+        for other in cases {
+            let b = entry(other);
+            assert_eq!(a.agrees(&b), a.shared() == b.shared(), "{}", b.json);
+            assert_eq!(b.agrees(&a), b.shared() == a.shared(), "{}", b.json);
+        }
+    }
+
+    #[test]
+    fn read_entries_reads_an_entry_again_only_when_it_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("local_1.json");
+        let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let put = |title: &str, at: SystemTime| {
+            fs::write(
+                &file,
+                format!(r#"{{"cliSessionId":"c","title":"{title}"}}"#),
+            )
+            .unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        };
+        let title = || read_entries(dir.path()).unwrap().get("c").map(Entry::title);
+
+        put("a", at);
+        assert_eq!(title().as_deref(), Some("a"));
+        // Same size and time: the memory answers.
+        put("b", at);
+        assert_eq!(title().as_deref(), Some("a"));
+        // A new modification time: read again.
+        put("b", at + std::time::Duration::from_secs(1));
+        assert_eq!(title().as_deref(), Some("b"));
+        // Gone from the list: gone from the result and from the memory.
+        fs::remove_file(&file).unwrap();
+        assert_eq!(title(), None);
+        assert!(!SEEN_ENTRIES.lock().unwrap().contains_key(&file));
     }
 }
