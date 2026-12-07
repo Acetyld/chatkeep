@@ -703,7 +703,7 @@ pub fn selected(config: &Config, name: Option<&str>) -> Result<Vec<(String, Prof
 #[derive(Debug, Clone)]
 struct Entry {
     file: PathBuf,
-    /// Shared with the memory of [`read_entries`], so an unchanged entry costs no copy.
+    /// Shared with the memory of [`read_list`], so an unchanged entry costs no copy.
     json: Arc<Value>,
     modified: SystemTime,
 }
@@ -763,10 +763,111 @@ fn chat_key(file: &Path, json: &Value) -> String {
         })
 }
 
-/// The entries of one account, by chat. When an account lists a chat twice, the entry that
-/// changed last stands for it.
-fn read_entries(dir: &Path) -> Result<BTreeMap<String, Entry>> {
-    let mut found: BTreeMap<String, Entry> = BTreeMap::new();
+/// The lists of several accounts, read together so that a chat is known by the Claude Code
+/// session it runs in now.
+///
+/// When the app starts a chat on a new Claude Code session (it does when a chat is resumed
+/// and the old session cannot go on), the entry gets a new `cliSessionId` and keeps the old
+/// one in `priorCliSessionIds`. Another account may still list that chat under its old id,
+/// and taken by id alone the chat would look deleted in the account that moved on and new in
+/// every other. Every entry here is filed under the newest session of its chat instead.
+struct Lists {
+    /// Per list, its entries by chat. When a list holds a chat twice, the entry on the
+    /// newest session stands for it, else the one changed last.
+    entries: Vec<BTreeMap<String, Entry>>,
+    /// Per list, the entries left over from an older session of a chat that the same list
+    /// also holds on a newer one, with that chat. They only duplicate it.
+    superseded: Vec<Vec<(String, Entry)>>,
+}
+
+fn read_lists<'a>(dirs: impl IntoIterator<Item = &'a Path>) -> Result<Lists> {
+    let lists: Vec<Vec<(String, Entry)>> =
+        dirs.into_iter().map(read_list).collect::<Result<_>>()?;
+    let next = successors(lists.iter().flatten().map(|(key, entry)| (key, entry)));
+    let mut entries = Vec::with_capacity(lists.len());
+    let mut superseded = Vec::with_capacity(lists.len());
+    for list in lists {
+        let mut found: BTreeMap<String, (bool, Entry)> = BTreeMap::new();
+        let mut left: Vec<(String, Entry)> = Vec::new();
+        for (key, entry) in list {
+            let chat = newest_session(&next, &key);
+            let own = chat == key;
+            let better = |existing: &(bool, Entry)| {
+                (own, entry.modified) > (existing.0, existing.1.modified)
+            };
+            let loser = match found.get(&chat) {
+                Some(existing) if !better(existing) => Some((own, entry)),
+                _ => found.insert(chat.clone(), (own, entry)),
+            };
+            // An entry on the chat's own newest session is a plain second copy: left alone,
+            // as before. One on an older session only duplicates the chat.
+            if let Some((false, entry)) = loser {
+                left.push((chat, entry));
+            }
+        }
+        entries.push(
+            found
+                .into_iter()
+                .map(|(chat, (_, entry))| (chat, entry))
+                .collect(),
+        );
+        superseded.push(left);
+    }
+    Ok(Lists {
+        entries,
+        superseded,
+    })
+}
+
+/// Per Claude Code session that a chat moved on from, the session it moved to, as the entries
+/// say in `priorCliSessionIds`. When more entries name the same old session (a chat that moved
+/// on twice names its first session in both its later entries), the smallest id is taken:
+/// [`newest_session`] follows it on to the end.
+fn successors<'a>(
+    entries: impl Iterator<Item = (&'a String, &'a Entry)>,
+) -> HashMap<String, String> {
+    let mut next: HashMap<String, String> = HashMap::new();
+    for (key, entry) in entries {
+        let Some(prior) = entry
+            .json
+            .get("priorCliSessionIds")
+            .and_then(Value::as_array)
+        else {
+            continue;
+        };
+        for old in prior.iter().filter_map(Value::as_str) {
+            if old == key {
+                continue;
+            }
+            next.entry(old.to_string())
+                .and_modify(|to| {
+                    if key < to {
+                        to.clone_from(key);
+                    }
+                })
+                .or_insert_with(|| key.clone());
+        }
+    }
+    next
+}
+
+/// The newest session of the chat that ran on session `id`, following `next`. A loop, which
+/// the app should never write, ends at the id seen last before it.
+fn newest_session(next: &HashMap<String, String>, id: &str) -> String {
+    let mut at = id.to_string();
+    let mut seen = HashSet::new();
+    while let Some(to) = next.get(&at) {
+        if !seen.insert(at.clone()) || seen.contains(to) {
+            break;
+        }
+        at.clone_from(to);
+    }
+    at
+}
+
+/// Every entry of one account's list, with the chat it belongs to by its own session.
+fn read_list(dir: &Path) -> Result<Vec<(String, Entry)>> {
+    let mut found: Vec<(String, Entry)> = Vec::new();
     // A poisoned lock only means an earlier look panicked: start over from an empty memory.
     let mut seen = SEEN_ENTRIES.lock().unwrap_or_else(|poisoned| {
         let mut seen = poisoned.into_inner();
@@ -793,17 +894,14 @@ fn read_entries(dir: &Path) -> Result<BTreeMap<String, Entry>> {
             .map_or(SystemTime::UNIX_EPOCH, |(_, modified)| modified);
         let json = Arc::clone(&known.json);
         let key = chat_key(&file, &json);
-        let entry = Entry {
-            file,
-            json,
-            modified,
-        };
-        match found.get(&key) {
-            Some(existing) if existing.modified >= entry.modified => {}
-            _ => {
-                found.insert(key, entry);
-            }
-        }
+        found.push((
+            key,
+            Entry {
+                file,
+                json,
+                modified,
+            },
+        ));
     }
     // Entries that are gone from this list are forgotten; other lists keep theirs.
     seen.retain(|file, _| file.parent() != Some(dir) || kept.contains(file));
@@ -1952,10 +2050,10 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
     }
     let app = AppState::read(rt)?;
 
-    let entries: Vec<BTreeMap<String, Entry>> = listings
-        .iter()
-        .map(|(_, dir)| read_entries(dir))
-        .collect::<Result<_>>()?;
+    let Lists {
+        entries,
+        superseded,
+    } = read_lists(listings.iter().map(|(_, dir)| dir.as_path()))?;
     let on_disk = store::session_ids(rt)?;
     let chats: BTreeSet<&String> = entries.iter().flat_map(|found| found.keys()).collect();
     let mut found: Vec<Item> = chats
@@ -1964,6 +2062,30 @@ pub fn plan(rt: &Runtime, name: &str, profile: &Profile) -> Result<Plan> {
         .collect();
     let empty = BTreeSet::new();
     let mut steps = Vec::new();
+    // An entry left over from an older session of a chat that its list also holds on a newer
+    // one only duplicates that chat, so it goes without a question. The chat stays listed.
+    for ((account, _), left) in listings.iter().zip(&superseded) {
+        for (chat, entry) in left {
+            steps.push(
+                Step {
+                    kind: Kind::Chat,
+                    task: None,
+                    seen: None,
+                    environment: None,
+                    action: Action::Remove,
+                    chat: chat.clone(),
+                    title: entry.title(),
+                    account: account.clone(),
+                    dest: entry.file.clone(),
+                    content: None,
+                    waits: false,
+                    cause: None,
+                    changed: Vec::new(),
+                }
+                .held_by(&app),
+            );
+        }
+    }
     let mut removals = Vec::new();
     let mut deleted = BTreeMap::new();
     let mut without_transcript = 0usize;
@@ -3451,11 +3573,12 @@ fn leaves(path: &str, value: &Value, out: &mut BTreeMap<String, Value>) {
 /// Record what every account of the profile lists now. A chat an account deleted stays on
 /// record for it while another account still lists that chat, so it is not added back.
 fn remember(rt: &Runtime, plan: &Plan) -> Result<Option<String>> {
-    let mut now: Vec<BTreeSet<String>> = plan
-        .listings
-        .iter()
-        .map(|(_, dir)| Ok(read_entries(dir)?.into_keys().collect()))
-        .collect::<Result<_>>()?;
+    let mut now: Vec<BTreeSet<String>> =
+        read_lists(plan.listings.iter().map(|(_, dir)| dir.as_path()))?
+            .entries
+            .into_iter()
+            .map(|found| found.into_keys().collect())
+            .collect();
     // Scheduled tasks are on record as `task:ID`. An account whose task list cannot be read
     // keeps its task records exactly as they were: whether it lists a task or deleted it is
     // not known this time.
@@ -4368,7 +4491,7 @@ mod tests {
     }
 
     #[test]
-    fn read_entries_reads_an_entry_again_only_when_it_changed() {
+    fn read_lists_reads_an_entry_again_only_when_it_changed() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("local_1.json");
         let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
@@ -4385,7 +4508,11 @@ mod tests {
                 .set_modified(at)
                 .unwrap();
         };
-        let title = || read_entries(dir.path()).unwrap().get("c").map(Entry::title);
+        let title = || {
+            read_lists([dir.path()]).unwrap().entries[0]
+                .get("c")
+                .map(Entry::title)
+        };
 
         put("a", at);
         assert_eq!(title().as_deref(), Some("a"));
