@@ -48,7 +48,7 @@ curl -fsSL https://sherin.dev/chatkeep/install.sh | bash
 Pin a release with `bash -s`:
 
 ```bash
-curl -fsSL https://sherin.dev/chatkeep/install.sh | bash -s v2.0.0
+curl -fsSL https://sherin.dev/chatkeep/install.sh | bash -s v2.2.0
 ```
 
 The script installs `chatkeep` to `~/.chatkeep/bin` (override with `CHATKEEP_INSTALL`). It adds that directory to your zsh, bash, or fish config when the line is missing, and links `chatkeep` into the first writable directory already on your `PATH` (`~/.local/bin`, `~/bin`, `/opt/homebrew/bin`, or `/usr/local/bin`), so it works at once in every open terminal. Without such a directory it prints the one `source` command that loads it. Run it again to upgrade in place. `chatkeep uninstall` removes the binary, that link, and that PATH line. `--purge` also deletes `~/.chatkeep`.
@@ -59,11 +59,11 @@ The script installs `chatkeep` to `~/.chatkeep/bin` (override with `CHATKEEP_INS
 powershell -c "irm https://sherin.dev/chatkeep/install.ps1|iex"
 ```
 
-`$env:CHATKEEP_VERSION` pins a tag (`v2.0.0`). `$env:CHATKEEP_INSTALL` overrides the install directory (default `%USERPROFILE%\.chatkeep\bin`). The script adds that directory to the user PATH when it is missing, and prints a one-line `$env:Path` command for terminals that were already open. `chatkeep uninstall` removes that user PATH entry. `--purge` also deletes `%USERPROFILE%\.chatkeep`.
+`$env:CHATKEEP_VERSION` pins a tag (`v2.2.0`). `$env:CHATKEEP_INSTALL` overrides the install directory (default `%USERPROFILE%\.chatkeep\bin`). The script adds that directory to the user PATH when it is missing, and prints a one-line `$env:Path` command for terminals that were already open. `chatkeep uninstall` removes that user PATH entry. `--purge` also deletes `%USERPROFILE%\.chatkeep`.
 
 ### macOS app
 
-Download `Chatkeep-VERSION.dmg` (for example `Chatkeep-2.0.0.dmg`) from the [latest release](https://github.com/SherinBloemendaal/chatkeep/releases/latest), open it, and drag Chatkeep to Applications. The app does everything the command line tool does, and carries its own copy of `chatkeep`, so it needs no separate install. It runs on macOS 15 or later, for Apple Silicon and Intel.
+Download `Chatkeep-VERSION.dmg` (for example `Chatkeep-2.2.0.dmg`) from the [latest release](https://github.com/SherinBloemendaal/chatkeep/releases/latest), open it, and drag Chatkeep to Applications. The app does everything the command line tool does, and carries its own copy of `chatkeep`, so it needs no separate install. It runs on macOS 15 or later, for Apple Silicon and Intel.
 
 The app is not signed with an Apple developer certificate. The first time you open it, macOS says it cannot check it: open **System Settings → Privacy & Security** and click **Open Anyway** once.
 
@@ -192,6 +192,8 @@ Without `--tool`, a command that names a project runs for every tool that has it
 | `chatkeep claude gateway address`                | The gateway as one address for Claude Code, Cursor and other clients.  |
 | `chatkeep claude gateway address on`             | Keep that address answering in the background, from login on.          |
 | `chatkeep claude gateway address new`            | Make a new address when the old one leaked.                            |
+| `chatkeep claude gateway log`                    | Which app used which tool at the address, and whether it worked.       |
+| `chatkeep claude gateway log clear`              | Empty that log.                                                        |
 | `chatkeep claude plugins [ls]`                   | The plugins of every account, and the ones installed on this Mac.      |
 | `chatkeep claude plugins make-local [NAME]`      | Install an account's plugin in Claude Code, for every account.         |
 | `chatkeep claude plugins remove-local [NAME]`    | Uninstall such a plugin again.                                         |
@@ -388,7 +390,9 @@ chatkeep claude accounts cp OLD      # list the chats of OLD under the account s
 
 ### Naming accounts
 
-The desktop app knows an account only by its id. chatkeep shows a readable label instead wherever it can: the name you gave the account, or else its e-mail address. It learns an address where Claude Code writes one down on this machine (the last login in `.claude.json`, and the session chatkeep runs in when you start it from Claude Code) and keeps it after that login is gone. The app itself keeps no address on disk, so an account chatkeep never saw signed in shows the start of its id until you name it:
+The desktop app lists an account only by its id. chatkeep shows a readable label instead wherever it can: the name you gave the account, or else its e-mail address. It finds an address in two places on this machine: where Claude Code writes one down (the last login in `.claude.json`, and the session chatkeep runs in when you start it from Claude Code), and in the data the desktop app keeps for the account it has open. From the app it also learns your own name and the names of your organizations, so an organization shows by its name instead of the start of its id.
+
+The app keeps this only for the account that is open, so chatkeep remembers what it saw. It reads these few facts and nothing else from the app's data, and never changes it. An account that was not open in the app since you started using chatkeep shows the start of its id until you open it once in the app, or name it:
 
 ```bash
 chatkeep claude accounts name             # pick an account from a list, then type its name
@@ -540,6 +544,8 @@ What to know about it:
 - The address works on this Mac only. Nothing else on your network can reach it, and a web page cannot use it, not even one open on this Mac.
 - The address holds a key. Anyone who has the whole address can use your connectors, with your sign-ins, so treat it like a password. When it leaked, `chatkeep claude gateway address new` makes a new one and the old one stops working at once; give the new one to your clients.
 - The key is kept in `~/.chatkeep/gateway/address.json`, readable by you only, and is shown only by `chatkeep claude gateway address`, never in a log or an error.
+
+`chatkeep claude gateway log` shows what used the address, newest first: when, which app (the name it gives itself, else its `User-Agent`), which connector and tool, whether it worked and why not, how long it took, and the answer's HTTP status. Requests the address turned away, such as one with a wrong key, are in it too. `--last N` (default 50), `--connector NAME` and `--failed` narrow it down, and `chatkeep claude gateway log clear` empties it without keeping a copy. The log is `~/.chatkeep/gateway/traffic.jsonl`, readable by you only, and holds at most the newest 5,000 requests. It never holds the key or any other part of the address, what a call sent, what came back, or any message a server wrote: only a short reason word such as `wrong_key` or `unreachable`.
 
 What lives in an account, chatkeep cannot change. `chatkeep claude connectors todo` and `chatkeep claude plugins todo` list it per account: what to add or remove, the name and address to paste, where to click, and the page to open on claude.ai or in the desktop app. Those pages show the account that is signed in, so sign in with the account first.
 
